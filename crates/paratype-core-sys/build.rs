@@ -41,7 +41,11 @@ fn main() {
         assert!(cfg_status.success(), "cmake configure failed");
 
         let build_status = Command::new("cmake")
-            .args(["--build", build_dir.to_str().expect("utf-8 build path"), "--parallel"])
+            .args([
+                "--build",
+                build_dir.to_str().expect("utf-8 build path"),
+                "--parallel",
+            ])
             .status()
             .expect("failed to invoke cmake --build");
         assert!(build_status.success(), "cmake build failed");

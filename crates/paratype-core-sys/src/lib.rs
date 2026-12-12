@@ -84,9 +84,7 @@ pub fn version() -> &'static str {
     if ptr.is_null() {
         return "unknown";
     }
-    unsafe { CStr::from_ptr(ptr) }
-        .to_str()
-        .unwrap_or("unknown")
+    unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("unknown")
 }
 
 impl Engine {
@@ -137,9 +135,7 @@ impl Engine {
             Some(l) if !l.trim().is_empty() => Some(CString::new(l.trim())?),
             _ => None,
         };
-        let lang_ptr = c_lang
-            .as_ref()
-            .map_or(std::ptr::null(), |s| s.as_ptr());
+        let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
 
         let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
         let n_samples = c_int::try_from(samples.len()).unwrap_or(c_int::MAX);
@@ -167,9 +163,7 @@ impl Engine {
             Some(l) if !l.trim().is_empty() => Some(CString::new(l.trim())?),
             _ => None,
         };
-        let lang_ptr = c_lang
-            .as_ref()
-            .map_or(std::ptr::null(), |s| s.as_ptr());
+        let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
 
         let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
         let mut raw =

@@ -93,7 +93,7 @@ fn print_doctor() {
 fn build_ui(app: &Application) {
     let cfg = load_or_default(&config_path());
     let provider = CssProvider::new();
-    provider.load_from_data(theme::build_css(cfg.theme));
+    provider.load_from_string(theme::build_css(cfg.theme));
     if let Some(display) = Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
@@ -142,7 +142,11 @@ fn build_ui(app: &Application) {
 
     let hotkey_label = format_hotkey(&cfg.hotkey);
     if state.borrow().engine.is_some() || cfg.larynx.enabled {
-        pill.set_state(PillPhase::Ready, &format!("✓ Ready · {hotkey_label}"), "local");
+        pill.set_state(
+            PillPhase::Ready,
+            &format!("✓ Ready · {hotkey_label}"),
+            "local",
+        );
     } else {
         pill.set_state(
             PillPhase::Error,
@@ -156,11 +160,7 @@ fn build_ui(app: &Application) {
     let _hk_handle = Arc::new(Mutex::new(spawn_listener(&cfg.hotkey, hk_tx)));
     if let Ok(guard) = _hk_handle.lock() {
         if let Err(err) = &*guard {
-            pill.set_state(
-                PillPhase::Error,
-                "✕ Hotkey permission",
-                "check --doctor",
-            );
+            pill.set_state(PillPhase::Error, "✕ Hotkey permission", "check --doctor");
             eprintln!("paratype hotkey listener error: {err}");
         }
     }
@@ -189,11 +189,7 @@ fn build_ui(app: &Application) {
                         Ok(rec) => {
                             st.recorder = Some(rec);
                             st.recording = true;
-                            pill_tick.set_state(
-                                PillPhase::Recording,
-                                "● Listening…",
-                                "0.0 s",
-                            );
+                            pill_tick.set_state(PillPhase::Recording, "● Listening…", "0.0 s");
                         }
                         Err(err) => {
                             pill_tick.set_state(
@@ -240,7 +236,13 @@ fn build_ui(app: &Application) {
                             );
                             let tx = work_tx.clone();
                             thread::spawn(move || {
-                                run_pipeline(cfg_snap, engine_snap, audio.samples, audio.sample_rate, tx);
+                                run_pipeline(
+                                    cfg_snap,
+                                    engine_snap,
+                                    audio.samples,
+                                    audio.sample_rate,
+                                    tx,
+                                );
                             });
                         }
                         Err(err) => {
@@ -401,7 +403,11 @@ fn show_settings_window(
 
     let model_entry = labeled_entry(&card, "Parakeet GGUF path", &cfg.model_path);
     let lang_entry = labeled_entry(&card, "Language (auto / en / sv / ...)", &cfg.language);
-    let keys_entry = labeled_entry(&card, "Hotkey keys (comma-separated)", &cfg.hotkey.keys.join(", "));
+    let keys_entry = labeled_entry(
+        &card,
+        "Hotkey keys (comma-separated)",
+        &cfg.hotkey.keys.join(", "),
+    );
     let flow_endpoint_entry = labeled_entry(&card, "Flow endpoint (127.0.0.1)", &cfg.flow.endpoint);
 
     let theme_row = GtkBox::new(Orientation::Horizontal, 8);
@@ -464,7 +470,7 @@ fn show_settings_window(
             ThemeMode::Dark
         };
 
-        provider_c.load_from_data(theme::build_css(next.theme));
+        provider_c.load_from_string(theme::build_css(next.theme));
         if let Some(pill) = pill_holder.borrow().as_ref() {
             pill.set_theme(next.theme);
         }
@@ -502,7 +508,12 @@ fn format_hotkey(hk: &paratype_hotkey::HotkeyBinding) -> String {
     let short: Vec<String> = hk
         .keys
         .iter()
-        .map(|k| k.replace("KEY_LEFT", "").replace("KEY_RIGHT", "").replace("META", "Super").replace("ALT", "Alt"))
+        .map(|k| {
+            k.replace("KEY_LEFT", "")
+                .replace("KEY_RIGHT", "")
+                .replace("META", "Super")
+                .replace("ALT", "Alt")
+        })
         .collect();
     format!("{prefix} {}", short.join("+"))
 }

@@ -12,7 +12,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum InjectError {
-    #[error("no typing or clipboard tool found in PATH (install wtype/wl-clipboard or xdotool/xsel)")]
+    #[error(
+        "no typing or clipboard tool found in PATH (install wtype/wl-clipboard or xdotool/xsel)"
+    )]
     NoBackendAvailable,
     #[error("command execution failed: {0}")]
     CommandFailed(String),
@@ -28,19 +30,14 @@ pub enum DisplayServer {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CleanupMode {
+    #[default]
     Off,
     Clean,
     Concise,
     Code,
-}
-
-impl Default for CleanupMode {
-    fn default() -> Self {
-        Self::Off
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,7 +155,10 @@ pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str,
                 return Ok("wtype");
             }
             if doc.has_xdotool {
-                run_args("xdotool", &["type", "--clearmodifiers", "--delay", "0", trimmed])?;
+                run_args(
+                    "xdotool",
+                    &["type", "--clearmodifiers", "--delay", "0", trimmed],
+                )?;
                 return Ok("xdotool");
             }
             Err(InjectError::NoBackendAvailable)
@@ -167,9 +167,7 @@ pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str,
 }
 
 pub fn select_wayland_strategy(doc: &InjectDoctorReport) -> &'static str {
-    if doc.has_wtype && doc.has_wl_copy {
-        "wtype"
-    } else if doc.has_wtype {
+    if doc.has_wtype {
         "wtype"
     } else if doc.has_wl_copy && doc.has_ydotool {
         "wl-copy+ydotool"
@@ -187,10 +185,8 @@ fn inject_wayland(
     preserve_clipboard: bool,
     doc: &InjectDoctorReport,
 ) -> Result<&'static str, InjectError> {
-    if doc.has_wtype && text.len() <= 200 {
-        if run_args("wtype", &["--", text]).is_ok() {
-            return Ok("wtype");
-        }
+    if doc.has_wtype && text.len() <= 200 && run_args("wtype", &["--", text]).is_ok() {
+        return Ok("wtype");
     }
 
     if doc.has_wl_copy {
@@ -200,17 +196,14 @@ fn inject_wayland(
             None
         };
         run_with_stdin("wl-copy", &[], text)?;
-        if doc.has_wtype
-            && run_args("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]).is_ok()
-        {
+        if doc.has_wtype && run_args("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]).is_ok() {
             if let Some(old) = prev {
                 std::thread::sleep(Duration::from_millis(80));
                 let _ = run_with_stdin("wl-copy", &[], &old);
             }
             return Ok("wl-copy+wtype");
         }
-        if doc.has_ydotool
-            && run_args("ydotool", &["key", "29:1", "47:1", "47:0", "29:0"]).is_ok()
+        if doc.has_ydotool && run_args("ydotool", &["key", "29:1", "47:1", "47:0", "29:0"]).is_ok()
         {
             if let Some(old) = prev {
                 std::thread::sleep(Duration::from_millis(80));
@@ -234,15 +227,15 @@ fn inject_x11(
     preserve_clipboard: bool,
     doc: &InjectDoctorReport,
 ) -> Result<&'static str, InjectError> {
-    if doc.has_xdotool && text.len() <= 200 {
-        if run_args(
+    if doc.has_xdotool
+        && text.len() <= 200
+        && run_args(
             "xdotool",
             &["type", "--clearmodifiers", "--delay", "0", text],
         )
         .is_ok()
-        {
-            return Ok("xdotool");
-        }
+    {
+        return Ok("xdotool");
     }
 
     if doc.has_xsel {
@@ -465,7 +458,10 @@ pub fn transcribe_via_larynx(
         form = form.text("language", l.trim().to_string());
     }
 
-    let url = format!("{}/v1/audio/transcriptions", cfg.endpoint.trim_end_matches('/'));
+    let url = format!(
+        "{}/v1/audio/transcriptions",
+        cfg.endpoint.trim_end_matches('/')
+    );
     let client = Client::builder()
         .timeout(Duration::from_millis(cfg.timeout_ms.max(1000)))
         .build()

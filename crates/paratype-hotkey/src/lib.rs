@@ -11,17 +11,12 @@ use evdev::{Device, InputEventKind, Key};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HotkeyMode {
+    #[default]
     Hold,
     Toggle,
-}
-
-impl Default for HotkeyMode {
-    fn default() -> Self {
-        Self::Hold
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,7 +208,8 @@ impl HotkeyStateMachine {
             _ => return None,
         }
 
-        let all_down = !self.combo.is_empty() && self.combo.iter().all(|k| self.pressed.contains(k));
+        let all_down =
+            !self.combo.is_empty() && self.combo.iter().all(|k| self.pressed.contains(k));
         match self.mode {
             HotkeyMode::Hold => {
                 if all_down && !self.combo_active {
@@ -355,24 +351,25 @@ mod tests {
 
     #[test]
     fn hold_mode_starts_and_stops_cleanly() {
-        let mut sm = HotkeyStateMachine::new(
-            vec![Key::KEY_LEFTALT, Key::KEY_LEFTMETA],
-            HotkeyMode::Hold,
-        );
+        let mut sm =
+            HotkeyStateMachine::new(vec![Key::KEY_LEFTALT, Key::KEY_LEFTMETA], HotkeyMode::Hold);
         assert_eq!(sm.on_key(Key::KEY_LEFTALT, 1), None);
-        assert_eq!(sm.on_key(Key::KEY_LEFTMETA, 1), Some(HotkeyEvent::StartRecording));
+        assert_eq!(
+            sm.on_key(Key::KEY_LEFTMETA, 1),
+            Some(HotkeyEvent::StartRecording)
+        );
         // Auto-repeat must not re-trigger
         assert_eq!(sm.on_key(Key::KEY_LEFTMETA, 2), None);
-        assert_eq!(sm.on_key(Key::KEY_LEFTALT, 0), Some(HotkeyEvent::StopRecording));
+        assert_eq!(
+            sm.on_key(Key::KEY_LEFTALT, 0),
+            Some(HotkeyEvent::StopRecording)
+        );
         assert_eq!(sm.on_key(Key::KEY_LEFTMETA, 0), None);
     }
 
     #[test]
     fn toggle_mode_flips_on_each_full_chord() {
-        let mut sm = HotkeyStateMachine::new(
-            vec![Key::KEY_F8],
-            HotkeyMode::Toggle,
-        );
+        let mut sm = HotkeyStateMachine::new(vec![Key::KEY_F8], HotkeyMode::Toggle);
         assert_eq!(sm.on_key(Key::KEY_F8, 1), Some(HotkeyEvent::StartRecording));
         assert_eq!(sm.on_key(Key::KEY_F8, 0), None);
         assert_eq!(sm.on_key(Key::KEY_F8, 1), Some(HotkeyEvent::StopRecording));

@@ -42,7 +42,7 @@ impl PillWidgets {
             window.init_layer_shell();
             window.set_layer(Layer::Overlay);
             window.set_anchor(Edge::Bottom, true);
-            window.set_layer_shell_margin(Edge::Bottom, 28);
+            window.set_margin(Edge::Bottom, 28);
             window.set_keyboard_mode(KeyboardMode::None);
         }
 

@@ -69,9 +69,7 @@ pub struct AudioRecorder {
 
 pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
     let host = cpal::default_host();
-    let default_name = host
-        .default_input_device()
-        .and_then(|d| d.name().ok());
+    let default_name = host.default_input_device().and_then(|d| d.name().ok());
     let devices = host
         .input_devices()
         .map_err(|e| AudioError::ConfigError(e.to_string()))?;
@@ -96,7 +94,9 @@ impl AudioRecorder {
                 .find(|d| d.name().map(|n| n == wanted).unwrap_or(false))
                 .or_else(|| host.default_input_device())
                 .ok_or(AudioError::NoInputDevice)?,
-            None => host.default_input_device().ok_or(AudioError::NoInputDevice)?,
+            None => host
+                .default_input_device()
+                .ok_or(AudioError::NoInputDevice)?,
         };
 
         let supported = device
@@ -226,7 +226,9 @@ pub fn compute_rms(samples: &[f32]) -> f32 {
 }
 
 pub fn passes_noise_gate(captured: &CapturedAudio, min_secs: f32, min_peak_rms: f32) -> bool {
-    captured.duration_secs >= min_secs && captured.peak_rms >= min_peak_rms && !captured.samples.is_empty()
+    captured.duration_secs >= min_secs
+        && captured.peak_rms >= min_peak_rms
+        && !captured.samples.is_empty()
 }
 
 fn push_interleaved(shared: &Arc<Mutex<CaptureShared>>, data: &[f32], channels: usize) {

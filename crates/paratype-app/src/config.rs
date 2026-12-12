@@ -5,17 +5,12 @@ use paratype_hotkey::HotkeyBinding;
 use paratype_inject::{FlowConfig, LarynxConfig};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
+    #[default]
     Dark,
     Light,
-}
-
-impl Default for ThemeMode {
-    fn default() -> Self {
-        Self::Dark
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,9 +82,11 @@ mod tests {
 
     #[test]
     fn roundtrips_toml_cleanly() {
-        let mut cfg = AppConfig::default();
-        cfg.theme = ThemeMode::Light;
-        cfg.language = "sv".to_string();
+        let cfg = AppConfig {
+            theme: ThemeMode::Light,
+            language: "sv".to_string(),
+            ..AppConfig::default()
+        };
         let serialized = toml::to_string_pretty(&cfg).expect("serialize");
         let parsed: AppConfig = toml::from_str(&serialized).expect("deserialize");
         assert_eq!(parsed.theme, ThemeMode::Light);
