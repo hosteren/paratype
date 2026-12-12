@@ -56,6 +56,12 @@ paratype_engine_t* paratype_core_open(const char* gguf_path,
     // Work around NVIDIA Vulkan NV_coopmat2v producing blank outputs on
     // Parakeet FastConformer Q8_0 layers while keeping KHR_coopmat fast path.
     setenv("GGML_VK_DISABLE_COOPMAT2", "1", 0);
+#if defined(GGML_USE_VULKAN) && !defined(GGML_USE_CUDA)
+    // Parakeet FastConformer hits a GGML Vulkan blank-transcript bug on
+    // longer real-world audio clips; CPU is ~150-370ms with 0 MB VRAM
+    // while Ternary-Bonsai stays on Vulkan0 (~150 tok/s).
+    setenv("PARAKEET_DEVICE", "cpu", 0);
+#endif
 #endif
 
     auto t0 = std::chrono::steady_clock::now();

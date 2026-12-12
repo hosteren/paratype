@@ -383,7 +383,7 @@ fn build_ui(app: &Application) {
                     );
                     if live_enabled
                         && snap.active_secs >= 0.45
-                        && st.last_preview_poll.elapsed() >= Duration::from_millis(650)
+                        && st.last_preview_poll.elapsed() >= Duration::from_millis(900)
                         && eng_opt.is_some()
                         && !preview_busy.swap(true, Ordering::AcqRel)
                     {
