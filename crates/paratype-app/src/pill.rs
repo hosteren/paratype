@@ -2,11 +2,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, DrawingArea, Label, Orientation, Window};
+use gtk4::{Align, Box as GtkBox, Button, DrawingArea, Label, Orientation, Window, WindowHandle};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use paratype_audio::METER_BARS;
 
-use crate::config::ThemeMode;
+use crate::config::{PillPosition, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PillPhase {
@@ -21,37 +21,56 @@ pub struct PillWidgets {
     root_box: GtkBox,
     status_label: Label,
     telemetry_label: Label,
+    record_btn: Button,
     waveform: DrawingArea,
     bars: Rc<RefCell<[f32; METER_BARS]>>,
     theme: Rc<RefCell<ThemeMode>>,
 }
 
 impl PillWidgets {
-    pub fn build(app: &gtk4::Application, on_open_settings: std::rc::Rc<dyn Fn()>) -> Self {
+    pub fn build(
+        app: &gtk4::Application,
+        position: PillPosition,
+        on_toggle_record: Rc<dyn Fn()>,
+        on_open_settings: Rc<dyn Fn()>,
+        on_quit: Rc<dyn Fn()>,
+    ) -> Self {
         let window = Window::builder()
             .application(app)
             .title("Paratype")
             .decorated(false)
             .resizable(false)
-            .focusable(false)
-            .can_focus(false)
             .build();
         window.add_css_class("paratype-pill-window");
 
-        if gtk4_layer_shell::is_supported() {
+        if position != PillPosition::Floating && gtk4_layer_shell::is_supported() {
             window.init_layer_shell();
             window.set_layer(Layer::Overlay);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_margin(Edge::Bottom, 28);
+            match position {
+                PillPosition::Bottom => {
+                    window.set_anchor(Edge::Bottom, true);
+                    window.set_margin(Edge::Bottom, 28);
+                }
+                PillPosition::Top => {
+                    window.set_anchor(Edge::Top, true);
+                    window.set_margin(Edge::Top, 20);
+                }
+                PillPosition::Floating => {}
+            }
             window.set_keyboard_mode(KeyboardMode::None);
         }
 
         let root_box = GtkBox::builder()
             .orientation(Orientation::Horizontal)
-            .spacing(12)
+            .spacing(10)
             .valign(Align::Center)
             .build();
         root_box.add_css_class("paratype-pill");
+
+        let record_btn = Button::with_label("●");
+        record_btn.set_tooltip_text(Some("Start / Stop recording"));
+        record_btn.add_css_class("paratype-icon-btn");
+        record_btn.connect_clicked(move |_| on_toggle_record());
 
         let status_label = Label::new(Some("✓ Ready · Hold Alt+Super"));
         status_label.add_css_class("paratype-status");
@@ -92,21 +111,38 @@ impl PillWidgets {
         let telemetry_label = Label::new(Some("local"));
         telemetry_label.add_css_class("paratype-mono");
 
-        let settings_btn = Button::with_label("Settings");
-        settings_btn.set_can_focus(false);
+        let settings_btn = Button::with_label("⚙");
+        settings_btn.set_tooltip_text(Some("Paratype Settings"));
+        settings_btn.add_css_class("paratype-icon-btn");
         settings_btn.connect_clicked(move |_| on_open_settings());
 
+        let quit_btn = Button::with_label("✕");
+        quit_btn.set_tooltip_text(Some("Quit Paratype"));
+        quit_btn.add_css_class("paratype-icon-btn");
+        quit_btn.add_css_class("paratype-quit-btn");
+        quit_btn.connect_clicked(move |_| on_quit());
+
+        root_box.append(&record_btn);
         root_box.append(&status_label);
         root_box.append(&waveform);
         root_box.append(&telemetry_label);
         root_box.append(&settings_btn);
-        window.set_child(Some(&root_box));
+        root_box.append(&quit_btn);
+
+        if position == PillPosition::Floating || !gtk4_layer_shell::is_supported() {
+            let handle = WindowHandle::new();
+            handle.set_child(Some(&root_box));
+            window.set_child(Some(&handle));
+        } else {
+            window.set_child(Some(&root_box));
+        }
 
         Self {
             window,
             root_box,
             status_label,
             telemetry_label,
+            record_btn,
             waveform,
             bars,
             theme,
@@ -129,17 +165,27 @@ impl PillWidgets {
         self.status_label.remove_css_class("ready");
         self.status_label.remove_css_class("listening");
         self.status_label.remove_css_class("error");
+        self.record_btn.remove_css_class("recording");
 
         match phase {
-            PillPhase::Ready => self.status_label.add_css_class("ready"),
+            PillPhase::Ready => {
+                self.status_label.add_css_class("ready");
+                self.record_btn.set_label("●");
+            }
             PillPhase::Recording => {
                 self.root_box.add_css_class("recording");
                 self.status_label.add_css_class("listening");
+                self.record_btn.add_css_class("recording");
+                self.record_btn.set_label("■");
             }
-            PillPhase::Transcribing => self.status_label.add_css_class("listening"),
+            PillPhase::Transcribing => {
+                self.status_label.add_css_class("listening");
+                self.record_btn.set_label("●");
+            }
             PillPhase::Error => {
                 self.root_box.add_css_class("error");
                 self.status_label.add_css_class("error");
+                self.record_btn.set_label("●");
             }
         }
 

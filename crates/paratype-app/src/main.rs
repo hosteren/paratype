@@ -11,8 +11,8 @@ use std::time::Duration;
 use gtk4::gdk::Display;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, Box as GtkBox, Button, CssProvider, Entry, Label, Orientation, Switch, Window,
-    STYLE_PROVIDER_PRIORITY_APPLICATION,
+    Application, Box as GtkBox, Button, CssProvider, DropDown, Entry, Label, Orientation, Switch,
+    Window, STYLE_PROVIDER_PRIORITY_APPLICATION,
 };
 use paratype_audio::{list_input_devices, passes_noise_gate, AudioRecorder, METER_BARS};
 use paratype_core_sys::{Engine, FlowEngine};
@@ -22,7 +22,7 @@ use paratype_inject::{
     strip_thinking_blocks, transcribe_via_larynx, CleanupMode,
 };
 
-use crate::config::{config_path, load_or_default, save, AppConfig, ThemeMode};
+use crate::config::{config_path, load_or_default, save, AppConfig, PillPosition, ThemeMode};
 use crate::pill::{PillPhase, PillWidgets};
 
 enum WorkerMsg {
@@ -150,7 +150,31 @@ fn build_ui(app: &Application) {
         );
     });
 
-    let pill = Rc::new(PillWidgets::build(app, open_settings));
+    let (hk_tx, hk_rx) = mpsc::channel::<HotkeyEvent>();
+    let hk_tx_btn = hk_tx.clone();
+    let state_for_toggle = Rc::clone(&state);
+    let toggle_record = Rc::new(move || {
+        let is_rec = state_for_toggle.borrow().recording;
+        let ev = if is_rec {
+            HotkeyEvent::StopRecording
+        } else {
+            HotkeyEvent::StartRecording
+        };
+        let _ = hk_tx_btn.send(ev);
+    });
+
+    let app_for_quit = app.clone();
+    let quit_app = Rc::new(move || {
+        app_for_quit.quit();
+    });
+
+    let pill = Rc::new(PillWidgets::build(
+        app,
+        cfg.pill_position,
+        toggle_record,
+        open_settings,
+        quit_app,
+    ));
     pill.set_theme(cfg.theme);
     *pill_holder.borrow_mut() = Some(Rc::clone(&pill));
 
@@ -170,12 +194,30 @@ fn build_ui(app: &Application) {
     }
     pill.window.present();
 
-    let (hk_tx, hk_rx) = mpsc::channel::<HotkeyEvent>();
+    let inj_startup = diagnose_inject();
+    eprintln!(
+        "[paratype] started: stt={} flow={} display={:?} pos={:?} audio={:?} hotkey={}",
+        state.borrow().engine.is_some(),
+        state.borrow().flow_engine.is_some(),
+        inj_startup.display_server,
+        cfg.pill_position,
+        if cfg.audio_device.is_empty() {
+            "default"
+        } else {
+            cfg.audio_device.as_str()
+        },
+        hotkey_label
+    );
+
     let _hk_handle = Arc::new(Mutex::new(spawn_listener(&cfg.hotkey, hk_tx)));
     if let Ok(guard) = _hk_handle.lock() {
         if let Err(err) = &*guard {
-            pill.set_state(PillPhase::Error, "✕ Hotkey permission", "check --doctor");
-            eprintln!("paratype hotkey listener error: {err}");
+            pill.set_state(
+                PillPhase::Ready,
+                "✓ Click ● (No hotkey perms)",
+                "check --doctor",
+            );
+            eprintln!("[paratype] hotkey listener unavailable: {err}");
         }
     }
 
@@ -201,11 +243,16 @@ fn build_ui(app: &Application) {
                     };
                     match AudioRecorder::start(preferred.as_deref()) {
                         Ok(rec) => {
+                            eprintln!(
+                                "[paratype] recording started (device={})",
+                                preferred.as_deref().unwrap_or("default")
+                            );
                             st.recorder = Some(rec);
                             st.recording = true;
                             pill_tick.set_state(PillPhase::Recording, "● Listening…", "0.0 s");
                         }
                         Err(err) => {
+                            eprintln!("[paratype] mic error: {err}");
                             pill_tick.set_state(
                                 PillPhase::Error,
                                 &format!("✕ Mic error: {err}"),
@@ -230,17 +277,28 @@ fn build_ui(app: &Application) {
 
                     match rec.stop() {
                         Ok(audio) => {
+                            eprintln!(
+                                "[paratype] capture stopped: duration={:.2}s peak_rms={:.4} samples={} rate={}",
+                                audio.duration_secs,
+                                audio.peak_rms,
+                                audio.samples.len(),
+                                audio.sample_rate
+                            );
                             if !passes_noise_gate(
                                 &audio,
                                 cfg_snap.min_audio_secs,
                                 cfg_snap.min_peak_rms,
                             ) {
+                                eprintln!(
+                                    "[paratype] dropped by noise gate (need dur>={:.2}s & rms>={:.4})",
+                                    cfg_snap.min_audio_secs, cfg_snap.min_peak_rms
+                                );
                                 let label = format_hotkey(&cfg_snap.hotkey);
                                 pill_tick.update_bars([0.08; METER_BARS]);
                                 pill_tick.set_state(
                                     PillPhase::Ready,
                                     &format!("✓ Ready · {label}"),
-                                    "quiet",
+                                    &format!("quiet {:.3}", audio.peak_rms),
                                 );
                                 continue;
                             }
@@ -344,6 +402,7 @@ fn run_pipeline(
         match transcribe_via_larynx(&cfg.larynx, &samples, sample_rate, lang) {
             Ok(txt) => (txt, t0.elapsed().as_secs_f64() * 1000.0),
             Err(err) => {
+                eprintln!("[paratype] larynx STT failed: {err}");
                 let _ = tx.send(WorkerMsg::Failed(err.to_string()));
                 return;
             }
@@ -352,14 +411,23 @@ fn run_pipeline(
         match eng.transcribe_pcm(&samples, sample_rate, lang) {
             Ok(out) => (out.text, out.transcribe_ms),
             Err(err) => {
+                eprintln!("[paratype] parakeet STT failed: {err}");
                 let _ = tx.send(WorkerMsg::Failed(err.to_string()));
                 return;
             }
         }
     } else {
+        eprintln!("[paratype] STT aborted: no GGUF model loaded");
         let _ = tx.send(WorkerMsg::Failed("no GGUF model loaded".to_string()));
         return;
     };
+
+    eprintln!(
+        "[paratype] stt={:.1}ms chars={} text={:?}",
+        stt_ms,
+        raw_text.chars().count(),
+        raw_text.trim()
+    );
 
     if raw_text.trim().is_empty() {
         let _ = tx.send(WorkerMsg::EmptyOrQuiet);
@@ -373,6 +441,10 @@ fn run_pipeline(
         match flow.clean_chat(&sys_prompt, raw_text.trim(), 256) {
             Ok(out) => {
                 let text = strip_thinking_blocks(&out.text);
+                eprintln!(
+                    "[paratype] flow=in_process ms={:.1} text={:?}",
+                    out.transcribe_ms, text
+                );
                 if text.is_empty() {
                     (raw_text.trim().to_string(), out.transcribe_ms)
                 } else {
@@ -380,17 +452,27 @@ fn run_pipeline(
                 }
             }
             Err(err) => {
-                eprintln!("paratype: in-process Flow failed open: {err}");
+                eprintln!("[paratype] in-process Flow failed open: {err}");
                 (raw_text.trim().to_string(), 0.0)
             }
         }
     } else {
         let flow_res = clean_with_flow_fail_open(&cfg.flow, &raw_text);
+        eprintln!(
+            "[paratype] flow=http cleaned={} ms={:.1} fallback={:?}",
+            flow_res.cleaned, flow_res.elapsed_ms, flow_res.fallback_reason
+        );
         (flow_res.text, flow_res.elapsed_ms)
     };
 
     match inject_text(&cleaned_text, cfg.preserve_clipboard) {
         Ok(backend) => {
+            eprintln!("[paratype] injected via backend={backend}");
+            if backend == "wl-copy" {
+                eprintln!(
+                    "[paratype] note: copied to clipboard without auto-paste (ensure ydotoold has /dev/uinput / input group)"
+                );
+            }
             let _ = tx.send(WorkerMsg::Finished {
                 text: cleaned_text,
                 stt_ms,
@@ -399,6 +481,7 @@ fn run_pipeline(
             });
         }
         Err(err) => {
+            eprintln!("[paratype] inject failed: {err}");
             let _ = tx.send(WorkerMsg::Failed(err.to_string()));
         }
     }
@@ -446,13 +529,34 @@ fn show_settings_window(
         "Flow GGUF path (Ternary-Bonsai)",
         &cfg.flow_model_path,
     );
+    let audio_entry = labeled_entry(
+        &card,
+        "Audio input device (blank = default)",
+        &cfg.audio_device,
+    );
     let lang_entry = labeled_entry(&card, "Language (auto / en / sv / ...)", &cfg.language);
     let keys_entry = labeled_entry(
         &card,
         "Hotkey keys (comma-separated)",
         &cfg.hotkey.keys.join(", "),
     );
-    let flow_endpoint_entry = labeled_entry(&card, "Flow endpoint (127.0.0.1)", &cfg.flow.endpoint);
+    let flow_endpoint_entry =
+        labeled_entry(&card, "Flow HTTP fallback endpoint", &cfg.flow.endpoint);
+
+    let pos_row = GtkBox::new(Orientation::Horizontal, 8);
+    let pos_lbl = Label::new(Some("Pill position (restart to apply)"));
+    pos_lbl.set_hexpand(true);
+    pos_lbl.set_halign(gtk4::Align::Start);
+    let pos_dropdown =
+        DropDown::from_strings(&["Bottom (Overlay)", "Top (Overlay)", "Floating (Draggable)"]);
+    pos_dropdown.set_selected(match cfg.pill_position {
+        PillPosition::Bottom => 0,
+        PillPosition::Top => 1,
+        PillPosition::Floating => 2,
+    });
+    pos_row.append(&pos_lbl);
+    pos_row.append(&pos_dropdown);
+    card.append(&pos_row);
 
     let theme_row = GtkBox::new(Orientation::Horizontal, 8);
     let theme_lbl = Label::new(Some("Light theme"));
@@ -479,8 +583,12 @@ fn show_settings_window(
     let doc_hk = diagnose_input_permissions();
     let doc_inj = diagnose_inject();
     let doctor_lbl = Label::new(Some(&format!(
-        "Doctor: {:?} · keyboards={} · wl-copy={} · wtype={}",
-        doc_inj.display_server, doc_hk.readable_keyboards, doc_inj.has_wl_copy, doc_inj.has_wtype
+        "Doctor: {:?} · keyboards={} · wl-copy={} · wtype={} · ydotool={}",
+        doc_inj.display_server,
+        doc_hk.readable_keyboards,
+        doc_inj.has_wl_copy,
+        doc_inj.has_wtype,
+        doc_inj.has_ydotool
     )));
     doctor_lbl.add_css_class("paratype-mono");
     doctor_lbl.set_wrap(true);
@@ -496,7 +604,13 @@ fn show_settings_window(
         let mut next = state.borrow().cfg.clone();
         next.model_path = model_entry.text().to_string();
         next.flow_model_path = flow_model_entry.text().to_string();
+        next.audio_device = audio_entry.text().trim().to_string();
         next.language = lang_entry.text().to_string();
+        next.pill_position = match pos_dropdown.selected() {
+            1 => PillPosition::Top,
+            2 => PillPosition::Floating,
+            _ => PillPosition::Bottom,
+        };
         next.hotkey.keys = keys_entry
             .text()
             .split(',')

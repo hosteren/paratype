@@ -13,6 +13,15 @@ pub enum ThemeMode {
     Light,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PillPosition {
+    #[default]
+    Bottom,
+    Top,
+    Floating,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub model_path: String,
@@ -24,6 +33,8 @@ pub struct AppConfig {
     pub min_audio_secs: f32,
     pub min_peak_rms: f32,
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub pill_position: PillPosition,
     pub hotkey: HotkeyBinding,
     pub flow: FlowConfig,
     pub larynx: LarynxConfig,
@@ -51,6 +62,7 @@ impl Default for AppConfig {
             min_audio_secs: 0.25,
             min_peak_rms: 0.004,
             theme: ThemeMode::Dark,
+            pill_position: PillPosition::Bottom,
             hotkey: HotkeyBinding::default(),
             flow: FlowConfig::default(),
             larynx: LarynxConfig::default(),
@@ -95,12 +107,14 @@ mod tests {
     fn roundtrips_toml_cleanly() {
         let cfg = AppConfig {
             theme: ThemeMode::Light,
+            pill_position: PillPosition::Floating,
             language: "sv".to_string(),
             ..AppConfig::default()
         };
         let serialized = toml::to_string_pretty(&cfg).expect("serialize");
         let parsed: AppConfig = toml::from_str(&serialized).expect("deserialize");
         assert_eq!(parsed.theme, ThemeMode::Light);
+        assert_eq!(parsed.pill_position, PillPosition::Floating);
         assert_eq!(parsed.language, "sv");
     }
 }

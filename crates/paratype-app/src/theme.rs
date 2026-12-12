@@ -90,6 +90,32 @@ button.paratype-primary {
     border-radius: 4px;
     font-weight: 600;
 }
+
+button.paratype-icon-btn {
+    background-color: #2B2520;
+    color: #F1ECE3;
+    border: 1px solid #423A33;
+    border-radius: 4px;
+    min-width: 28px;
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 13px;
+}
+
+button.paratype-icon-btn:hover {
+    border-color: #E07856;
+}
+
+button.paratype-icon-btn.recording {
+    background-color: #E07856;
+    color: #181310;
+    border-color: #E07856;
+}
+
+button.paratype-quit-btn:hover {
+    border-color: #FB7185;
+    color: #FB7185;
+}
 "#;
 
 const LIGHT_CSS: &str = r#"
@@ -173,5 +199,31 @@ button.paratype-primary {
     color: #FDFBF7;
     border-radius: 4px;
     font-weight: 600;
+}
+
+button.paratype-icon-btn {
+    background-color: #EDE6D9;
+    color: #1D1916;
+    border: 1px solid #D1C7B8;
+    border-radius: 4px;
+    min-width: 28px;
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 13px;
+}
+
+button.paratype-icon-btn:hover {
+    border-color: #B84326;
+}
+
+button.paratype-icon-btn.recording {
+    background-color: #B84326;
+    color: #FDFBF7;
+    border-color: #B84326;
+}
+
+button.paratype-quit-btn:hover {
+    border-color: #B91C1C;
+    color: #B91C1C;
 }
 "#;
