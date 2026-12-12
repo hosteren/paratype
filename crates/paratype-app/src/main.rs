@@ -4,15 +4,17 @@ mod theme;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk4::gdk::Display;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, Box as GtkBox, Button, CssProvider, DropDown, Entry, Label, Orientation, Switch,
-    Window, STYLE_PROVIDER_PRIORITY_APPLICATION,
+    Application, Box as GtkBox, Button, CssProvider, DropDown, Entry, Label, Orientation,
+    ScrolledWindow, Switch, Window, STYLE_PROVIDER_PRIORITY_APPLICATION,
+    STYLE_PROVIDER_PRIORITY_USER,
 };
 use paratype_audio::{list_input_devices, passes_noise_gate, AudioRecorder, METER_BARS};
 use paratype_core_sys::{Engine, FlowEngine};
@@ -22,10 +24,14 @@ use paratype_inject::{
     strip_thinking_blocks, transcribe_via_larynx, CleanupMode,
 };
 
-use crate::config::{config_path, load_or_default, save, AppConfig, PillPosition, ThemeMode};
+use crate::config::{
+    config_path, flair_css_path, load_or_default, save, AppConfig, PillPosition, PreviewSize,
+    PreviewStyle, ThemeMode,
+};
 use crate::pill::{PillPhase, PillWidgets};
 
 enum WorkerMsg {
+    LivePreview(String),
     Finished {
         text: String,
         stt_ms: f64,
@@ -42,6 +48,7 @@ struct RuntimeState {
     engine: Option<Arc<Engine>>,
     flow_engine: Option<Arc<FlowEngine>>,
     recording: bool,
+    last_preview_poll: Instant,
 }
 
 fn main() {
@@ -66,6 +73,7 @@ fn print_doctor() {
     println!("Paratype Doctor");
     println!("  core_version       : {}", paratype_core_sys::version());
     println!("  config_path        : {}", config_path().display());
+    println!("  flair_css_path     : {}", flair_css_path().display());
     println!("  model_path         : {}", cfg.model_path);
     println!("  flow_model_path    : {}", cfg.flow_model_path);
     println!("  display_server     : {:?}", inj.display_server);
@@ -88,7 +96,7 @@ fn print_doctor() {
     if let Ok(devs) = list_input_devices() {
         for dev in devs {
             let tag = if dev.is_default { " (default)" } else { "" };
-            println!("  audio_input        : {}{}", dev.name, tag);
+            println!("  audio_input        : {} [{}]{}", dev.name, dev.id, tag);
         }
     }
 }
@@ -103,6 +111,19 @@ fn build_ui(app: &Application) {
             &provider,
             STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+
+        let flair_file = flair_css_path();
+        if flair_file.exists() {
+            if let Ok(custom_css) = std::fs::read_to_string(&flair_file) {
+                let user_provider = CssProvider::new();
+                user_provider.load_from_string(&custom_css);
+                gtk4::style_context_add_provider_for_display(
+                    &display,
+                    &user_provider,
+                    STYLE_PROVIDER_PRIORITY_USER,
+                );
+            }
+        }
     }
 
     let state = Rc::new(RefCell::new(RuntimeState {
@@ -111,27 +132,19 @@ fn build_ui(app: &Application) {
         engine: None,
         flow_engine: None,
         recording: false,
+        last_preview_poll: Instant::now(),
     }));
 
-    // Try opening local GGML model eagerly if present; do not fail startup if absent.
     if std::path::Path::new(&cfg.model_path).exists() {
         match Engine::open(&cfg.model_path) {
-            Ok(eng) => {
-                state.borrow_mut().engine = Some(Arc::new(eng));
-            }
-            Err(err) => {
-                eprintln!("paratype: failed initial model load: {err}");
-            }
+            Ok(eng) => state.borrow_mut().engine = Some(Arc::new(eng)),
+            Err(err) => eprintln!("[paratype] failed initial model load: {err}"),
         }
     }
     if cfg.flow.mode != CleanupMode::Off && std::path::Path::new(&cfg.flow_model_path).exists() {
         match FlowEngine::open(&cfg.flow_model_path) {
-            Ok(flow) => {
-                state.borrow_mut().flow_engine = Some(Arc::new(flow));
-            }
-            Err(err) => {
-                eprintln!("paratype: failed initial Flow model load: {err}");
-            }
+            Ok(flow) => state.borrow_mut().flow_engine = Some(Arc::new(flow)),
+            Err(err) => eprintln!("[paratype] failed initial Flow model load: {err}"),
         }
     }
 
@@ -176,6 +189,7 @@ fn build_ui(app: &Application) {
         quit_app,
     ));
     pill.set_theme(cfg.theme);
+    pill.set_flair(cfg.preview_style, cfg.preview_size);
     *pill_holder.borrow_mut() = Some(Rc::clone(&pill));
 
     let hotkey_label = format_hotkey(&cfg.hotkey);
@@ -183,20 +197,20 @@ fn build_ui(app: &Application) {
         pill.set_state(
             PillPhase::Ready,
             &format!("✓ Ready · {hotkey_label}"),
-            "local",
+            "ready",
         );
     } else {
         pill.set_state(
             PillPhase::Error,
-            "✕ No model · Open Settings",
-            "gguf missing",
+            "✕ No model · Open ⚙ Settings",
+            "missing",
         );
     }
     pill.window.present();
 
     let inj_startup = diagnose_inject();
     eprintln!(
-        "[paratype] started: stt={} flow={} display={:?} pos={:?} audio={:?} hotkey={}",
+        "[paratype] started: stt={} flow={} display={:?} pos={:?} audio={:?} flair={:?} hotkey={}",
         state.borrow().engine.is_some(),
         state.borrow().flow_engine.is_some(),
         inj_startup.display_server,
@@ -206,6 +220,7 @@ fn build_ui(app: &Application) {
         } else {
             cfg.audio_device.as_str()
         },
+        cfg.preview_style,
         hotkey_label
     );
 
@@ -215,18 +230,18 @@ fn build_ui(app: &Application) {
             pill.set_state(
                 PillPhase::Ready,
                 "✓ Click ● (No hotkey perms)",
-                "check --doctor",
+                "click ●",
             );
             eprintln!("[paratype] hotkey listener unavailable: {err}");
         }
     }
 
     let (work_tx, work_rx) = mpsc::channel::<WorkerMsg>();
+    let preview_busy = Arc::new(AtomicBool::new(false));
 
     let pill_tick = Rc::clone(&pill);
     let state_tick = Rc::clone(&state);
     gtk4::glib::timeout_add_local(Duration::from_millis(35), move || {
-        // Keep handle alive for app lifetime.
         let _keep = &_hk_handle;
 
         while let Ok(ev) = hk_rx.try_recv() {
@@ -243,12 +258,13 @@ fn build_ui(app: &Application) {
                     };
                     match AudioRecorder::start(preferred.as_deref()) {
                         Ok(rec) => {
-                            eprintln!(
-                                "[paratype] recording started (device={})",
-                                preferred.as_deref().unwrap_or("default")
-                            );
+                            eprintln!("[paratype] recording started (device={})", rec.device_label());
+                            let style = st.cfg.preview_style;
+                            let prefix = st.cfg.preview_prefix.clone();
                             st.recorder = Some(rec);
                             st.recording = true;
+                            st.last_preview_poll = Instant::now();
+                            pill_tick.set_preview(style, &prefix, None, true);
                             pill_tick.set_state(PillPhase::Recording, "● Listening…", "0.0 s");
                         }
                         Err(err) => {
@@ -256,7 +272,7 @@ fn build_ui(app: &Application) {
                             pill_tick.set_state(
                                 PillPhase::Error,
                                 &format!("✕ Mic error: {err}"),
-                                "audio",
+                                "audio err",
                             );
                         }
                     }
@@ -295,10 +311,11 @@ fn build_ui(app: &Application) {
                                 );
                                 let label = format_hotkey(&cfg_snap.hotkey);
                                 pill_tick.update_bars([0.08; METER_BARS]);
+                                pill_tick.set_preview(cfg_snap.preview_style, &cfg_snap.preview_prefix, None, false);
                                 pill_tick.set_state(
                                     PillPhase::Ready,
-                                    &format!("✓ Ready · {label}"),
-                                    &format!("quiet {:.3}", audio.peak_rms),
+                                    &format!("✓ Quiet ({:.3} RMS) · {label}", audio.peak_rms),
+                                    "quiet",
                                 );
                                 continue;
                             }
@@ -323,7 +340,7 @@ fn build_ui(app: &Application) {
                             pill_tick.set_state(
                                 PillPhase::Error,
                                 &format!("✕ Audio stop: {err}"),
-                                "audio",
+                                "audio err",
                             );
                         }
                     }
@@ -331,53 +348,111 @@ fn build_ui(app: &Application) {
             }
         }
 
-        if state_tick.borrow().recording {
-            if let Some(rec) = state_tick.borrow().recorder.as_ref() {
-                let snap = rec.snapshot();
-                pill_tick.update_bars(snap.bars);
-                pill_tick.set_state(
-                    PillPhase::Recording,
-                    "● Listening…",
-                    &format!("{:.1} s", snap.active_secs),
-                );
+        // Update meter & kick periodic rolling live-preview while recording.
+        {
+            let mut st = state_tick.borrow_mut();
+            if st.recording {
+                let live_enabled = st.cfg.live_preview && st.cfg.preview_style != PreviewStyle::Off;
+                let lang = if st.cfg.language.trim().is_empty() {
+                    None
+                } else {
+                    Some(st.cfg.language.clone())
+                };
+                let eng_opt = st.engine.clone();
+                let mut should_poll_preview = false;
+                let mut pcm_pair: Option<(Vec<f32>, u32)> = None;
+
+                if let Some(rec) = st.recorder.as_ref() {
+                    let snap = rec.snapshot();
+                    pill_tick.update_bars(snap.bars);
+                    pill_tick.set_state(
+                        PillPhase::Recording,
+                        "● Listening…",
+                        &format!("{:.1} s", snap.active_secs),
+                    );
+                    if live_enabled
+                        && snap.active_secs >= 0.45
+                        && st.last_preview_poll.elapsed() >= Duration::from_millis(650)
+                        && eng_opt.is_some()
+                        && !preview_busy.swap(true, Ordering::AcqRel)
+                    {
+                        should_poll_preview = true;
+                        pcm_pair = Some(rec.pcm_snapshot());
+                    }
+                }
+
+                if should_poll_preview {
+                    st.last_preview_poll = Instant::now();
+                    if let (Some(eng), Some((samples, sr))) = (eng_opt, pcm_pair) {
+                        let tx = work_tx.clone();
+                        let busy_flag = Arc::clone(&preview_busy);
+                        thread::spawn(move || {
+                            if let Ok(out) = eng.transcribe_pcm(&samples, sr, lang.as_deref()) {
+                                if !out.text.trim().is_empty() {
+                                    let _ = tx.send(WorkerMsg::LivePreview(out.text));
+                                }
+                            }
+                            busy_flag.store(false, Ordering::Release);
+                        });
+                    } else {
+                        preview_busy.store(false, Ordering::Release);
+                    }
+                }
             }
         }
 
         while let Ok(msg) = work_rx.try_recv() {
-            let hotkey_text = format_hotkey(&state_tick.borrow().cfg.hotkey);
-            pill_tick.update_bars([0.08; METER_BARS]);
+            let st_ref = state_tick.borrow();
+            let style = st_ref.cfg.preview_style;
+            let prefix = st_ref.cfg.preview_prefix.clone();
+            let hotkey_text = format_hotkey(&st_ref.cfg.hotkey);
+            let is_rec = st_ref.recording;
+            drop(st_ref);
+
             match msg {
+                WorkerMsg::LivePreview(text) => {
+                    if is_rec {
+                        pill_tick.set_preview(style, &prefix, Some(&text), true);
+                    }
+                }
                 WorkerMsg::Finished {
                     text,
                     stt_ms,
                     flow_ms,
                     backend,
                 } => {
-                    let preview = if text.chars().count() > 28 {
-                        let clipped: String = text.chars().take(28).collect();
-                        format!("✓ {clipped}…")
-                    } else {
-                        format!("✓ {text}")
-                    };
+                    pill_tick.update_bars([0.08; METER_BARS]);
+                    pill_tick.set_preview(style, &prefix, Some(&text), false);
+                    let clipped = clip_chars(&text, 34);
                     let ms_tag = if flow_ms > 0.0 {
-                        format!("{:.0}+{:.0} ms · {backend}", stt_ms, flow_ms)
+                        format!("{:.0}+{:.0} ms", stt_ms, flow_ms)
                     } else {
-                        format!("{:.0} ms · {backend}", stt_ms)
+                        format!("{:.0} ms", stt_ms)
                     };
-                    pill_tick.set_state(PillPhase::Ready, &preview, &ms_tag);
-                }
-                WorkerMsg::EmptyOrQuiet => {
                     pill_tick.set_state(
                         PillPhase::Ready,
-                        &format!("✓ Ready · {hotkey_text}"),
-                        "no speech",
+                        &format!("✓ [{backend}] {clipped}"),
+                        &ms_tag,
+                    );
+                }
+                WorkerMsg::EmptyOrQuiet => {
+                    pill_tick.update_bars([0.08; METER_BARS]);
+                    pill_tick.set_preview(style, &prefix, None, false);
+                    pill_tick.set_state(
+                        PillPhase::Ready,
+                        &format!("✓ No speech · {hotkey_text}"),
+                        "empty",
                     );
                 }
                 WorkerMsg::Failed(err) => {
+                    pill_tick.update_bars([0.08; METER_BARS]);
                     pill_tick.set_state(PillPhase::Error, &format!("✕ {err}"), "error");
                 }
             }
         }
+
+        let timeout = state_tick.borrow().cfg.status_timeout_secs;
+        pill_tick.tick_auto_hide(timeout);
 
         gtk4::glib::ControlFlow::Continue
     });
@@ -465,7 +540,13 @@ fn run_pipeline(
         (flow_res.text, flow_res.elapsed_ms)
     };
 
-    match inject_text(&cleaned_text, cfg.preserve_clipboard) {
+    let final_output = if cfg.append_trailing_space {
+        format!("{cleaned_text} ")
+    } else {
+        cleaned_text
+    };
+
+    match inject_text(&final_output, cfg.preserve_clipboard) {
         Ok(backend) => {
             eprintln!("[paratype] injected via backend={backend}");
             if backend == "wl-copy" {
@@ -474,7 +555,7 @@ fn run_pipeline(
                 );
             }
             let _ = tx.send(WorkerMsg::Finished {
-                text: cleaned_text,
+                text: final_output,
                 stt_ms,
                 flow_ms,
                 backend: backend.to_string(),
@@ -496,12 +577,17 @@ fn show_settings_window(
     let win = Window::builder()
         .application(app)
         .title("Paratype Settings")
-        .default_width(480)
-        .default_height(460)
+        .default_width(560)
+        .default_height(680)
         .build();
     win.add_css_class("paratype-settings");
 
     let cfg = state.borrow().cfg.clone();
+
+    let scroller = ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .build();
 
     let outer = GtkBox::builder()
         .orientation(Orientation::Vertical)
@@ -517,74 +603,169 @@ fn show_settings_window(
     heading.set_halign(gtk4::Align::Start);
     outer.append(&heading);
 
-    let card = GtkBox::builder()
-        .orientation(Orientation::Vertical)
-        .spacing(10)
-        .build();
-    card.add_css_class("paratype-card");
+    // --- Card 1: Audio & Microphone ---
+    let audio_card = make_card(&outer, "Audio & Microphone");
+    let devices = list_input_devices().unwrap_or_default();
+    let mut mic_labels: Vec<String> = vec!["System default".to_string()];
+    let mut mic_ids: Vec<String> = vec![String::new()];
+    let mut selected_mic: u32 = 0;
 
-    let model_entry = labeled_entry(&card, "Parakeet GGUF path", &cfg.model_path);
-    let flow_model_entry = labeled_entry(
-        &card,
-        "Flow GGUF path (Ternary-Bonsai)",
-        &cfg.flow_model_path,
+    for dev in &devices {
+        let suffix = if dev.is_default { " (default)" } else { "" };
+        mic_labels.push(format!("{}{suffix}", dev.name));
+        mic_ids.push(dev.id.clone());
+        if !cfg.audio_device.is_empty()
+            && (dev.id == cfg.audio_device || dev.name == cfg.audio_device)
+        {
+            selected_mic = (mic_ids.len() - 1) as u32;
+        }
+    }
+    let mic_label_refs: Vec<&str> = mic_labels.iter().map(String::as_str).collect();
+    let mic_dropdown = DropDown::from_strings(&mic_label_refs);
+    mic_dropdown.set_selected(selected_mic);
+    labeled_widget(&audio_card, "Microphone source", &mic_dropdown);
+
+    let lang_entry = labeled_entry(&audio_card, "Language (auto / en / sv / ...)", &cfg.language);
+    let min_rms_entry = labeled_entry(
+        &audio_card,
+        "Noise gate minimum RMS (default 0.004)",
+        &format!("{:.4}", cfg.min_peak_rms),
     );
-    let audio_entry = labeled_entry(
-        &card,
-        "Audio input device (blank = default)",
-        &cfg.audio_device,
+    let min_secs_entry = labeled_entry(
+        &audio_card,
+        "Minimum speech seconds (default 0.25)",
+        &format!("{:.2}", cfg.min_audio_secs),
     );
-    let lang_entry = labeled_entry(&card, "Language (auto / en / sv / ...)", &cfg.language);
+
+    // --- Card 2: Hotkey & Injection ---
+    let hk_card = make_card(&outer, "Hotkey & Injection");
+    let hk_mode_dropdown = DropDown::from_strings(&["Hold (Push-to-Talk)", "Toggle"]);
+    hk_mode_dropdown.set_selected(match cfg.hotkey.mode {
+        HotkeyMode::Hold => 0,
+        HotkeyMode::Toggle => 1,
+    });
+    labeled_widget(&hk_card, "Hotkey behavior (restart to rebind)", &hk_mode_dropdown);
+
     let keys_entry = labeled_entry(
-        &card,
-        "Hotkey keys (comma-separated)",
+        &hk_card,
+        "Hotkey keys (comma-separated evdev names)",
         &cfg.hotkey.keys.join(", "),
     );
-    let flow_endpoint_entry =
-        labeled_entry(&card, "Flow HTTP fallback endpoint", &cfg.flow.endpoint);
+    let presets = GtkBox::new(Orientation::Horizontal, 6);
+    for (label, combo) in [
+        ("Alt+Super", "KEY_LEFTALT, KEY_LEFTMETA"),
+        ("Right Alt", "KEY_RIGHTALT"),
+        ("F8", "KEY_F8"),
+    ] {
+        let btn = Button::with_label(label);
+        btn.add_css_class("paratype-icon-btn");
+        let ke = keys_entry.clone();
+        btn.connect_clicked(move |_| ke.set_text(combo));
+        presets.append(&btn);
+    }
+    hk_card.append(&presets);
 
-    let pos_row = GtkBox::new(Orientation::Horizontal, 8);
-    let pos_lbl = Label::new(Some("Pill position (restart to apply)"));
-    pos_lbl.set_hexpand(true);
-    pos_lbl.set_halign(gtk4::Align::Start);
-    let pos_dropdown =
-        DropDown::from_strings(&["Bottom (Overlay)", "Top (Overlay)", "Floating (Draggable)"]);
+    let clip_switch = labeled_switch(
+        &hk_card,
+        "Restore clipboard after auto-paste",
+        cfg.preserve_clipboard,
+    );
+    let space_switch = labeled_switch(
+        &hk_card,
+        "Append trailing space after dictation",
+        cfg.append_trailing_space,
+    );
+
+    // --- Card 3: HUD & Live Flair ---
+    let hud_card = make_card(&outer, "HUD & Live Transcription Flair");
+    let theme_switch = labeled_switch(&hud_card, "Light theme (Paper)", cfg.theme == ThemeMode::Light);
+
+    let pos_dropdown = DropDown::from_strings(&[
+        "Bottom (Overlay)",
+        "Top (Overlay)",
+        "Floating (Draggable)",
+    ]);
     pos_dropdown.set_selected(match cfg.pill_position {
         PillPosition::Bottom => 0,
         PillPosition::Top => 1,
         PillPosition::Floating => 2,
     });
-    pos_row.append(&pos_lbl);
-    pos_row.append(&pos_dropdown);
-    card.append(&pos_row);
+    labeled_widget(&hud_card, "HUD placement (restart to move layer)", &pos_dropdown);
 
-    let theme_row = GtkBox::new(Orientation::Horizontal, 8);
-    let theme_lbl = Label::new(Some("Light theme"));
-    theme_lbl.set_hexpand(true);
-    theme_lbl.set_halign(gtk4::Align::Start);
-    let theme_switch = Switch::builder()
-        .active(cfg.theme == ThemeMode::Light)
-        .build();
-    theme_row.append(&theme_lbl);
-    theme_row.append(&theme_switch);
-    card.append(&theme_row);
+    let live_switch = labeled_switch(&hud_card, "Show live speech preview while talking", cfg.live_preview);
 
-    let flow_row = GtkBox::new(Orientation::Horizontal, 8);
-    let flow_lbl = Label::new(Some("Enable Flow Cleanup (Clean mode)"));
-    flow_lbl.set_hexpand(true);
-    flow_lbl.set_halign(gtk4::Align::Start);
-    let flow_switch = Switch::builder()
-        .active(cfg.flow.mode != CleanupMode::Off)
-        .build();
-    flow_row.append(&flow_lbl);
-    flow_row.append(&flow_switch);
-    card.append(&flow_row);
+    let flair_dropdown = DropDown::from_strings(&[
+        "Editorial (Georgia Serif)",
+        "Terminal (Mono Green + Cursor)",
+        "Typewriter (Mono Amber)",
+        "Caption (Bold Sans)",
+        "Off (Hide preview strip)",
+    ]);
+    flair_dropdown.set_selected(match cfg.preview_style {
+        PreviewStyle::Editorial => 0,
+        PreviewStyle::Terminal => 1,
+        PreviewStyle::Typewriter => 2,
+        PreviewStyle::Caption => 3,
+        PreviewStyle::Off => 4,
+    });
+    labeled_widget(&hud_card, "Live speech flair style", &flair_dropdown);
+
+    let size_dropdown = DropDown::from_strings(&["Compact (13 px)", "Standard (15 px)", "Large (19 px)"]);
+    size_dropdown.set_selected(match cfg.preview_size {
+        PreviewSize::Compact => 0,
+        PreviewSize::Standard => 1,
+        PreviewSize::Large => 2,
+    });
+    labeled_widget(&hud_card, "Live speech text size", &size_dropdown);
+
+    let prefix_entry = labeled_entry(&hud_card, "Custom flair prefix (e.g. » or > )", &cfg.preview_prefix);
+    let timeout_entry = labeled_entry(
+        &hud_card,
+        "Status tab auto-hide seconds (0 = always visible)",
+        &cfg.status_timeout_secs.to_string(),
+    );
+
+    let css_hint = Label::new(Some(&format!(
+        "Custom CSS override: {}",
+        flair_css_path().display()
+    )));
+    css_hint.add_css_class("paratype-mono");
+    css_hint.set_halign(gtk4::Align::Start);
+    css_hint.set_wrap(true);
+    hud_card.append(&css_hint);
+
+    // --- Card 4: AI Models & Flow Cleanup ---
+    let ai_card = make_card(&outer, "Models & Ternary-Bonsai Flow");
+    let model_entry = labeled_entry(&ai_card, "Parakeet GGUF path", &cfg.model_path);
+
+    let flow_mode_dropdown = DropDown::from_strings(&[
+        "Off (Raw Parakeet)",
+        "Clean (Punctuation & Disfluencies)",
+        "Concise (Tight Prose)",
+        "Code (Identifiers & Commands)",
+    ]);
+    flow_mode_dropdown.set_selected(match cfg.flow.mode {
+        CleanupMode::Off => 0,
+        CleanupMode::Clean => 1,
+        CleanupMode::Concise => 2,
+        CleanupMode::Code => 3,
+    });
+    labeled_widget(&ai_card, "Flow cleanup mode", &flow_mode_dropdown);
+
+    let flow_model_entry = labeled_entry(&ai_card, "Flow GGUF path (in-process Bonsai)", &cfg.flow_model_path);
+    let flow_endpoint_entry = labeled_entry(&ai_card, "Flow HTTP fallback endpoint", &cfg.flow.endpoint);
+    let vocab_entry = labeled_entry(
+        &ai_card,
+        "Preferred vocabulary (comma-separated)",
+        &cfg.flow.vocabulary.join(", "),
+    );
 
     let doc_hk = diagnose_input_permissions();
     let doc_inj = diagnose_inject();
     let doctor_lbl = Label::new(Some(&format!(
-        "Doctor: {:?} · keyboards={} · wl-copy={} · wtype={} · ydotool={}",
+        "Doctor: {:?} · mics={} · keyboards={} · wl-copy={} · wtype={} · ydotool={}",
         doc_inj.display_server,
+        devices.len(),
         doc_hk.readable_keyboards,
         doc_inj.has_wl_copy,
         doc_inj.has_wtype,
@@ -592,9 +773,7 @@ fn show_settings_window(
     )));
     doctor_lbl.add_css_class("paratype-mono");
     doctor_lbl.set_wrap(true);
-    card.append(&doctor_lbl);
-
-    outer.append(&card);
+    outer.append(&doctor_lbl);
 
     let save_btn = Button::with_label("Save & Apply");
     save_btn.add_css_class("paratype-primary");
@@ -602,14 +781,20 @@ fn show_settings_window(
     let win_c = win.clone();
     save_btn.connect_clicked(move |_| {
         let mut next = state.borrow().cfg.clone();
-        next.model_path = model_entry.text().to_string();
-        next.flow_model_path = flow_model_entry.text().to_string();
-        next.audio_device = audio_entry.text().trim().to_string();
-        next.language = lang_entry.text().to_string();
-        next.pill_position = match pos_dropdown.selected() {
-            1 => PillPosition::Top,
-            2 => PillPosition::Floating,
-            _ => PillPosition::Bottom,
+
+        let mic_idx = mic_dropdown.selected() as usize;
+        next.audio_device = mic_ids.get(mic_idx).cloned().unwrap_or_default();
+        next.language = lang_entry.text().trim().to_string();
+        if let Ok(v) = min_rms_entry.text().trim().parse::<f32>() {
+            next.min_peak_rms = v.clamp(0.0001, 0.5);
+        }
+        if let Ok(v) = min_secs_entry.text().trim().parse::<f32>() {
+            next.min_audio_secs = v.clamp(0.05, 5.0);
+        }
+
+        next.hotkey.mode = match hk_mode_dropdown.selected() {
+            1 => HotkeyMode::Toggle,
+            _ => HotkeyMode::Hold,
         };
         next.hotkey.keys = keys_entry
             .text()
@@ -617,31 +802,75 @@ fn show_settings_window(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        next.flow.endpoint = flow_endpoint_entry.text().to_string();
-        next.flow.mode = if flow_switch.is_active() {
-            CleanupMode::Clean
-        } else {
-            CleanupMode::Off
-        };
+        next.preserve_clipboard = clip_switch.is_active();
+        next.append_trailing_space = space_switch.is_active();
+
         next.theme = if theme_switch.is_active() {
             ThemeMode::Light
         } else {
             ThemeMode::Dark
         };
+        next.pill_position = match pos_dropdown.selected() {
+            1 => PillPosition::Top,
+            2 => PillPosition::Floating,
+            _ => PillPosition::Bottom,
+        };
+        next.live_preview = live_switch.is_active();
+        next.preview_style = match flair_dropdown.selected() {
+            1 => PreviewStyle::Terminal,
+            2 => PreviewStyle::Typewriter,
+            3 => PreviewStyle::Caption,
+            4 => PreviewStyle::Off,
+            _ => PreviewStyle::Editorial,
+        };
+        next.preview_size = match size_dropdown.selected() {
+            0 => PreviewSize::Compact,
+            2 => PreviewSize::Large,
+            _ => PreviewSize::Standard,
+        };
+        next.preview_prefix = prefix_entry.text().to_string();
+        if let Ok(v) = timeout_entry.text().trim().parse::<u64>() {
+            next.status_timeout_secs = v;
+        }
+
+        next.model_path = model_entry.text().trim().to_string();
+        next.flow.mode = match flow_mode_dropdown.selected() {
+            1 => CleanupMode::Clean,
+            2 => CleanupMode::Concise,
+            3 => CleanupMode::Code,
+            _ => CleanupMode::Off,
+        };
+        next.flow_model_path = flow_model_entry.text().trim().to_string();
+        next.flow.endpoint = flow_endpoint_entry.text().trim().to_string();
+        next.flow.vocabulary = vocab_entry
+            .text()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
 
         provider_c.load_from_string(theme::build_css(next.theme));
         if let Some(pill) = pill_holder.borrow().as_ref() {
             pill.set_theme(next.theme);
+            pill.set_flair(next.preview_style, next.preview_size);
+            pill.set_state(PillPhase::Ready, "✓ Settings saved", "applied");
         }
 
-        let _ = save(&config_path(), &next);
+        if let Err(err) = save(&config_path(), &next) {
+            eprintln!("[paratype] failed to save config: {err}");
+        } else {
+            eprintln!(
+                "[paratype] config saved: audio={:?} flair={:?} flow={:?}",
+                next.audio_device, next.preview_style, next.flow.mode
+            );
+        }
+
         if std::path::Path::new(&next.model_path).exists() {
             if let Ok(eng) = Engine::open(&next.model_path) {
                 state.borrow_mut().engine = Some(Arc::new(eng));
             }
         }
-        if next.flow.mode != CleanupMode::Off
-            && std::path::Path::new(&next.flow_model_path).exists()
+        if next.flow.mode != CleanupMode::Off && std::path::Path::new(&next.flow_model_path).exists()
         {
             if let Ok(flow) = FlowEngine::open(&next.flow_model_path) {
                 state.borrow_mut().flow_engine = Some(Arc::new(flow));
@@ -654,8 +883,23 @@ fn show_settings_window(
     });
     outer.append(&save_btn);
 
-    win.set_child(Some(&outer));
+    scroller.set_child(Some(&outer));
+    win.set_child(Some(&scroller));
     win.present();
+}
+
+fn make_card(outer: &GtkBox, title: &str) -> GtkBox {
+    let card = GtkBox::builder()
+        .orientation(Orientation::Vertical)
+        .spacing(8)
+        .build();
+    card.add_css_class("paratype-card");
+    let hdr = Label::new(Some(title));
+    hdr.add_css_class("paratype-section");
+    hdr.set_halign(gtk4::Align::Start);
+    card.append(&hdr);
+    outer.append(&card);
+    card
 }
 
 fn labeled_entry(parent: &GtkBox, title: &str, value: &str) -> Entry {
@@ -666,6 +910,34 @@ fn labeled_entry(parent: &GtkBox, title: &str, value: &str) -> Entry {
     parent.append(&lbl);
     parent.append(&entry);
     entry
+}
+
+fn labeled_widget(parent: &GtkBox, title: &str, widget: &impl IsA<gtk4::Widget>) {
+    let lbl = Label::new(Some(title));
+    lbl.set_halign(gtk4::Align::Start);
+    parent.append(&lbl);
+    parent.append(widget);
+}
+
+fn labeled_switch(parent: &GtkBox, title: &str, active: bool) -> Switch {
+    let row = GtkBox::new(Orientation::Horizontal, 8);
+    let lbl = Label::new(Some(title));
+    lbl.set_hexpand(true);
+    lbl.set_halign(gtk4::Align::Start);
+    let sw = Switch::builder().active(active).build();
+    row.append(&lbl);
+    row.append(&sw);
+    parent.append(&row);
+    sw
+}
+
+fn clip_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() > max_chars {
+        let head: String = s.chars().take(max_chars).collect();
+        format!("{head}…")
+    } else {
+        s.to_string()
+    }
 }
 
 fn format_hotkey(hk: &paratype_hotkey::HotkeyBinding) -> String {

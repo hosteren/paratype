@@ -22,6 +22,26 @@ pub enum PillPosition {
     Floating,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewStyle {
+    #[default]
+    Editorial,
+    Terminal,
+    Typewriter,
+    Caption,
+    Off,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewSize {
+    Compact,
+    #[default]
+    Standard,
+    Large,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub model_path: String,
@@ -35,9 +55,29 @@ pub struct AppConfig {
     pub theme: ThemeMode,
     #[serde(default)]
     pub pill_position: PillPosition,
+    #[serde(default = "default_true")]
+    pub live_preview: bool,
+    #[serde(default)]
+    pub preview_style: PreviewStyle,
+    #[serde(default)]
+    pub preview_size: PreviewSize,
+    #[serde(default)]
+    pub preview_prefix: String,
+    #[serde(default = "default_status_timeout_secs")]
+    pub status_timeout_secs: u64,
+    #[serde(default)]
+    pub append_trailing_space: bool,
     pub hotkey: HotkeyBinding,
     pub flow: FlowConfig,
     pub larynx: LarynxConfig,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_status_timeout_secs() -> u64 {
+    10
 }
 
 fn default_flow_model_path() -> String {
@@ -63,6 +103,12 @@ impl Default for AppConfig {
             min_peak_rms: 0.004,
             theme: ThemeMode::Dark,
             pill_position: PillPosition::Bottom,
+            live_preview: true,
+            preview_style: PreviewStyle::Editorial,
+            preview_size: PreviewSize::Standard,
+            preview_prefix: String::new(),
+            status_timeout_secs: default_status_timeout_secs(),
+            append_trailing_space: false,
             hotkey: HotkeyBinding::default(),
             flow: FlowConfig::default(),
             larynx: LarynxConfig::default(),
@@ -74,6 +120,12 @@ pub fn config_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from(".config"))
         .join("paratype/config.toml")
+}
+
+pub fn flair_css_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from(".config"))
+        .join("paratype/flair.css")
 }
 
 pub fn load_or_default(path: &Path) -> AppConfig {
@@ -101,6 +153,8 @@ mod tests {
         assert_eq!(cfg.hotkey.keys, vec!["KEY_LEFTALT", "KEY_LEFTMETA"]);
         assert_eq!(cfg.flow.endpoint, "http://127.0.0.1:8080");
         assert!(cfg.preserve_clipboard);
+        assert!(cfg.live_preview);
+        assert_eq!(cfg.status_timeout_secs, 10);
     }
 
     #[test]
@@ -108,6 +162,11 @@ mod tests {
         let cfg = AppConfig {
             theme: ThemeMode::Light,
             pill_position: PillPosition::Floating,
+            preview_style: PreviewStyle::Terminal,
+            preview_size: PreviewSize::Large,
+            preview_prefix: "» ".to_string(),
+            status_timeout_secs: 6,
+            append_trailing_space: true,
             language: "sv".to_string(),
             ..AppConfig::default()
         };
@@ -115,6 +174,11 @@ mod tests {
         let parsed: AppConfig = toml::from_str(&serialized).expect("deserialize");
         assert_eq!(parsed.theme, ThemeMode::Light);
         assert_eq!(parsed.pill_position, PillPosition::Floating);
+        assert_eq!(parsed.preview_style, PreviewStyle::Terminal);
+        assert_eq!(parsed.preview_size, PreviewSize::Large);
+        assert_eq!(parsed.preview_prefix, "» ");
+        assert_eq!(parsed.status_timeout_secs, 6);
+        assert!(parsed.append_trailing_space);
         assert_eq!(parsed.language, "sv");
     }
 }

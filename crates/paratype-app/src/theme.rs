@@ -1,6 +1,6 @@
 use crate::config::ThemeMode;
 
-/// Nordic Paper & Ink CSS stylesheet for GTK4 overlay pill and settings window.
+/// Nordic Paper & Ink CSS stylesheet for GTK4 3-tier HUD, live preview flairs, and Settings window.
 pub fn build_css(mode: ThemeMode) -> &'static str {
     match mode {
         ThemeMode::Dark => DARK_CSS,
@@ -13,12 +13,16 @@ window.paratype-pill-window {
     background-color: transparent;
 }
 
+.paratype-hud-stack {
+    background-color: transparent;
+}
+
 .paratype-pill {
     background-color: #211D19;
     color: #F1ECE3;
     border: 1px solid #423A33;
     border-radius: 6px;
-    padding: 8px 14px;
+    padding: 7px 12px;
 }
 
 .paratype-pill.recording {
@@ -29,9 +33,63 @@ window.paratype-pill-window {
     border-color: #FB7185;
 }
 
+.paratype-preview {
+    background-color: #181512;
+    color: #F1ECE3;
+    border: 1px solid #423A33;
+    border-radius: 6px;
+    padding: 8px 14px;
+}
+
+.paratype-preview.live {
+    border-color: #E07856;
+}
+
+.paratype-preview-text.flair-editorial {
+    font-family: Georgia, "Times New Roman", serif;
+    color: #F1ECE3;
+}
+
+.paratype-preview-text.flair-terminal {
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    color: #4ADE80;
+}
+
+.paratype-preview-text.flair-typewriter {
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    color: #FBBF24;
+    letter-spacing: 0.4px;
+}
+
+.paratype-preview-text.flair-caption {
+    font-family: "Inter", "Segoe UI", sans-serif;
+    font-weight: 600;
+    color: #F1ECE3;
+}
+
+.paratype-preview-text.size-compact {
+    font-size: 13px;
+}
+
+.paratype-preview-text.size-standard {
+    font-size: 15px;
+}
+
+.paratype-preview-text.size-large {
+    font-size: 19px;
+}
+
+.paratype-status-tab {
+    background-color: #211D19;
+    border: 1px solid #423A33;
+    border-top-width: 0px;
+    border-radius: 0px 0px 6px 6px;
+    padding: 3px 12px;
+}
+
 .paratype-status {
     font-family: "Inter", "Segoe UI", sans-serif;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
     color: #F1ECE3;
 }
@@ -55,16 +113,6 @@ window.paratype-pill-window {
     color: #C4B8A8;
 }
 
-.paratype-bar {
-    background-color: #423A33;
-    border-radius: 2px;
-    min-width: 3px;
-}
-
-.paratype-bar.active {
-    background-color: #E07856;
-}
-
 window.paratype-settings {
     background-color: #181512;
     color: #F1ECE3;
@@ -74,7 +122,7 @@ window.paratype-settings {
     background-color: #211D19;
     border: 1px solid #423A33;
     border-radius: 6px;
-    padding: 14px;
+    padding: 12px 14px;
 }
 
 .paratype-heading {
@@ -82,6 +130,13 @@ window.paratype-settings {
     font-size: 18px;
     font-weight: 700;
     color: #F1ECE3;
+}
+
+.paratype-section {
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 14px;
+    font-weight: 700;
+    color: #E07856;
 }
 
 button.paratype-primary {
@@ -123,12 +178,16 @@ window.paratype-pill-window {
     background-color: transparent;
 }
 
+.paratype-hud-stack {
+    background-color: transparent;
+}
+
 .paratype-pill {
     background-color: #FDFBF7;
     color: #1D1916;
     border: 1px solid #D1C7B8;
     border-radius: 6px;
-    padding: 8px 14px;
+    padding: 7px 12px;
 }
 
 .paratype-pill.recording {
@@ -139,9 +198,63 @@ window.paratype-pill-window {
     border-color: #B91C1C;
 }
 
+.paratype-preview {
+    background-color: #F6F2EA;
+    color: #1D1916;
+    border: 1px solid #D1C7B8;
+    border-radius: 6px;
+    padding: 8px 14px;
+}
+
+.paratype-preview.live {
+    border-color: #B84326;
+}
+
+.paratype-preview-text.flair-editorial {
+    font-family: Georgia, "Times New Roman", serif;
+    color: #1D1916;
+}
+
+.paratype-preview-text.flair-terminal {
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    color: #1C7C47;
+}
+
+.paratype-preview-text.flair-typewriter {
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    color: #92400E;
+    letter-spacing: 0.4px;
+}
+
+.paratype-preview-text.flair-caption {
+    font-family: "Inter", "Segoe UI", sans-serif;
+    font-weight: 600;
+    color: #1D1916;
+}
+
+.paratype-preview-text.size-compact {
+    font-size: 13px;
+}
+
+.paratype-preview-text.size-standard {
+    font-size: 15px;
+}
+
+.paratype-preview-text.size-large {
+    font-size: 19px;
+}
+
+.paratype-status-tab {
+    background-color: #FDFBF7;
+    border: 1px solid #D1C7B8;
+    border-top-width: 0px;
+    border-radius: 0px 0px 6px 6px;
+    padding: 3px 12px;
+}
+
 .paratype-status {
     font-family: "Inter", "Segoe UI", sans-serif;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
     color: #1D1916;
 }
@@ -165,16 +278,6 @@ window.paratype-pill-window {
     color: #574F47;
 }
 
-.paratype-bar {
-    background-color: #D1C7B8;
-    border-radius: 2px;
-    min-width: 3px;
-}
-
-.paratype-bar.active {
-    background-color: #B84326;
-}
-
 window.paratype-settings {
     background-color: #F6F2EA;
     color: #1D1916;
@@ -184,7 +287,7 @@ window.paratype-settings {
     background-color: #FDFBF7;
     border: 1px solid #D1C7B8;
     border-radius: 6px;
-    padding: 14px;
+    padding: 12px 14px;
 }
 
 .paratype-heading {
@@ -192,6 +295,13 @@ window.paratype-settings {
     font-size: 18px;
     font-weight: 700;
     color: #1D1916;
+}
+
+.paratype-section {
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 14px;
+    font-weight: 700;
+    color: #B84326;
 }
 
 button.paratype-primary {

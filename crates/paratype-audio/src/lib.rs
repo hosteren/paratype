@@ -1,5 +1,9 @@
+use std::env;
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, Stream};
@@ -19,8 +23,9 @@ pub enum AudioError {
     LockPoisoned,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioDeviceInfo {
+    pub id: String,
     pub name: String,
     pub is_default: bool,
 }
@@ -61,13 +66,89 @@ struct CaptureShared {
     sample_rate: u32,
 }
 
+enum CaptureBackend {
+    PipeWire {
+        child: Child,
+        reader: Option<JoinHandle<()>>,
+    },
+    Cpal(Stream),
+}
+
 pub struct AudioRecorder {
     shared: Arc<Mutex<CaptureShared>>,
     recording: Arc<AtomicBool>,
-    stream: Stream,
+    backend: CaptureBackend,
+    device_label: String,
+}
+
+fn command_exists(bin: &str) -> bool {
+    let Some(path_var) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+}
+
+pub fn parse_pactl_sources(raw: &str, default_source: &str) -> Vec<AudioDeviceInfo> {
+    let default_trimmed = default_source.trim();
+    let mut out = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_desc: Option<String> = None;
+
+    let flush = |name_opt: &mut Option<String>,
+                 desc_opt: &mut Option<String>,
+                 out: &mut Vec<AudioDeviceInfo>| {
+        if let Some(id) = name_opt.take() {
+            let desc = desc_opt.take().unwrap_or_else(|| id.clone());
+            if !id.ends_with(".monitor") {
+                let is_default = !default_trimmed.is_empty() && id == default_trimmed;
+                out.push(AudioDeviceInfo {
+                    id,
+                    name: desc,
+                    is_default,
+                });
+            }
+        } else {
+            *desc_opt = None;
+        }
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("Source #") {
+            flush(&mut cur_name, &mut cur_desc, &mut out);
+        } else if let Some(val) = trimmed.strip_prefix("Name:") {
+            cur_name = Some(val.trim().to_string());
+        } else if let Some(val) = trimmed.strip_prefix("Description:") {
+            cur_desc = Some(val.trim().to_string());
+        }
+    }
+    flush(&mut cur_name, &mut cur_desc, &mut out);
+
+    out.sort_by(|a, b| b.is_default.cmp(&a.is_default).then(a.name.cmp(&b.name)));
+    out
 }
 
 pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
+    if command_exists("pactl") && command_exists("parecord") {
+        let default_source = Command::new("pactl")
+            .args(["get-default-source"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+
+        if let Ok(out) = Command::new("pactl").args(["list", "sources"]).output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let parsed = parse_pactl_sources(&text, &default_source);
+                if !parsed.is_empty() {
+                    return Ok(parsed);
+                }
+            }
+        }
+    }
+
     let host = cpal::default_host();
     let default_name = host.default_input_device().and_then(|d| d.name().ok());
     let devices = host
@@ -78,7 +159,11 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
     for dev in devices {
         if let Ok(name) = dev.name() {
             let is_default = default_name.as_deref() == Some(name.as_str());
-            out.push(AudioDeviceInfo { name, is_default });
+            out.push(AudioDeviceInfo {
+                id: name.clone(),
+                name,
+                is_default,
+            });
         }
     }
     Ok(out)
@@ -86,12 +171,93 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
 
 impl AudioRecorder {
     pub fn start(preferred_device: Option<&str>) -> Result<Self, AudioError> {
+        let wanted = preferred_device
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if command_exists("parecord") {
+            return Self::start_pipewire(wanted);
+        }
+        Self::start_cpal(wanted)
+    }
+
+    fn start_pipewire(wanted: Option<&str>) -> Result<Self, AudioError> {
+        const SAMPLE_RATE: u32 = 16_000;
+        let mut cmd = Command::new("parecord");
+        cmd.args([
+            "--raw",
+            "--format=float32le",
+            "--rate=16000",
+            "--channels=1",
+            "--latency-msec=40",
+        ]);
+        if let Some(dev) = wanted {
+            cmd.arg(format!("--device={dev}"));
+        }
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| AudioError::StreamError(format!("parecord: {e}")))?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AudioError::StreamError("parecord missing stdout".to_string()))?;
+
+        let shared = Arc::new(Mutex::new(CaptureShared {
+            pcm: Vec::with_capacity(SAMPLE_RATE as usize * 15),
+            bars: [0.0; METER_BARS],
+            bar_cursor: 0,
+            current_rms: 0.0,
+            peak_rms: 0.0,
+            sample_rate: SAMPLE_RATE,
+        }));
+        let recording = Arc::new(AtomicBool::new(true));
+
+        let shared_cb = Arc::clone(&shared);
+        let rec_cb = Arc::clone(&recording);
+        let reader = thread::spawn(move || {
+            let mut raw = [0u8; 2560]; // 640 f32 samples = 40 ms @ 16 kHz
+            let mut rem: Vec<u8> = Vec::with_capacity(4);
+            let mut samples: Vec<f32> = Vec::with_capacity(640);
+            while rec_cb.load(Ordering::Acquire) {
+                match stdout.read(&mut raw) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        rem.extend_from_slice(&raw[..n]);
+                        let usable = (rem.len() / 4) * 4;
+                        if usable >= 4 {
+                            samples.clear();
+                            for &chunk in rem[..usable].as_chunks::<4>().0 {
+                                samples.push(f32::from_le_bytes(chunk));
+                            }
+                            push_interleaved(&shared_cb, &samples, 1);
+                            rem.drain(..usable);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            shared,
+            recording,
+            backend: CaptureBackend::PipeWire {
+                child,
+                reader: Some(reader),
+            },
+            device_label: wanted.unwrap_or("@DEFAULT_SOURCE@").to_string(),
+        })
+    }
+
+    fn start_cpal(wanted: Option<&str>) -> Result<Self, AudioError> {
         let host = cpal::default_host();
-        let device = match preferred_device.filter(|s| !s.trim().is_empty()) {
-            Some(wanted) => host
+        let device = match wanted {
+            Some(target) => host
                 .input_devices()
                 .map_err(|e| AudioError::ConfigError(e.to_string()))?
-                .find(|d| d.name().map(|n| n == wanted).unwrap_or(false))
+                .find(|d| d.name().map(|n| n == target).unwrap_or(false))
                 .or_else(|| host.default_input_device())
                 .ok_or(AudioError::NoInputDevice)?,
             None => host
@@ -99,6 +265,7 @@ impl AudioRecorder {
                 .ok_or(AudioError::NoInputDevice)?,
         };
 
+        let device_label = device.name().unwrap_or_else(|_| "default".to_string());
         let supported = device
             .default_input_config()
             .map_err(|e| AudioError::ConfigError(e.to_string()))?;
@@ -171,8 +338,13 @@ impl AudioRecorder {
         Ok(Self {
             shared,
             recording,
-            stream,
+            backend: CaptureBackend::Cpal(stream),
+            device_label,
         })
+    }
+
+    pub fn device_label(&self) -> &str {
+        &self.device_label
     }
 
     pub fn snapshot(&self) -> MeterSnapshot {
@@ -192,9 +364,28 @@ impl AudioRecorder {
         }
     }
 
+    pub fn pcm_snapshot(&self) -> (Vec<f32>, u32) {
+        let Ok(guard) = self.shared.lock() else {
+            return (Vec::new(), 16_000);
+        };
+        (guard.pcm.clone(), guard.sample_rate)
+    }
+
     pub fn stop(self) -> Result<CapturedAudio, AudioError> {
         self.recording.store(false, Ordering::Release);
-        drop(self.stream);
+        match self.backend {
+            CaptureBackend::PipeWire { mut child, reader } => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(handle) = reader {
+                    let _ = handle.join();
+                }
+            }
+            CaptureBackend::Cpal(stream) => {
+                drop(stream);
+            }
+        }
+
         let mut guard = self.shared.lock().map_err(|_| AudioError::LockPoisoned)?;
         let samples = std::mem::take(&mut guard.pcm);
         let duration_secs = samples.len() as f32 / guard.sample_rate.max(1) as f32;
@@ -288,5 +479,27 @@ mod tests {
             duration_secs: 1.0,
         };
         assert!(passes_noise_gate(&speech, 0.2, 0.005));
+    }
+
+    #[test]
+    fn parses_pactl_sources_and_filters_monitors() {
+        let sample = "\
+Source #50
+\tName: alsa_output.usb-SteelSeries.mono-chat.monitor
+\tDescription: Monitor of SteelSeries Arctis 7 Chat
+Source #52
+\tName: alsa_input.usb-SteelSeries.mono-chat
+\tDescription: SteelSeries Arctis 7 Chat
+Source #1940
+\tName: bluez_input.C0:86:B3:B6:90:18
+\tDescription: OpenRun by Shokz
+";
+        let list = parse_pactl_sources(sample, "bluez_input.C0:86:B3:B6:90:18");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "bluez_input.C0:86:B3:B6:90:18");
+        assert_eq!(list[0].name, "OpenRun by Shokz");
+        assert!(list[0].is_default);
+        assert_eq!(list[1].id, "alsa_input.usb-SteelSeries.mono-chat");
+        assert!(!list[1].is_default);
     }
 }
