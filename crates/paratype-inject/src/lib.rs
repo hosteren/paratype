@@ -166,6 +166,22 @@ pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str,
     }
 }
 
+pub fn select_wayland_strategy(doc: &InjectDoctorReport) -> &'static str {
+    if doc.has_wtype && doc.has_wl_copy {
+        "wtype"
+    } else if doc.has_wtype {
+        "wtype"
+    } else if doc.has_wl_copy && doc.has_ydotool {
+        "wl-copy+ydotool"
+    } else if doc.has_wl_copy {
+        "wl-copy"
+    } else if doc.has_ydotool {
+        "ydotool"
+    } else {
+        "none"
+    }
+}
+
 fn inject_wayland(
     text: &str,
     preserve_clipboard: bool,
@@ -184,13 +200,23 @@ fn inject_wayland(
             None
         };
         run_with_stdin("wl-copy", &[], text)?;
-        if doc.has_wtype {
-            let _ = run_args("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
+        if doc.has_wtype
+            && run_args("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]).is_ok()
+        {
             if let Some(old) = prev {
                 std::thread::sleep(Duration::from_millis(80));
                 let _ = run_with_stdin("wl-copy", &[], &old);
             }
             return Ok("wl-copy+wtype");
+        }
+        if doc.has_ydotool
+            && run_args("ydotool", &["key", "29:1", "47:1", "47:0", "29:0"]).is_ok()
+        {
+            if let Some(old) = prev {
+                std::thread::sleep(Duration::from_millis(80));
+                let _ = run_with_stdin("wl-copy", &[], &old);
+            }
+            return Ok("wl-copy+ydotool");
         }
         return Ok("wl-copy");
     }
@@ -500,5 +526,45 @@ mod tests {
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(wav.len(), 44 + 6);
+    }
+
+    #[test]
+    fn wayland_strategy_prefers_wtype_then_wl_copy_plus_ydotool() {
+        let base = InjectDoctorReport {
+            display_server: DisplayServer::Wayland,
+            has_wl_copy: false,
+            has_wl_paste: false,
+            has_wtype: false,
+            has_ydotool: false,
+            has_xsel: false,
+            has_xdotool: false,
+        };
+        assert_eq!(select_wayland_strategy(&base), "none");
+
+        let with_wtype = InjectDoctorReport {
+            has_wtype: true,
+            has_wl_copy: true,
+            ..base.clone()
+        };
+        assert_eq!(select_wayland_strategy(&with_wtype), "wtype");
+
+        let kde_plasma = InjectDoctorReport {
+            has_wl_copy: true,
+            has_ydotool: true,
+            ..base.clone()
+        };
+        assert_eq!(select_wayland_strategy(&kde_plasma), "wl-copy+ydotool");
+
+        let clipboard_only = InjectDoctorReport {
+            has_wl_copy: true,
+            ..base.clone()
+        };
+        assert_eq!(select_wayland_strategy(&clipboard_only), "wl-copy");
+
+        let ydotool_only = InjectDoctorReport {
+            has_ydotool: true,
+            ..base
+        };
+        assert_eq!(select_wayland_strategy(&ydotool_only), "ydotool");
     }
 }

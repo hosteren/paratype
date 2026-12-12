@@ -48,6 +48,26 @@ Install Rust if you do not have `cargo` yet:
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
+### Arch Linux / CachyOS
+
+```bash
+sudo pacman -S --needed \
+  base-devel cmake ninja pkgconf \
+  alsa-lib gtk4 gtk4-layer-shell rust \
+  wl-clipboard ydotool vulkan-headers shaderc
+
+# Allow non-root global hotkey detection via /dev/input and ydotool (/dev/uinput):
+sudo usermod -aG input "$USER"
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
+  | sudo tee /etc/udev/rules.d/80-uinput.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Log out and back in once, then enable ydotoold on KDE Plasma / GNOME Wayland:
+systemctl --user enable --now ydotool.service
+```
+
+To enable GPU acceleration with Vulkan (`AMD` / `Intel` / `NVIDIA`), configure CMake with `-DPARATYPE_VULKAN=ON` below.
+
 ### 2. Build the C++ Speech Core & Run the Rust Workspace
 
 ```bash
