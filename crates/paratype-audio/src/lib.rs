@@ -35,7 +35,13 @@ pub struct CapturedAudio {
     pub samples: Vec<f32>,
     pub sample_rate: u32,
     pub peak_rms: f32,
+    pub mean_rms: f32,
+    pub max_abs: f32,
     pub duration_secs: f32,
+}
+
+pub fn is_bluetooth_source(id: &str) -> bool {
+    id.trim().starts_with("bluez_input")
 }
 
 #[derive(Debug, Clone)]
@@ -187,8 +193,10 @@ impl AudioRecorder {
             "--format=float32le",
             "--rate=16000",
             "--channels=1",
-            "--latency-msec=40",
         ]);
+        if !wanted.is_some_and(is_bluetooth_source) {
+            cmd.arg("--latency-msec=40");
+        }
         if let Some(dev) = wanted {
             cmd.arg(format!("--device={dev}"));
         }
@@ -387,10 +395,14 @@ impl AudioRecorder {
         let mut guard = self.shared.lock().map_err(|_| AudioError::LockPoisoned)?;
         let samples = std::mem::take(&mut guard.pcm);
         let duration_secs = samples.len() as f32 / guard.sample_rate.max(1) as f32;
+        let mean_rms = compute_rms(&samples);
+        let max_abs = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         Ok(CapturedAudio {
             samples,
             sample_rate: guard.sample_rate,
             peak_rms: guard.peak_rms,
+            mean_rms,
+            max_abs,
             duration_secs,
         })
     }
@@ -458,6 +470,8 @@ mod tests {
             samples: vec![0.0005; 16000],
             sample_rate: 16000,
             peak_rms: 0.0005,
+            mean_rms: 0.0005,
+            max_abs: 0.0005,
             duration_secs: 1.0,
         };
         assert!(!passes_noise_gate(&silent, 0.2, 0.005));
@@ -466,6 +480,8 @@ mod tests {
             samples: vec![0.2; 1600],
             sample_rate: 16000,
             peak_rms: 0.2,
+            mean_rms: 0.2,
+            max_abs: 0.2,
             duration_secs: 0.1,
         };
         assert!(!passes_noise_gate(&too_short, 0.2, 0.005));
@@ -474,9 +490,17 @@ mod tests {
             samples: vec![0.15; 16000],
             sample_rate: 16000,
             peak_rms: 0.15,
+            mean_rms: 0.15,
+            max_abs: 0.15,
             duration_secs: 1.0,
         };
         assert!(passes_noise_gate(&speech, 0.2, 0.005));
+    }
+
+    #[test]
+    fn detects_bluetooth_pipewire_sources() {
+        assert!(is_bluetooth_source("bluez_input.C0:86:B3:B6:90:18"));
+        assert!(!is_bluetooth_source("alsa_input.usb-SteelSeries_Arctis_7"));
     }
 
     #[test]

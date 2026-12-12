@@ -5,15 +5,18 @@
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "Usage: %s <bonsai.gguf> <messy dictation text>\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s <bonsai.gguf> <messy dictation text> [system_prompt]\n", argv[0]);
         return 2;
     }
 
     const char* model_path = argv[1];
     const char* user_text = argv[2];
-    const char* sys_prompt =
-        "Clean up dictated speech punctuation, capitalization, and obvious speech disfluencies. "
-        "Preserve exact meaning, language, and technical names. Output ONLY the final text.";
+    const char* sys_prompt = (argc >= 4 && argv[3][0] != '\0') ? argv[3]
+        : "Clean up dictated speech: remove filler words (like um, uh, ah, eh, alltså, liksom) "
+          "and false starts, apply speaker self-corrections (keep only the corrected wording), and "
+          "fix capitalization and punctuation. Keep the exact meaning, technical terms, and "
+          "original language—never translate. Output ONLY the final cleaned text without quotes or "
+          "commentary.";
 
     char* err = nullptr;
     auto t0 = std::chrono::steady_clock::now();

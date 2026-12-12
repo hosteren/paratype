@@ -20,8 +20,8 @@ use paratype_audio::{list_input_devices, passes_noise_gate, AudioRecorder, METER
 use paratype_core_sys::{Engine, FlowEngine};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
-    build_flow_system_prompt, clean_with_flow_fail_open, diagnose_inject, inject_text,
-    strip_thinking_blocks, transcribe_via_larynx, CleanupMode,
+    build_flow_system_prompt, clean_with_flow_fail_open, diagnose_inject, encode_wav_pcm16,
+    inject_text, strip_thinking_blocks, transcribe_via_larynx, CleanupMode,
 };
 
 use crate::config::{
@@ -289,12 +289,23 @@ fn build_ui(app: &Application) {
                     match rec.stop() {
                         Ok(audio) => {
                             eprintln!(
-                                "[paratype] capture stopped: duration={:.2}s peak_rms={:.4} samples={} rate={}",
+                                "[paratype] capture stopped: duration={:.2}s mean_rms={:.4} peak_rms={:.4} max_abs={:.3} samples={} rate={} rss={:.0}MiB",
                                 audio.duration_secs,
+                                audio.mean_rms,
                                 audio.peak_rms,
+                                audio.max_abs,
                                 audio.samples.len(),
-                                audio.sample_rate
+                                audio.sample_rate,
+                                read_rss_mib().unwrap_or(0.0)
                             );
+                            if std::env::var("PARATYPE_DEBUG_WAV").as_deref() == Ok("1") {
+                                let wav = encode_wav_pcm16(&audio.samples, audio.sample_rate);
+                                if let Err(err) = std::fs::write("/tmp/paratype-last.wav", wav) {
+                                    eprintln!("[paratype] debug wav write failed: {err}");
+                                } else {
+                                    eprintln!("[paratype] wrote /tmp/paratype-last.wav");
+                                }
+                            }
                             if !passes_noise_gate(
                                 &audio,
                                 cfg_snap.min_audio_secs,
@@ -625,6 +636,14 @@ fn show_settings_window(
     mic_dropdown.set_selected(selected_mic);
     labeled_widget(&audio_card, "Microphone source", &mic_dropdown);
 
+    let bt_hint = Label::new(Some(
+        "Tip: Bluetooth headsets switch to call mode (HFP) on record; USB/wired mics stay instant.",
+    ));
+    bt_hint.add_css_class("paratype-mono");
+    bt_hint.set_halign(gtk4::Align::Start);
+    bt_hint.set_wrap(true);
+    audio_card.append(&bt_hint);
+
     let lang_entry = labeled_entry(
         &audio_card,
         "Language (auto / en / sv / ...)",
@@ -790,8 +809,9 @@ fn show_settings_window(
     let doc_hk = diagnose_input_permissions();
     let doc_inj = diagnose_inject();
     let doctor_lbl = Label::new(Some(&format!(
-        "Doctor: {:?} · mics={} · keyboards={} · wl-copy={} · wtype={} · ydotool={}",
+        "Doctor: {:?} · RAM={:.0} MiB · mics={} · keyboards={} · wl-copy={} · wtype={} · ydotool={}",
         doc_inj.display_server,
+        read_rss_mib().unwrap_or(0.0),
         devices.len(),
         doc_hk.readable_keyboards,
         doc_inj.has_wl_copy,
@@ -892,19 +912,25 @@ fn show_settings_window(
             );
         }
 
-        if std::path::Path::new(&next.model_path).exists() {
+        let prev_model = state.borrow().cfg.model_path.clone();
+        let prev_flow_model = state.borrow().cfg.flow_model_path.clone();
+        let need_stt_reload = state.borrow().engine.is_none() || next.model_path != prev_model;
+        let need_flow_reload = next.flow.mode != CleanupMode::Off
+            && (state.borrow().flow_engine.is_none() || next.flow_model_path != prev_flow_model);
+
+        if need_stt_reload && std::path::Path::new(&next.model_path).exists() {
+            state.borrow_mut().engine = None;
             if let Ok(eng) = Engine::open(&next.model_path) {
                 state.borrow_mut().engine = Some(Arc::new(eng));
             }
         }
-        if next.flow.mode != CleanupMode::Off
-            && std::path::Path::new(&next.flow_model_path).exists()
-        {
+        if next.flow.mode == CleanupMode::Off {
+            state.borrow_mut().flow_engine = None;
+        } else if need_flow_reload && std::path::Path::new(&next.flow_model_path).exists() {
+            state.borrow_mut().flow_engine = None;
             if let Ok(flow) = FlowEngine::open(&next.flow_model_path) {
                 state.borrow_mut().flow_engine = Some(Arc::new(flow));
             }
-        } else if next.flow.mode == CleanupMode::Off {
-            state.borrow_mut().flow_engine = None;
         }
         state.borrow_mut().cfg = next;
         win_c.close();
@@ -957,6 +983,12 @@ fn labeled_switch(parent: &GtkBox, title: &str, active: bool) -> Switch {
     row.append(&sw);
     parent.append(&row);
     sw
+}
+
+fn read_rss_mib() -> Option<f64> {
+    let raw = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let resident_pages: f64 = raw.split_whitespace().nth(1)?.parse().ok()?;
+    Some((resident_pages * 4096.0) / (1024.0 * 1024.0))
 }
 
 fn clip_chars(s: &str, max_chars: usize) -> String {

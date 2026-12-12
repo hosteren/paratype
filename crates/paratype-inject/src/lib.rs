@@ -329,13 +329,13 @@ pub fn build_flow_system_prompt(mode: CleanupMode, vocabulary: &[String]) -> Str
     let base = match mode {
         CleanupMode::Off => return String::new(),
         CleanupMode::Clean => {
-            "Clean up dictated speech punctuation, capitalization, and obvious speech disfluencies. Preserve exact meaning, language, and technical names. Output ONLY the final text."
+            "You are a speech cleanup editor. Fix punctuation and capitalization, delete filler words (um, uh, eh, alltså, liksom, so yeah), and keep only the final intended words when the speaker corrects themselves. Keep the same language. Reply only with the cleaned text."
         }
         CleanupMode::Concise => {
-            "Tighten dictated speech into crisp, grammatical prose without filler words. Preserve original language and intent. Output ONLY the final text."
+            "Tighten dictated speech into crisp, grammatical prose without filler words or repetition, honoring speaker self-corrections. Keep the original language and intent unchanged. Reply only with the final text."
         }
         CleanupMode::Code => {
-            "Format dictated speech for technical notes, shell commands, or code comments. Keep identifiers and symbols exact. Output ONLY the final text."
+            "Convert dictated speech into clean technical prose or commands. Fix punctuation and formatting. Output only the cleaned text."
         }
     };
 

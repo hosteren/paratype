@@ -336,8 +336,18 @@ bool eval_step(const bonsai::Model& m,
     return true;
 }
 
-int32_t sample_token(const std::vector<float>& logits, float temperature, std::mt19937& rng) {
+int32_t sample_token(std::vector<float>& logits,
+                     const std::vector<int32_t>& recent,
+                     float temperature,
+                     std::mt19937& rng) {
     if (logits.empty()) return 0;
+    const size_t lookback = std::min<size_t>(recent.size(), 16);
+    for (size_t i = recent.size() - lookback; i < recent.size(); ++i) {
+        const int32_t tok = recent[i];
+        if (tok >= 0 && static_cast<size_t>(tok) < logits.size()) {
+            logits[tok] = (logits[tok] > 0.0f) ? (logits[tok] / 1.12f) : (logits[tok] * 1.12f);
+        }
+    }
     if (temperature <= 0.0f) {
         return static_cast<int32_t>(
             std::max_element(logits.begin(), logits.end()) - logits.begin());
@@ -454,7 +464,7 @@ char* bonsai_generate_chat(bonsai_ctx* ctx,
 
     auto td0 = std::chrono::steady_clock::now();
     for (int step = 0; step < limit; ++step) {
-        int32_t tok = sample_token(logits, temperature, rng);
+        int32_t tok = sample_token(logits, generated, temperature, rng);
         if (tok == eos || tok == im_end) {
             break;
         }
