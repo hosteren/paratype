@@ -51,6 +51,12 @@ paratype_engine_t* paratype_core_open(const char* gguf_path,
         return nullptr;
     }
 
+#ifndef _WIN32
+    // Work around NVIDIA Vulkan NV_coopmat2v producing blank outputs on
+    // Parakeet FastConformer Q8_0 layers while keeping KHR_coopmat fast path.
+    setenv("GGML_VK_DISABLE_COOPMAT2", "1", 0);
+#endif
+
     auto t0 = std::chrono::steady_clock::now();
     parakeet_ctx* ctx = parakeet_capi_load(gguf_path);
     double ms = elapsed_ms(t0);
