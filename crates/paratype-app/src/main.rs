@@ -15,10 +15,11 @@ use gtk4::{
     STYLE_PROVIDER_PRIORITY_APPLICATION,
 };
 use paratype_audio::{list_input_devices, passes_noise_gate, AudioRecorder, METER_BARS};
-use paratype_core_sys::Engine;
+use paratype_core_sys::{Engine, FlowEngine};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
-    clean_with_flow_fail_open, diagnose_inject, inject_text, transcribe_via_larynx, CleanupMode,
+    build_flow_system_prompt, clean_with_flow_fail_open, diagnose_inject, inject_text,
+    strip_thinking_blocks, transcribe_via_larynx, CleanupMode,
 };
 
 use crate::config::{config_path, load_or_default, save, AppConfig, ThemeMode};
@@ -39,6 +40,7 @@ struct RuntimeState {
     cfg: AppConfig,
     recorder: Option<AudioRecorder>,
     engine: Option<Arc<Engine>>,
+    flow_engine: Option<Arc<FlowEngine>>,
     recording: bool,
 }
 
@@ -65,6 +67,7 @@ fn print_doctor() {
     println!("  core_version       : {}", paratype_core_sys::version());
     println!("  config_path        : {}", config_path().display());
     println!("  model_path         : {}", cfg.model_path);
+    println!("  flow_model_path    : {}", cfg.flow_model_path);
     println!("  display_server     : {:?}", inj.display_server);
     println!(
         "  inject_tools       : wl-copy={} wl-paste={} wtype={} ydotool={} xsel={} xdotool={}",
@@ -106,6 +109,7 @@ fn build_ui(app: &Application) {
         cfg: cfg.clone(),
         recorder: None,
         engine: None,
+        flow_engine: None,
         recording: false,
     }));
 
@@ -117,6 +121,16 @@ fn build_ui(app: &Application) {
             }
             Err(err) => {
                 eprintln!("paratype: failed initial model load: {err}");
+            }
+        }
+    }
+    if cfg.flow.mode != CleanupMode::Off && std::path::Path::new(&cfg.flow_model_path).exists() {
+        match FlowEngine::open(&cfg.flow_model_path) {
+            Ok(flow) => {
+                state.borrow_mut().flow_engine = Some(Arc::new(flow));
+            }
+            Err(err) => {
+                eprintln!("paratype: failed initial Flow model load: {err}");
             }
         }
     }
@@ -211,6 +225,7 @@ fn build_ui(app: &Application) {
                     };
                     let cfg_snap = st.cfg.clone();
                     let engine_snap = st.engine.clone();
+                    let flow_snap = st.flow_engine.clone();
                     drop(st);
 
                     match rec.stop() {
@@ -239,6 +254,7 @@ fn build_ui(app: &Application) {
                                 run_pipeline(
                                     cfg_snap,
                                     engine_snap,
+                                    flow_snap,
                                     audio.samples,
                                     audio.sample_rate,
                                     tx,
@@ -312,6 +328,7 @@ fn build_ui(app: &Application) {
 fn run_pipeline(
     cfg: AppConfig,
     engine: Option<Arc<Engine>>,
+    flow_engine: Option<Arc<FlowEngine>>,
     samples: Vec<f32>,
     sample_rate: u32,
     tx: mpsc::Sender<WorkerMsg>,
@@ -349,13 +366,35 @@ fn run_pipeline(
         return;
     }
 
-    let flow_res = clean_with_flow_fail_open(&cfg.flow, &raw_text);
-    match inject_text(&flow_res.text, cfg.preserve_clipboard) {
+    let (cleaned_text, flow_ms) = if cfg.flow.mode == CleanupMode::Off {
+        (raw_text.trim().to_string(), 0.0)
+    } else if let Some(flow) = flow_engine {
+        let sys_prompt = build_flow_system_prompt(cfg.flow.mode, &cfg.flow.vocabulary);
+        match flow.clean_chat(&sys_prompt, raw_text.trim(), 256) {
+            Ok(out) => {
+                let text = strip_thinking_blocks(&out.text);
+                if text.is_empty() {
+                    (raw_text.trim().to_string(), out.transcribe_ms)
+                } else {
+                    (text, out.transcribe_ms)
+                }
+            }
+            Err(err) => {
+                eprintln!("paratype: in-process Flow failed open: {err}");
+                (raw_text.trim().to_string(), 0.0)
+            }
+        }
+    } else {
+        let flow_res = clean_with_flow_fail_open(&cfg.flow, &raw_text);
+        (flow_res.text, flow_res.elapsed_ms)
+    };
+
+    match inject_text(&cleaned_text, cfg.preserve_clipboard) {
         Ok(backend) => {
             let _ = tx.send(WorkerMsg::Finished {
-                text: flow_res.text,
+                text: cleaned_text,
                 stt_ms,
-                flow_ms: flow_res.elapsed_ms,
+                flow_ms,
                 backend: backend.to_string(),
             });
         }
@@ -402,6 +441,11 @@ fn show_settings_window(
     card.add_css_class("paratype-card");
 
     let model_entry = labeled_entry(&card, "Parakeet GGUF path", &cfg.model_path);
+    let flow_model_entry = labeled_entry(
+        &card,
+        "Flow GGUF path (Ternary-Bonsai)",
+        &cfg.flow_model_path,
+    );
     let lang_entry = labeled_entry(&card, "Language (auto / en / sv / ...)", &cfg.language);
     let keys_entry = labeled_entry(
         &card,
@@ -451,6 +495,7 @@ fn show_settings_window(
     save_btn.connect_clicked(move |_| {
         let mut next = state.borrow().cfg.clone();
         next.model_path = model_entry.text().to_string();
+        next.flow_model_path = flow_model_entry.text().to_string();
         next.language = lang_entry.text().to_string();
         next.hotkey.keys = keys_entry
             .text()
@@ -480,6 +525,15 @@ fn show_settings_window(
             if let Ok(eng) = Engine::open(&next.model_path) {
                 state.borrow_mut().engine = Some(Arc::new(eng));
             }
+        }
+        if next.flow.mode != CleanupMode::Off
+            && std::path::Path::new(&next.flow_model_path).exists()
+        {
+            if let Ok(flow) = FlowEngine::open(&next.flow_model_path) {
+                state.borrow_mut().flow_engine = Some(Arc::new(flow));
+            }
+        } else if next.flow.mode == CleanupMode::Off {
+            state.borrow_mut().flow_engine = None;
         }
         state.borrow_mut().cfg = next;
         win_c.close();

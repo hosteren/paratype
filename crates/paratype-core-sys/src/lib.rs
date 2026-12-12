@@ -11,6 +11,11 @@ struct ParatypeEngineOpaque {
 }
 
 #[repr(C)]
+struct ParatypeFlowOpaque {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
 struct ParatypeResultRaw {
     text: *mut c_char,
     error: *mut c_char,
@@ -40,6 +45,18 @@ extern "C" {
     ) -> ParatypeResultRaw;
     fn paratype_core_free_string(s: *mut c_char);
     fn paratype_core_free_result(res: *mut ParatypeResultRaw);
+    fn paratype_flow_open(
+        gguf_path: *const c_char,
+        out_load_ms: *mut c_double,
+        out_error: *mut *mut c_char,
+    ) -> *mut ParatypeFlowOpaque;
+    fn paratype_flow_close(flow: *mut ParatypeFlowOpaque);
+    fn paratype_flow_clean(
+        flow: *mut ParatypeFlowOpaque,
+        system_prompt: *const c_char,
+        raw_text: *const c_char,
+        max_tokens: c_int,
+    ) -> ParatypeResultRaw;
 }
 
 #[derive(Debug, Error)]
@@ -201,6 +218,74 @@ fn extract_result(raw: &mut ParatypeResultRaw) -> Result<TranscribeOutput, CoreE
     })
 }
 
+struct FlowHandle(NonNull<ParatypeFlowOpaque>);
+
+// SAFETY: `paratype_flow_t` is guarded by `Mutex` so GGML graph & state cache access
+// is strictly serialized.
+unsafe impl Send for FlowHandle {}
+
+impl Drop for FlowHandle {
+    fn drop(&mut self) {
+        unsafe { paratype_flow_close(self.0.as_ptr()) };
+    }
+}
+
+pub struct FlowEngine {
+    handle: Mutex<FlowHandle>,
+    pub load_ms: f64,
+}
+
+impl FlowEngine {
+    pub fn open(gguf_path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        let path_str = gguf_path.as_ref().to_string_lossy();
+        let c_path = CString::new(path_str.as_ref())?;
+        let mut load_ms: c_double = 0.0;
+        let mut err_ptr: *mut c_char = std::ptr::null_mut();
+
+        let raw = unsafe { paratype_flow_open(c_path.as_ptr(), &mut load_ms, &mut err_ptr) };
+        let non_null = match NonNull::new(raw) {
+            Some(ptr) => {
+                if !err_ptr.is_null() {
+                    unsafe { paratype_core_free_string(err_ptr) };
+                }
+                ptr
+            }
+            None => {
+                let msg = if err_ptr.is_null() {
+                    "unknown Flow model load failure".to_string()
+                } else {
+                    let s = unsafe { CStr::from_ptr(err_ptr) }
+                        .to_string_lossy()
+                        .into_owned();
+                    unsafe { paratype_core_free_string(err_ptr) };
+                    s
+                };
+                return Err(CoreError::LoadFailed(msg));
+            }
+        };
+
+        Ok(Self {
+            handle: Mutex::new(FlowHandle(non_null)),
+            load_ms,
+        })
+    }
+
+    pub fn clean_chat(
+        &self,
+        system_prompt: &str,
+        raw_text: &str,
+        max_tokens: i32,
+    ) -> Result<TranscribeOutput, CoreError> {
+        let c_sys = CString::new(system_prompt)?;
+        let c_raw = CString::new(raw_text)?;
+        let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let mut raw = unsafe {
+            paratype_flow_clean(guard.0.as_ptr(), c_sys.as_ptr(), c_raw.as_ptr(), max_tokens)
+        };
+        extract_result(&mut raw)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +300,12 @@ mod tests {
     #[test]
     fn open_rejects_empty_path() {
         let err = Engine::open("").err().expect("empty path must fail");
+        assert!(matches!(err, CoreError::LoadFailed(_)));
+    }
+
+    #[test]
+    fn flow_open_rejects_empty_path() {
+        let err = FlowEngine::open("").err().expect("empty path must fail");
         assert!(matches!(err, CoreError::LoadFailed(_)));
     }
 }

@@ -59,8 +59,15 @@ set(PARAKEET_SRCS
     parakeet/transducer_batch.cpp
 )
 
+set(BONSAI_SRCS
+    bonsai/bonsai_tokenizer.cpp
+    bonsai/bonsai_model.cpp
+    bonsai/bonsai_infer.cpp
+)
+
 add_library(paratype_core SHARED
     ${PARAKEET_SRCS}
+    ${BONSAI_SRCS}
     src/paratype_core.cpp
 )
 
@@ -68,6 +75,8 @@ target_include_directories(paratype_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/parakeet
     ${CMAKE_CURRENT_SOURCE_DIR}/parakeet/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/bonsai
+    ${CMAKE_CURRENT_SOURCE_DIR}/bonsai/include
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/include
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/src
 )
@@ -93,6 +102,13 @@ endif()
 add_executable(paratype-bench src/paratype_bench.cpp)
 target_link_libraries(paratype-bench PRIVATE paratype_core)
 set_target_properties(paratype-bench PROPERTIES
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+)
+
+add_executable(bonsai-bench src/bonsai_bench.cpp)
+target_link_libraries(bonsai-bench PRIVATE paratype_core)
+set_target_properties(bonsai-bench PROPERTIES
     BUILD_RPATH "$ORIGIN"
     INSTALL_RPATH "$ORIGIN"
 )

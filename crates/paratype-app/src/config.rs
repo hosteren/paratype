@@ -16,6 +16,8 @@ pub enum ThemeMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub model_path: String,
+    #[serde(default = "default_flow_model_path")]
+    pub flow_model_path: String,
     pub language: String,
     pub audio_device: String,
     pub preserve_clipboard: bool,
@@ -27,6 +29,14 @@ pub struct AppConfig {
     pub larynx: LarynxConfig,
 }
 
+fn default_flow_model_path() -> String {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from(".cache"))
+        .join("paratype/models/Ternary-Bonsai-2-2B-Q2_0.gguf")
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         let model_default = dirs::cache_dir()
@@ -34,6 +44,7 @@ impl Default for AppConfig {
             .join("paratype/models/parakeet-redux-Q8_0.gguf");
         Self {
             model_path: model_default.to_string_lossy().into_owned(),
+            flow_model_path: default_flow_model_path(),
             language: "auto".to_string(),
             audio_device: String::new(),
             preserve_clipboard: true,

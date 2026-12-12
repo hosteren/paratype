@@ -43,6 +43,22 @@ paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
 void paratype_core_free_string(char* s);
 void paratype_core_free_result(paratype_result_t* res);
 
+typedef struct paratype_flow paratype_flow_t;
+
+/* Load an in-process Ternary-Bonsai GGUF Flow cleanup model. Returns NULL on error. */
+paratype_flow_t* paratype_flow_open(const char* gguf_path,
+                                    double* out_load_ms,
+                                    char** out_error);
+
+/* Release a Flow engine loaded via paratype_flow_open. Safe on NULL. */
+void paratype_flow_close(paratype_flow_t* flow);
+
+/* Run local Flow cleanup generation. Always free result with paratype_core_free_result. */
+paratype_result_t paratype_flow_clean(paratype_flow_t* flow,
+                                      const char* system_prompt,
+                                      const char* raw_text,
+                                      int max_tokens);
+
 #ifdef __cplusplus
 }
 #endif

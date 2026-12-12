@@ -1,5 +1,6 @@
 #include "paratype_core.h"
 #include "parakeet_capi.h"
+#include "bonsai.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -172,4 +173,77 @@ void paratype_core_free_result(paratype_result_t* res) {
         std::free(res->error);
         res->error = nullptr;
     }
+}
+
+struct paratype_flow {
+    bonsai_ctx* ctx = nullptr;
+};
+
+paratype_flow_t* paratype_flow_open(const char* gguf_path,
+                                    double* out_load_ms,
+                                    char** out_error) {
+    if (out_error) *out_error = nullptr;
+    if (out_load_ms) *out_load_ms = 0.0;
+    if (!gguf_path || gguf_path[0] == '\0') {
+        if (out_error) *out_error = dup_cstr("gguf_path is empty");
+        return nullptr;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    char* b_err = nullptr;
+    bonsai_ctx* ctx = bonsai_load(gguf_path, &b_err);
+    if (out_load_ms) *out_load_ms = elapsed_ms(t0);
+    if (!ctx) {
+        if (out_error) *out_error = b_err ? b_err : dup_cstr("failed to load Flow GGUF");
+        else bonsai_free_string(b_err);
+        return nullptr;
+    }
+    auto* f = new (std::nothrow) paratype_flow();
+    if (!f) {
+        bonsai_free(ctx);
+        if (out_error) *out_error = dup_cstr("out of memory");
+        return nullptr;
+    }
+    f->ctx = ctx;
+    return f;
+}
+
+void paratype_flow_close(paratype_flow_t* flow) {
+    if (!flow) return;
+    if (flow->ctx) {
+        bonsai_free(flow->ctx);
+        flow->ctx = nullptr;
+    }
+    delete flow;
+}
+
+paratype_result_t paratype_flow_clean(paratype_flow_t* flow,
+                                      const char* system_prompt,
+                                      const char* raw_text,
+                                      int max_tokens) {
+    paratype_result_t res{nullptr, nullptr, 0.0, 1};
+    if (!flow || !flow->ctx) {
+        res.error = dup_cstr("flow handle is null");
+        return res;
+    }
+    if (!raw_text || raw_text[0] == '\0') {
+        res.text = dup_cstr("");
+        res.code = 0;
+        return res;
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    char* b_err = nullptr;
+    char* out = bonsai_generate_chat(
+        flow->ctx, system_prompt, raw_text,
+        max_tokens > 0 ? max_tokens : 256, 0.0f,
+        nullptr, nullptr, nullptr, &b_err);
+    res.transcribe_ms = elapsed_ms(t0);
+    if (!out) {
+        res.error = b_err ? b_err : dup_cstr("flow inference failed");
+        res.code = 2;
+        return res;
+    }
+    res.text = out;
+    res.code = 0;
+    return res;
 }

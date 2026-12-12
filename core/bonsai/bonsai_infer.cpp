@@ -1,0 +1,483 @@
+#include "include/bonsai.h"
+#include "bonsai_model.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr int kMaxSeqLen = 1024;
+constexpr size_t kGraphNodes = 32768;
+
+char* dup_cstr(const std::string& s) {
+    char* out = static_cast<char*>(std::malloc(s.size() + 1));
+    if (out) {
+        std::memcpy(out, s.c_str(), s.size() + 1);
+    }
+    return out;
+}
+
+struct LayerState {
+    struct ggml_tensor* conv_state = nullptr; // [conv_k - 1, 6144]
+    struct ggml_tensor* ssm_state = nullptr;  // [128, 128, 16, 1]
+    struct ggml_tensor* k_cache = nullptr;    // [256, 2, kMaxSeqLen]
+    struct ggml_tensor* v_cache = nullptr;    // [256, 2, kMaxSeqLen]
+};
+
+struct StateCache {
+    struct ggml_context* ctx = nullptr;
+    ggml_backend_buffer_t buf = nullptr;
+    std::vector<LayerState> layers;
+
+    ~StateCache() {
+        if (buf) ggml_backend_buffer_free(buf);
+        if (ctx) ggml_free(ctx);
+    }
+
+    bool init(const bonsai::Model& m) {
+        const auto& hp = m.hp;
+        struct ggml_init_params p = {
+            /* .mem_size   = */ ggml_tensor_overhead() * static_cast<size_t>(hp.n_layers * 3),
+            /* .mem_buffer = */ nullptr,
+            /* .no_alloc   = */ true,
+        };
+        ctx = ggml_init(p);
+        if (!ctx) return false;
+
+        layers.resize(hp.n_layers);
+        const int conv_keep = hp.ssm_conv_kernel - 1;
+        const int inner_qkv = hp.ssm_inner_size * 3;
+        for (int i = 0; i < hp.n_layers; ++i) {
+            if (m.layers[i].is_full_attn) {
+                layers[i].k_cache = ggml_new_tensor_3d(
+                    ctx, GGML_TYPE_F32, hp.head_k_dim, hp.n_head_kv, kMaxSeqLen);
+                layers[i].v_cache = ggml_new_tensor_3d(
+                    ctx, GGML_TYPE_F32, hp.head_v_dim, hp.n_head_kv, kMaxSeqLen);
+            } else {
+                layers[i].conv_state = ggml_new_tensor_2d(
+                    ctx, GGML_TYPE_F32, conv_keep, inner_qkv);
+                layers[i].ssm_state = ggml_new_tensor_4d(
+                    ctx, GGML_TYPE_F32, hp.ssm_state_size, hp.ssm_state_size,
+                    hp.ssm_group_count, 1);
+            }
+        }
+
+        buf = ggml_backend_alloc_ctx_tensors(ctx, m.backend);
+        return buf != nullptr;
+    }
+
+    void reset() {
+        if (buf) {
+            ggml_backend_buffer_clear(buf, 0);
+        }
+    }
+};
+
+struct ggml_tensor* hadamard_fwd(struct ggml_context* ctx,
+                                  const bonsai::Model& m,
+                                  struct ggml_tensor* x,
+                                  int width,
+                                  int n_tokens) {
+    struct ggml_tensor* signs = (width == m.hp.n_ff) ? m.signs_ffn : m.signs_embd;
+    struct ggml_tensor* scaled = ggml_mul(ctx, x, signs);
+    const int blk = m.hp.hadamard_block_size;
+    struct ggml_tensor* x3 = ggml_reshape_3d(ctx, ggml_cont(ctx, scaled), blk, width / blk, n_tokens);
+    struct ggml_tensor* y3 = ggml_mul_mat(ctx, m.hadamard_blk, x3);
+    y3->op_params[1] = GGML_HINT_SRC0_IS_HADAMARD;
+    return ggml_reshape_2d(ctx, y3, width, n_tokens);
+}
+
+struct ggml_tensor* hadamard_inv(struct ggml_context* ctx,
+                                  const bonsai::Model& m,
+                                  struct ggml_tensor* x,
+                                  int width,
+                                  int n_tokens) {
+    struct ggml_tensor* signs = (width == m.hp.n_ff) ? m.signs_ffn : m.signs_embd;
+    const int blk = m.hp.hadamard_block_size;
+    struct ggml_tensor* x3 = ggml_reshape_3d(ctx, ggml_cont(ctx, x), blk, width / blk, n_tokens);
+    struct ggml_tensor* y3 = ggml_mul_mat(ctx, m.hadamard_blk, x3);
+    y3->op_params[1] = GGML_HINT_SRC0_IS_HADAMARD;
+    struct ggml_tensor* y2 = ggml_reshape_2d(ctx, y3, width, n_tokens);
+    return ggml_mul(ctx, y2, signs);
+}
+
+bool eval_step(const bonsai::Model& m,
+               StateCache& cache,
+               ggml_gallocr_t cpu_galloc,
+               const std::vector<int32_t>& tokens,
+               int n_past,
+               std::vector<float>& out_logits,
+               std::string& err) {
+    const int n_tokens = static_cast<int>(tokens.size());
+    const int n_kv = n_past + n_tokens;
+    const auto& hp = m.hp;
+    const float eps = hp.rms_norm_eps;
+
+    struct ggml_init_params p = {
+        /* .mem_size   = */ ggml_tensor_overhead() * kGraphNodes +
+                            ggml_graph_overhead_custom(kGraphNodes, false),
+        /* .mem_buffer = */ nullptr,
+        /* .no_alloc   = */ true,
+    };
+    struct ggml_context* ctx = ggml_init(p);
+    if (!ctx) {
+        err = "ggml_init graph context failed";
+        return false;
+    }
+
+    struct ggml_cgraph* gf = ggml_new_graph_custom(ctx, kGraphNodes, false);
+
+    struct ggml_tensor* inp_tokens = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
+    ggml_set_input(inp_tokens);
+    struct ggml_tensor* inp_pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
+    ggml_set_input(inp_pos);
+    struct ggml_tensor* inp_mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_kv, n_tokens);
+    ggml_set_input(inp_mask);
+
+    struct ggml_tensor* cur = ggml_get_rows(ctx, m.token_embd, inp_tokens);
+    cur = hadamard_inv(ctx, m, cur, hp.n_embd, n_tokens);
+
+    for (int il = 0; il < hp.n_layers; ++il) {
+        const auto& lw = m.layers[il];
+        auto& ls = cache.layers[il];
+
+        struct ggml_tensor* norm = ggml_mul(ctx, ggml_rms_norm(ctx, cur, eps), lw.attn_norm);
+        struct ggml_tensor* norm_rot = hadamard_fwd(ctx, m, norm, hp.n_embd, n_tokens);
+
+        if (!lw.is_full_attn) {
+            const int inner = hp.ssm_inner_size;
+            const int inner3 = inner * 3;
+            const int conv_keep = hp.ssm_conv_kernel - 1;
+            const int H = hp.ssm_group_count;
+            const int S = hp.ssm_state_size;
+
+            struct ggml_tensor* qkv = ggml_mul_mat(ctx, lw.attn_qkv, norm_rot);   // [6144, n_tokens]
+            struct ggml_tensor* gate = ggml_mul_mat(ctx, lw.attn_gate, norm_rot); // [2048, n_tokens]
+            struct ggml_tensor* alpha = ggml_mul_mat(ctx, lw.ssm_alpha, norm);    // [16, n_tokens]
+            struct ggml_tensor* beta = ggml_sigmoid(ctx, ggml_mul_mat(ctx, lw.ssm_beta, norm));
+            struct ggml_tensor* g = ggml_mul(
+                ctx, ggml_softplus(ctx, ggml_add(ctx, alpha, lw.ssm_dt_bias)), lw.ssm_a);
+
+            struct ggml_tensor* qkv_t = ggml_cont(ctx, ggml_transpose(ctx, qkv)); // [n_tokens, 6144]
+            struct ggml_tensor* sx = ggml_concat(ctx, ls.conv_state, qkv_t, 0);   // [3 + n_tokens, 6144]
+            struct ggml_tensor* next_conv = ggml_view_2d(
+                ctx, sx, conv_keep, inner3, sx->nb[1],
+                static_cast<size_t>(n_tokens) * sizeof(float));
+            struct ggml_tensor* conv_store = ggml_cpy(ctx, next_conv, ls.conv_state);
+            ggml_set_output(conv_store);
+            ggml_build_forward_expand(gf, conv_store);
+
+            struct ggml_tensor* conv_out = ggml_silu(ctx, ggml_ssm_conv(ctx, sx, lw.ssm_conv1d));
+            struct ggml_tensor* q2 = ggml_cont(
+                ctx, ggml_view_2d(ctx, conv_out, inner, n_tokens, conv_out->nb[1], 0));
+            struct ggml_tensor* k2 = ggml_cont(
+                ctx, ggml_view_2d(ctx, conv_out, inner, n_tokens, conv_out->nb[1],
+                                  static_cast<size_t>(inner) * sizeof(float)));
+            struct ggml_tensor* v2 = ggml_cont(
+                ctx, ggml_view_2d(ctx, conv_out, inner, n_tokens, conv_out->nb[1],
+                                  static_cast<size_t>(2 * inner) * sizeof(float)));
+
+            struct ggml_tensor* q4 = ggml_l2_norm(ctx, ggml_reshape_4d(ctx, q2, S, H, n_tokens, 1), eps);
+            struct ggml_tensor* k4 = ggml_l2_norm(ctx, ggml_reshape_4d(ctx, k2, S, H, n_tokens, 1), eps);
+            struct ggml_tensor* v4 = ggml_reshape_4d(ctx, v2, S, H, n_tokens, 1);
+            struct ggml_tensor* g4 = ggml_reshape_4d(ctx, ggml_cont(ctx, g), 1, H, n_tokens, 1);
+            struct ggml_tensor* b4 = ggml_reshape_4d(ctx, ggml_cont(ctx, beta), 1, H, n_tokens, 1);
+
+            struct ggml_tensor* gdn = ggml_gated_delta_net(ctx, q4, k4, v4, g4, b4, ls.ssm_state, 1);
+            struct ggml_tensor* attn_out = ggml_cont(ctx, ggml_view_3d(
+                ctx, gdn, S, H, n_tokens,
+                static_cast<size_t>(S) * sizeof(float),
+                static_cast<size_t>(S * H) * sizeof(float), 0));
+            struct ggml_tensor* next_ssm = ggml_view_4d(
+                ctx, gdn, S, S, H, 1,
+                static_cast<size_t>(S) * sizeof(float),
+                static_cast<size_t>(S * S) * sizeof(float),
+                static_cast<size_t>(S * S * H) * sizeof(float),
+                static_cast<size_t>(S * H * n_tokens) * sizeof(float));
+            struct ggml_tensor* ssm_store = ggml_cpy(ctx, next_ssm, ls.ssm_state);
+            ggml_set_output(ssm_store);
+            ggml_build_forward_expand(gf, ssm_store);
+
+            attn_out = ggml_mul(ctx, ggml_rms_norm(ctx, attn_out, eps), lw.ssm_norm);
+            struct ggml_tensor* gate3 = ggml_silu(ctx, ggml_reshape_3d(ctx, gate, S, H, n_tokens));
+            attn_out = ggml_reshape_2d(ctx, ggml_cont(ctx, ggml_mul(ctx, attn_out, gate3)),
+                                       hp.n_embd, n_tokens);
+            struct ggml_tensor* out_proj = ggml_mul_mat(
+                ctx, lw.ssm_out, hadamard_fwd(ctx, m, attn_out, hp.n_embd, n_tokens));
+            cur = ggml_add(ctx, cur, out_proj);
+        } else {
+            const int D = hp.head_k_dim;
+            const int H = hp.n_head;
+            const int Hkv = hp.n_head_kv;
+
+            struct ggml_tensor* q_full = ggml_reshape_3d(
+                ctx, ggml_mul_mat(ctx, lw.attn_q, norm_rot), D * 2, H, n_tokens);
+            struct ggml_tensor* q = ggml_cont(
+                ctx, ggml_view_3d(ctx, q_full, D, H, n_tokens, q_full->nb[1], q_full->nb[2], 0));
+            struct ggml_tensor* q_gate = ggml_sigmoid(ctx, ggml_cont(
+                ctx, ggml_view_3d(ctx, q_full, D, H, n_tokens, q_full->nb[1], q_full->nb[2],
+                                  static_cast<size_t>(D) * sizeof(float))));
+
+            struct ggml_tensor* k = ggml_reshape_3d(
+                ctx, ggml_mul_mat(ctx, lw.attn_k, norm_rot), D, Hkv, n_tokens);
+            struct ggml_tensor* v = ggml_reshape_3d(
+                ctx, ggml_mul_mat(ctx, lw.attn_v, norm_rot), D, Hkv, n_tokens);
+
+            q = ggml_mul(ctx, ggml_rms_norm(ctx, q, eps), lw.attn_q_norm);
+            k = ggml_mul(ctx, ggml_rms_norm(ctx, k, eps), lw.attn_k_norm);
+
+            q = ggml_rope_ext(ctx, q, inp_pos, nullptr, hp.rope_dim, GGML_ROPE_TYPE_NEOX,
+                              0, hp.rope_freq_base, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            k = ggml_rope_ext(ctx, k, inp_pos, nullptr, hp.rope_dim, GGML_ROPE_TYPE_NEOX,
+                              0, hp.rope_freq_base, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+
+            struct ggml_tensor* k_slot = ggml_view_3d(
+                ctx, ls.k_cache, D, Hkv, n_tokens, ls.k_cache->nb[1], ls.k_cache->nb[2],
+                static_cast<size_t>(n_past) * ls.k_cache->nb[2]);
+            struct ggml_tensor* v_slot = ggml_view_3d(
+                ctx, ls.v_cache, D, Hkv, n_tokens, ls.v_cache->nb[1], ls.v_cache->nb[2],
+                static_cast<size_t>(n_past) * ls.v_cache->nb[2]);
+            struct ggml_tensor* k_store = ggml_cpy(ctx, k, k_slot);
+            struct ggml_tensor* v_store = ggml_cpy(ctx, v, v_slot);
+            ggml_set_output(k_store);
+            ggml_set_output(v_store);
+            ggml_build_forward_expand(gf, k_store);
+            ggml_build_forward_expand(gf, v_store);
+
+            struct ggml_tensor* k_all = ggml_view_3d(
+                ctx, ls.k_cache, D, Hkv, n_kv, ls.k_cache->nb[1], ls.k_cache->nb[2], 0);
+            struct ggml_tensor* v_all = ggml_view_3d(
+                ctx, ls.v_cache, D, Hkv, n_kv, ls.v_cache->nb[1], ls.v_cache->nb[2], 0);
+
+            struct ggml_tensor* q_p = ggml_permute(ctx, q, 0, 2, 1, 3);     // [D, n_tokens, H]
+            struct ggml_tensor* k_p = ggml_permute(ctx, k_all, 0, 2, 1, 3); // [D, n_kv, Hkv]
+            struct ggml_tensor* kq = ggml_mul_mat(ctx, k_p, q_p);           // [n_kv, n_tokens, H]
+            kq = ggml_soft_max_ext(ctx, kq, inp_mask, 1.0f / std::sqrt(static_cast<float>(D)), 0.0f);
+
+            struct ggml_tensor* v_t = ggml_cont(ctx, ggml_permute(ctx, v_all, 1, 2, 0, 3)); // [n_kv, D, Hkv]
+            struct ggml_tensor* kqv = ggml_mul_mat(ctx, v_t, kq);                           // [D, n_tokens, H]
+            struct ggml_tensor* attn_out = ggml_cont(ctx, ggml_permute(ctx, kqv, 0, 2, 1, 3)); // [D, H, n_tokens]
+            attn_out = ggml_reshape_2d(ctx, ggml_cont(ctx, ggml_mul(ctx, attn_out, q_gate)),
+                                       hp.n_embd, n_tokens);
+            struct ggml_tensor* out_proj = ggml_mul_mat(
+                ctx, lw.attn_output, hadamard_fwd(ctx, m, attn_out, hp.n_embd, n_tokens));
+            cur = ggml_add(ctx, cur, out_proj);
+        }
+
+        // SwiGLU FFN
+        struct ggml_tensor* ffn_norm = ggml_mul(ctx, ggml_rms_norm(ctx, cur, eps), lw.post_attn_norm);
+        struct ggml_tensor* ffn_rot = hadamard_fwd(ctx, m, ffn_norm, hp.n_embd, n_tokens);
+        struct ggml_tensor* ffn_g = ggml_silu(ctx, ggml_mul_mat(ctx, lw.ffn_gate, ffn_rot));
+        struct ggml_tensor* ffn_u = ggml_mul_mat(ctx, lw.ffn_up, ffn_rot);
+        struct ggml_tensor* ffn_h = ggml_mul(ctx, ffn_g, ffn_u);
+        struct ggml_tensor* ffn_out = ggml_mul_mat(
+            ctx, lw.ffn_down, hadamard_fwd(ctx, m, ffn_h, hp.n_ff, n_tokens));
+        cur = ggml_add(ctx, cur, ffn_out);
+    }
+
+    struct ggml_tensor* last = ggml_view_1d(
+        ctx, cur, hp.n_embd, static_cast<size_t>((n_tokens - 1) * hp.n_embd) * sizeof(float));
+    struct ggml_tensor* out_norm = ggml_mul(ctx, ggml_rms_norm(ctx, last, eps), m.output_norm);
+    struct ggml_tensor* logits = ggml_mul_mat(
+        ctx, m.token_embd, hadamard_fwd(ctx, m, out_norm, hp.n_embd, 1));
+    ggml_set_output(logits);
+    ggml_build_forward_expand(gf, logits);
+
+    bool ok = false;
+    if (m.use_sched) {
+        ggml_backend_sched_reset(m.sched);
+        ok = ggml_backend_sched_alloc_graph(m.sched, gf);
+    } else {
+        ok = ggml_gallocr_alloc_graph(cpu_galloc, gf);
+    }
+    if (!ok) {
+        ggml_free(ctx);
+        err = "graph allocation failed";
+        return false;
+    }
+
+    // Populate graph inputs
+    ggml_backend_tensor_set(inp_tokens, tokens.data(), 0, tokens.size() * sizeof(int32_t));
+    std::vector<int32_t> pos(n_tokens);
+    for (int i = 0; i < n_tokens; ++i) pos[i] = n_past + i;
+    ggml_backend_tensor_set(inp_pos, pos.data(), 0, pos.size() * sizeof(int32_t));
+
+    std::vector<float> mask(static_cast<size_t>(n_kv) * n_tokens, 0.0f);
+    for (int row = 0; row < n_tokens; ++row) {
+        for (int col = n_past + row + 1; col < n_kv; ++col) {
+            mask[static_cast<size_t>(row) * n_kv + col] = -std::numeric_limits<float>::infinity();
+        }
+    }
+    ggml_backend_tensor_set(inp_mask, mask.data(), 0, mask.size() * sizeof(float));
+
+    enum ggml_status st = m.use_sched
+        ? ggml_backend_sched_graph_compute(m.sched, gf)
+        : ggml_backend_graph_compute(m.backend, gf);
+    if (st != GGML_STATUS_SUCCESS) {
+        ggml_free(ctx);
+        err = "graph compute failed";
+        return false;
+    }
+
+    const int n_vocab = m.tokenizer.vocab_size();
+    out_logits.resize(n_vocab);
+    ggml_backend_tensor_get(logits, out_logits.data(), 0, out_logits.size() * sizeof(float));
+
+    ggml_free(ctx);
+    return true;
+}
+
+int32_t sample_token(const std::vector<float>& logits, float temperature, std::mt19937& rng) {
+    if (logits.empty()) return 0;
+    if (temperature <= 0.0f) {
+        return static_cast<int32_t>(
+            std::max_element(logits.begin(), logits.end()) - logits.begin());
+    }
+    const float max_l = *std::max_element(logits.begin(), logits.end());
+    double sum = 0.0;
+    std::vector<double> probs(logits.size());
+    for (size_t i = 0; i < logits.size(); ++i) {
+        double p = std::exp((logits[i] - max_l) / temperature);
+        probs[i] = p;
+        sum += p;
+    }
+    std::uniform_real_distribution<double> dist(0.0, sum);
+    double r = dist(rng);
+    double acc = 0.0;
+    for (size_t i = 0; i < probs.size(); ++i) {
+        acc += probs[i];
+        if (acc >= r) return static_cast<int32_t>(i);
+    }
+    return static_cast<int32_t>(probs.size() - 1);
+}
+
+} // namespace
+
+struct bonsai_ctx {
+    std::unique_ptr<bonsai::Model> model;
+    std::unique_ptr<StateCache> cache;
+    ggml_gallocr_t cpu_galloc = nullptr;
+
+    ~bonsai_ctx() {
+        if (cpu_galloc) ggml_gallocr_free(cpu_galloc);
+    }
+};
+
+bonsai_ctx* bonsai_load(const char* gguf_path, char** out_error) {
+    if (out_error) *out_error = nullptr;
+    auto model = std::make_unique<bonsai::Model>();
+    std::string err;
+    if (!model->load(gguf_path, err)) {
+        if (out_error) *out_error = dup_cstr(err);
+        return nullptr;
+    }
+
+    auto cache = std::make_unique<StateCache>();
+    if (!cache->init(*model)) {
+        if (out_error) *out_error = dup_cstr("failed to allocate inference state cache");
+        return nullptr;
+    }
+
+    auto* ctx = new (std::nothrow) bonsai_ctx();
+    if (!ctx) {
+        if (out_error) *out_error = dup_cstr("out of memory");
+        return nullptr;
+    }
+    if (!model->use_sched) {
+        ctx->cpu_galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model->backend));
+    }
+    ctx->model = std::move(model);
+    ctx->cache = std::move(cache);
+    return ctx;
+}
+
+void bonsai_free(bonsai_ctx* ctx) {
+    delete ctx;
+}
+
+char* bonsai_generate_chat(bonsai_ctx* ctx,
+                           const char* system_prompt,
+                           const char* user_prompt,
+                           int max_tokens,
+                           float temperature,
+                           double* out_prefill_ms,
+                           double* out_decode_ms,
+                           int* out_tokens,
+                           char** out_error) {
+    if (out_error) *out_error = nullptr;
+    if (out_prefill_ms) *out_prefill_ms = 0.0;
+    if (out_decode_ms) *out_decode_ms = 0.0;
+    if (out_tokens) *out_tokens = 0;
+
+    if (!ctx || !ctx->model || !ctx->cache) {
+        if (out_error) *out_error = dup_cstr("bonsai_ctx is null");
+        return nullptr;
+    }
+
+    const std::string sys = system_prompt ? system_prompt : "";
+    const std::string usr = user_prompt ? user_prompt : "";
+    auto prompt = ctx->model->tokenizer.format_chat_prompt(sys, usr);
+    const int limit = std::clamp(max_tokens > 0 ? max_tokens : 256, 1, 512);
+    if (static_cast<int>(prompt.size()) + limit > kMaxSeqLen) {
+        if (out_error) *out_error = dup_cstr("prompt exceeds max sequence length 1024");
+        return nullptr;
+    }
+
+    ctx->cache->reset();
+
+    std::vector<float> logits;
+    std::string err;
+    auto t0 = std::chrono::steady_clock::now();
+    if (!eval_step(*ctx->model, *ctx->cache, ctx->cpu_galloc, prompt, 0, logits, err)) {
+        if (out_error) *out_error = dup_cstr(err);
+        return nullptr;
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    if (out_prefill_ms) {
+        *out_prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    }
+
+    std::mt19937 rng(42);
+    std::vector<int32_t> generated;
+    int n_past = static_cast<int>(prompt.size());
+    const int32_t eos = ctx->model->tokenizer.eos_id();
+    const int32_t im_end = ctx->model->tokenizer.im_end_id();
+
+    auto td0 = std::chrono::steady_clock::now();
+    for (int step = 0; step < limit; ++step) {
+        int32_t tok = sample_token(logits, temperature, rng);
+        if (tok == eos || tok == im_end) {
+            break;
+        }
+        generated.push_back(tok);
+        if (!eval_step(*ctx->model, *ctx->cache, ctx->cpu_galloc, {tok}, n_past, logits, err)) {
+            if (out_error) *out_error = dup_cstr(err);
+            return nullptr;
+        }
+        n_past += 1;
+    }
+    auto td1 = std::chrono::steady_clock::now();
+
+    if (out_decode_ms) {
+        *out_decode_ms = std::chrono::duration<double, std::milli>(td1 - td0).count();
+    }
+    if (out_tokens) {
+        *out_tokens = static_cast<int>(generated.size());
+    }
+
+    std::string text = ctx->model->tokenizer.decode_tokens(generated);
+    return dup_cstr(text);
+}
+
+void bonsai_free_string(char* s) {
+    std::free(s);
+}
