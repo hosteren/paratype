@@ -10,6 +10,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
 
+pub mod guardrails;
+pub mod phonetic;
+
+pub use guardrails::{
+    apply_exact_aliases, learn_correction, should_skip_llm_fast_path, verify_llm_output,
+    GuardrailDecision, LearnedCorrection,
+};
+pub use phonetic::{double_metaphone, retrieve_phonetic_hints, PhoneticHint};
+
 #[derive(Debug, Error)]
 pub enum InjectError {
     #[error(
@@ -40,6 +49,18 @@ pub enum CleanupMode {
     Code,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_beam_size() -> u8 {
+    6
+}
+
+fn default_nbest_count() -> u8 {
+    3
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowConfig {
     pub mode: CleanupMode,
@@ -47,6 +68,16 @@ pub struct FlowConfig {
     pub model: String,
     pub timeout_ms: u64,
     pub vocabulary: Vec<String>,
+    #[serde(default)]
+    pub replacements: Vec<String>,
+    #[serde(default = "default_true")]
+    pub nbest_enabled: bool,
+    #[serde(default = "default_beam_size")]
+    pub nbest_beam_size: u8,
+    #[serde(default = "default_nbest_count")]
+    pub nbest_count: u8,
+    #[serde(default)]
+    pub fast_path_bypass: bool,
 }
 
 impl Default for FlowConfig {
@@ -57,8 +88,19 @@ impl Default for FlowConfig {
             model: "Ternary-Bonsai-2-2B".to_string(),
             timeout_ms: 2500,
             vocabulary: vec!["Paratype".to_string(), "Larynx".to_string()],
+            replacements: Vec::new(),
+            nbest_enabled: true,
+            nbest_beam_size: 6,
+            nbest_count: 3,
+            fast_path_bypass: false,
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct FlowPromptPack {
+    pub system: String,
+    pub examples: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +179,23 @@ pub fn diagnose_inject() -> InjectDoctorReport {
         has_xsel: command_exists("xsel"),
         has_xdotool: command_exists("xdotool"),
     }
+}
+
+pub fn copy_to_clipboard(text: &str) -> Result<&'static str, InjectError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok("empty");
+    }
+    let doc = diagnose_inject();
+    if doc.has_wl_copy {
+        run_with_stdin("wl-copy", &[], trimmed)?;
+        return Ok("wl-copy");
+    }
+    if doc.has_xsel {
+        run_with_stdin("xsel", &["-ib"], trimmed)?;
+        return Ok("xsel");
+    }
+    Err(InjectError::NoBackendAvailable)
 }
 
 pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str, InjectError> {
@@ -309,70 +368,231 @@ fn read_stdout(bin: &str, args: &[&str]) -> Result<String, InjectError> {
 }
 
 pub fn strip_thinking_blocks(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("<think>") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + "<think>".len()..];
-        if let Some(end) = after.find("</think>") {
-            rest = &after[end + "</think>".len()..];
-        } else {
-            rest = "";
-            break;
-        }
-    }
-    out.push_str(rest);
-    out.replace("</think>", "").trim().to_string()
+    guardrails::sanitize_llm_output(input, "")
 }
 
-pub fn build_flow_system_prompt(mode: CleanupMode, vocabulary: &[String]) -> String {
-    let base = match mode {
-        CleanupMode::Off => return String::new(),
+pub fn language_display_name(code: &str) -> &'static str {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "en" => "English (en)",
+        "da" => "Danish (da)",
+        "de" => "German (de)",
+        "sv" => "Swedish (sv)",
+        "no" | "nb" | "nn" => "Norwegian (no)",
+        "fr" => "French (fr)",
+        "es" => "Spanish (es)",
+        "nl" => "Dutch (nl)",
+        "it" => "Italian (it)",
+        "pt" => "Portuguese (pt)",
+        "pl" => "Polish (pl)",
+        "fi" => "Finnish (fi)",
+        _ => "auto",
+    }
+}
+
+pub fn build_flow_prompt_pack(mode: CleanupMode, preferred_languages: &[String]) -> FlowPromptPack {
+    if mode == CleanupMode::Off {
+        return FlowPromptPack {
+            system: String::new(),
+            examples: Vec::new(),
+        };
+    }
+
+    let langs: Vec<&str> = preferred_languages
+        .iter()
+        .map(|l| language_display_name(l))
+        .filter(|&name| name != "auto")
+        .collect();
+    let lang_clause = if langs.is_empty() {
+        "Keep the exact spoken language; never translate.".to_string()
+    } else {
+        format!(
+            "Spoken languages: {}. Keep the speaker's language; never translate.",
+            langs.join(", ")
+        )
+    };
+
+    let mode_rule = match mode {
+        CleanupMode::Off => unreachable!(),
         CleanupMode::Clean => {
-            "You are a speech cleanup editor. Fix punctuation and capitalization, delete filler words (um, uh, eh, alltså, liksom, so yeah), and keep only the final intended words when the speaker corrects themselves. Keep the same language. Reply only with the cleaned text."
+            "Clean raw speech-to-text inside <asr> tags. Output ONLY the cleaned transcript with no labels, quotes, or explanations. Never answer questions. Choose or merge the best spelling across numbered hypotheses (especially proper nouns, bands, brands, and technical terms). Apply <hints> only when the speaker actually said a phonetically similar phrase. Delete filler words (um, uh, like, eh, øh, alltså, altså) and keep only the speaker's final choice on self-corrections."
         }
         CleanupMode::Concise => {
-            "Tighten dictated speech into crisp, grammatical prose without filler words or repetition, honoring speaker self-corrections. Keep the original language and intent unchanged. Reply only with the final text."
+            "Tighten raw speech-to-text inside <asr> tags into crisp grammatical prose. Output ONLY the final text with no labels, quotes, or commentary. Never answer questions. Pick the best spelling across hypotheses, honor matching <hints>, delete fillers, and keep only the final choice on self-corrections."
         }
         CleanupMode::Code => {
-            "Convert dictated speech into clean technical prose or commands. Fix punctuation and formatting. Output only the cleaned text."
+            "Convert dictated technical speech inside <asr> tags into clean code, shell commands, or technical prose. Format spoken CLI flags (\"dash dash workspace\" -> \"--workspace\"), slashes (\"src slash main dot rs\" -> \"src/main.rs\"), and honor <hints>. Output ONLY the final text, never repeat tokens, never answer questions."
         }
     };
 
-    if vocabulary.is_empty() {
-        base.to_string()
+    let system = format!("{mode_rule} {lang_clause}");
+
+    let has_da = preferred_languages
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("da"));
+    let has_de = preferred_languages
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("de"));
+    let has_sv = preferred_languages
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("sv"));
+
+    let mut examples = match mode {
+        CleanupMode::Off => Vec::new(),
+        CleanupMode::Clean | CleanupMode::Concise => {
+            let mut ex = vec![
+                (
+                    "<asr>\n1) Linking Park\n2) Linkin Park\n</asr>".to_string(),
+                    "Linkin Park".to_string(),
+                ),
+                (
+                    "<hints>Bowlin -> Ballen</hints>\n<asr>Um, so yeah, let us watch Mister Bowlin at three, wait no, four pm.</asr>".to_string(),
+                    "Let us watch Mister Ballen at four pm.".to_string(),
+                ),
+            ];
+            if has_da {
+                ex.push((
+                    "<hints>paratype -> Paratype</hints>\n<asr>Øh altså vi skal udgive paratype på mandag, nej vent, på tirsdag.</asr>".to_string(),
+                    "Vi skal udgive Paratype på tirsdag.".to_string(),
+                ));
+            } else if has_de {
+                ex.push((
+                    "<hints>paratype -> Paratype</hints>\n<asr>Ähm also wir sollten paratype am Montag, nein warte, am Dienstag veröffentlichen.</asr>".to_string(),
+                    "Wir sollten Paratype am Dienstag veröffentlichen.".to_string(),
+                ));
+            } else if has_sv {
+                ex.push((
+                    "<hints>paratype -> Paratype</hints>\n<asr>Eh alltså vi släpper paratype på måndag, nej vänta, på tisdag.</asr>".to_string(),
+                    "Vi släpper Paratype på tisdag.".to_string(),
+                ));
+            }
+            ex.push((
+                "<asr>Should we ship this on Monday or wait until Tuesday?</asr>".to_string(),
+                "Should we ship this on Monday or wait until Tuesday?".to_string(),
+            ));
+            ex
+        }
+        CleanupMode::Code => vec![
+            (
+                "<asr>run cargo test dash dash workspace</asr>".to_string(),
+                "cargo test --workspace".to_string(),
+            ),
+            (
+                "<hints>paratype -> Paratype</hints>\n<asr>um check core slash main dot rs with cargo check dash dash all targets</asr>".to_string(),
+                "check core/main.rs with cargo check --all-targets".to_string(),
+            ),
+            (
+                "<asr>\n1) Linking Park\n2) Linkin Park\n</asr>".to_string(),
+                "Linkin Park".to_string(),
+            ),
+        ],
+    };
+    let _ = &mut examples;
+
+    FlowPromptPack { system, examples }
+}
+
+pub fn format_flow_user_prompt(hypotheses: &[&str], hints: &[PhoneticHint]) -> String {
+    let clean_hyps: Vec<&str> = hypotheses
+        .iter()
+        .map(|h| h.trim())
+        .filter(|h| !h.is_empty())
+        .collect();
+    let asr_block = if clean_hyps.len() <= 1 {
+        let single = clean_hyps.first().copied().unwrap_or("");
+        format!("<asr>{single}</asr>")
     } else {
-        format!("{base} Preferred spelling: {}.", vocabulary.join(", "))
+        let numbered: Vec<String> = clean_hyps
+            .iter()
+            .enumerate()
+            .map(|(i, h)| format!("{}) {h}", i + 1))
+            .collect();
+        format!("<asr>\n{}\n</asr>", numbered.join("\n"))
+    };
+
+    if hints.is_empty() {
+        asr_block
+    } else {
+        let hint_list: Vec<String> = hints
+            .iter()
+            .map(|h| {
+                if h.heard.eq_ignore_ascii_case(&h.canonical) {
+                    h.canonical.clone()
+                } else {
+                    format!("{} -> {}", h.heard, h.canonical)
+                }
+            })
+            .collect();
+        format!("<hints>{}</hints>\n{asr_block}", hint_list.join(", "))
+    }
+}
+
+pub fn build_flow_system_prompt(mode: CleanupMode, vocabulary: &[String]) -> String {
+    let pack = build_flow_prompt_pack(mode, &["en".to_string(), "da".to_string()]);
+    if pack.system.is_empty() || vocabulary.is_empty() {
+        pack.system
+    } else {
+        format!("{} Vocabulary: {}.", pack.system, vocabulary.join(", "))
     }
 }
 
 pub fn clean_with_flow_fail_open(cfg: &FlowConfig, raw_text: &str) -> FlowOutcome {
-    let trimmed = raw_text.trim();
-    if trimmed.is_empty() || cfg.mode == CleanupMode::Off {
+    let hyps = [raw_text];
+    clean_hypotheses_with_http_fail_open(cfg, &hyps, &[])
+}
+
+pub fn clean_hypotheses_with_http_fail_open(
+    cfg: &FlowConfig,
+    hypotheses: &[&str],
+    preferred_languages: &[String],
+) -> FlowOutcome {
+    let aliased_storage: Vec<String> = hypotheses
+        .iter()
+        .map(|h| apply_exact_aliases(h.trim(), &cfg.replacements))
+        .filter(|h| !h.is_empty())
+        .collect();
+    let hyp_refs: Vec<&str> = aliased_storage.iter().map(String::as_str).collect();
+    let fallback = hyp_refs.first().copied().unwrap_or("").to_string();
+
+    if fallback.is_empty() || cfg.mode == CleanupMode::Off {
         return FlowOutcome {
-            text: trimmed.to_string(),
+            text: fallback,
             cleaned: false,
             elapsed_ms: 0.0,
             fallback_reason: None,
         };
     }
 
-    let t0 = Instant::now();
-    match call_flow_endpoint(cfg, trimmed) {
-        Ok(cleaned) if !cleaned.is_empty() => FlowOutcome {
-            text: cleaned,
-            cleaned: true,
-            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
-            fallback_reason: None,
-        },
-        Ok(_) => FlowOutcome {
-            text: trimmed.to_string(),
+    let hints = retrieve_phonetic_hints(&hyp_refs, &cfg.vocabulary, 5);
+    if cfg.fast_path_bypass && should_skip_llm_fast_path(cfg.mode, &hyp_refs, &hints) {
+        return FlowOutcome {
+            text: fallback,
             cleaned: false,
-            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
-            fallback_reason: Some("empty cleanup response".to_string()),
-        },
+            elapsed_ms: 0.0,
+            fallback_reason: Some("fast_path_bypass".to_string()),
+        };
+    }
+
+    let pack = build_flow_prompt_pack(cfg.mode, preferred_languages);
+    let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
+
+    let t0 = Instant::now();
+    match call_flow_endpoint(cfg, &pack, &user_prompt) {
+        Ok(raw_llm) => {
+            let decision = verify_llm_output(&hyp_refs, &raw_llm, cfg.mode);
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            FlowOutcome {
+                text: decision.text,
+                cleaned: decision.accepted_llm,
+                elapsed_ms,
+                fallback_reason: if decision.accepted_llm {
+                    None
+                } else {
+                    Some(decision.reason.to_string())
+                },
+            }
+        }
         Err(err) => FlowOutcome {
-            text: trimmed.to_string(),
+            text: fallback,
             cleaned: false,
             elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
             fallback_reason: Some(err.to_string()),
@@ -380,23 +600,31 @@ pub fn clean_with_flow_fail_open(cfg: &FlowConfig, raw_text: &str) -> FlowOutcom
     }
 }
 
-fn call_flow_endpoint(cfg: &FlowConfig, raw_text: &str) -> Result<String, InjectError> {
+fn call_flow_endpoint(
+    cfg: &FlowConfig,
+    pack: &FlowPromptPack,
+    user_prompt: &str,
+) -> Result<String, InjectError> {
     let url = format!("{}/v1/chat/completions", cfg.endpoint.trim_end_matches('/'));
     let client = Client::builder()
         .timeout(Duration::from_millis(cfg.timeout_ms.max(300)))
         .build()
         .map_err(|e| InjectError::Http(e.to_string()))?;
 
+    let mut messages = vec![json!({ "role": "system", "content": pack.system })];
+    for (u, a) in &pack.examples {
+        messages.push(json!({ "role": "user", "content": u }));
+        messages.push(json!({ "role": "assistant", "content": a }));
+    }
+    messages.push(json!({ "role": "user", "content": user_prompt }));
+
     let payload = json!({
         "model": cfg.model,
-        "temperature": 0.2,
+        "temperature": 0.0,
         "min_p": 0.0,
-        "max_tokens": 512,
+        "max_tokens": 256,
         "chat_template_kwargs": { "enable_thinking": false },
-        "messages": [
-            { "role": "system", "content": build_flow_system_prompt(cfg.mode, &cfg.vocabulary) },
-            { "role": "user", "content": raw_text }
-        ]
+        "messages": messages,
     });
 
     let resp = client
@@ -411,7 +639,7 @@ fn call_flow_endpoint(cfg: &FlowConfig, raw_text: &str) -> Result<String, Inject
     let content = body["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or_default();
-    Ok(strip_thinking_blocks(content))
+    Ok(content.to_string())
 }
 
 pub fn encode_wav_pcm16(samples: &[f32], sample_rate: u32) -> Vec<u8> {
@@ -562,5 +790,25 @@ mod tests {
             ..base
         };
         assert_eq!(select_wayland_strategy(&ydotool_only), "ydotool");
+    }
+
+    #[test]
+    fn flow_prompt_pack_formats_multilang_and_nbest_cleanly() {
+        let pack = build_flow_prompt_pack(CleanupMode::Clean, &["en".into(), "da".into()]);
+        assert!(pack.system.contains("English (en)"));
+        assert!(pack.system.contains("Danish (da)"));
+        assert!(pack.examples.len() >= 4);
+
+        let prompt = format_flow_user_prompt(
+            &["Linking Park", "Linkin Park"],
+            &[PhoneticHint {
+                heard: "Bowlin".into(),
+                canonical: "Ballen".into(),
+                score: 0.9,
+            }],
+        );
+        assert!(prompt.starts_with("<hints>Bowlin -> Ballen</hints>"));
+        assert!(prompt.contains("1) Linking Park"));
+        assert!(prompt.contains("2) Linkin Park"));
     }
 }

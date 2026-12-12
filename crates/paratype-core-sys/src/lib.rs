@@ -3,6 +3,7 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 
+use serde::Deserialize;
 use thiserror::Error;
 
 #[repr(C)]
@@ -13,6 +14,12 @@ struct ParatypeEngineOpaque {
 #[repr(C)]
 struct ParatypeFlowOpaque {
     _private: [u8; 0],
+}
+
+#[repr(C)]
+struct ParatypeFlowTurnRaw {
+    user: *const c_char,
+    assistant: *const c_char,
 }
 
 #[repr(C)]
@@ -38,6 +45,15 @@ extern "C" {
         sample_rate: c_int,
         lang: *const c_char,
     ) -> ParatypeResultRaw;
+    fn paratype_core_transcribe_pcm_nbest_json(
+        engine: *mut ParatypeEngineOpaque,
+        samples: *const c_float,
+        n_samples: c_int,
+        sample_rate: c_int,
+        beam_size: c_int,
+        nbest: c_int,
+        lang: *const c_char,
+    ) -> ParatypeResultRaw;
     fn paratype_core_transcribe_wav(
         engine: *mut ParatypeEngineOpaque,
         wav_path: *const c_char,
@@ -57,6 +73,21 @@ extern "C" {
         raw_text: *const c_char,
         max_tokens: c_int,
     ) -> ParatypeResultRaw;
+    fn paratype_flow_clean_fewshot(
+        flow: *mut ParatypeFlowOpaque,
+        system_prompt: *const c_char,
+        examples: *const ParatypeFlowTurnRaw,
+        n_examples: c_int,
+        raw_text: *const c_char,
+        max_tokens: c_int,
+    ) -> ParatypeResultRaw;
+    fn paratype_flow_warmup(
+        flow: *mut ParatypeFlowOpaque,
+        system_prompt: *const c_char,
+        examples: *const ParatypeFlowTurnRaw,
+        n_examples: c_int,
+        out_error: *mut *mut c_char,
+    ) -> c_int;
 }
 
 #[derive(Debug, Error)]
@@ -77,6 +108,27 @@ pub enum CoreError {
 pub struct TranscribeOutput {
     pub text: String,
     pub transcribe_ms: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct NBestHypothesis {
+    pub text: String,
+    #[serde(default)]
+    pub score: f64,
+    #[serde(default)]
+    pub normalized_score: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NBestOutput {
+    pub hypotheses: Vec<NBestHypothesis>,
+    pub transcribe_ms: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct NBestPayload {
+    #[serde(default)]
+    hypotheses: Vec<NBestHypothesis>,
 }
 
 struct Handle(NonNull<ParatypeEngineOpaque>);
@@ -168,6 +220,81 @@ impl Engine {
             )
         };
         extract_result(&mut raw)
+    }
+
+    pub fn transcribe_pcm_nbest(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        beam_size: u8,
+        nbest: u8,
+        lang: Option<&str>,
+    ) -> Result<NBestOutput, CoreError> {
+        if samples.is_empty() {
+            return Err(CoreError::EmptyAudio);
+        }
+        let beam = i32::from(beam_size.max(1));
+        let keep = i32::from(nbest.max(1)).min(beam);
+        let c_lang = match lang {
+            Some(l) if !l.trim().is_empty() => Some(CString::new(l.trim())?),
+            _ => None,
+        };
+        let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+
+        let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let n_samples = c_int::try_from(samples.len()).unwrap_or(c_int::MAX);
+        let sr = c_int::try_from(sample_rate).unwrap_or(16_000);
+
+        let mut raw = unsafe {
+            paratype_core_transcribe_pcm_nbest_json(
+                guard.0.as_ptr(),
+                samples.as_ptr(),
+                n_samples,
+                sr,
+                beam,
+                keep,
+                lang_ptr,
+            )
+        };
+        if raw.code == 0 {
+            let out = extract_result(&mut raw)?;
+            if let Ok(parsed) = serde_json::from_str::<NBestPayload>(&out.text) {
+                let hypotheses = deduplicate_hypotheses(parsed.hypotheses);
+                if !hypotheses.is_empty() {
+                    return Ok(NBestOutput {
+                        hypotheses,
+                        transcribe_ms: out.transcribe_ms,
+                    });
+                }
+            }
+        } else {
+            unsafe { paratype_core_free_result(&mut raw) };
+        }
+
+        // Fall back transparently to greedy 1-best if beam search failed or produced invalid JSON.
+        let mut greedy = unsafe {
+            paratype_core_transcribe_pcm(
+                guard.0.as_ptr(),
+                samples.as_ptr(),
+                n_samples,
+                sr,
+                lang_ptr,
+            )
+        };
+        let out = extract_result(&mut greedy)?;
+        let hyps = if out.text.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![NBestHypothesis {
+                text: out.text,
+                score: 0.0,
+                normalized_score: 0.0,
+            }]
+        };
+        Ok(NBestOutput {
+            hypotheses: hyps,
+            transcribe_ms: out.transcribe_ms,
+        })
     }
 
     pub fn transcribe_wav(
@@ -284,6 +411,116 @@ impl FlowEngine {
         };
         extract_result(&mut raw)
     }
+
+    pub fn clean_chat_fewshot(
+        &self,
+        system_prompt: &str,
+        examples: &[(String, String)],
+        raw_text: &str,
+        max_tokens: i32,
+    ) -> Result<TranscribeOutput, CoreError> {
+        let c_sys = CString::new(system_prompt)?;
+        let c_raw = CString::new(raw_text)?;
+        let mut owned_turns: Vec<(CString, CString)> = Vec::with_capacity(examples.len());
+        for (u, a) in examples {
+            owned_turns.push((CString::new(u.as_str())?, CString::new(a.as_str())?));
+        }
+        let raw_turns: Vec<ParatypeFlowTurnRaw> = owned_turns
+            .iter()
+            .map(|(u, a)| ParatypeFlowTurnRaw {
+                user: u.as_ptr(),
+                assistant: a.as_ptr(),
+            })
+            .collect();
+        let turns_ptr = if raw_turns.is_empty() {
+            std::ptr::null()
+        } else {
+            raw_turns.as_ptr()
+        };
+        let n_turns = c_int::try_from(raw_turns.len()).unwrap_or(0);
+
+        let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let mut raw = unsafe {
+            paratype_flow_clean_fewshot(
+                guard.0.as_ptr(),
+                c_sys.as_ptr(),
+                turns_ptr,
+                n_turns,
+                c_raw.as_ptr(),
+                max_tokens,
+            )
+        };
+        extract_result(&mut raw)
+    }
+
+    pub fn warmup(
+        &self,
+        system_prompt: &str,
+        examples: &[(String, String)],
+    ) -> Result<(), CoreError> {
+        let c_sys = CString::new(system_prompt)?;
+        let mut owned_turns: Vec<(CString, CString)> = Vec::with_capacity(examples.len());
+        for (u, a) in examples {
+            owned_turns.push((CString::new(u.as_str())?, CString::new(a.as_str())?));
+        }
+        let raw_turns: Vec<ParatypeFlowTurnRaw> = owned_turns
+            .iter()
+            .map(|(u, a)| ParatypeFlowTurnRaw {
+                user: u.as_ptr(),
+                assistant: a.as_ptr(),
+            })
+            .collect();
+        let turns_ptr = if raw_turns.is_empty() {
+            std::ptr::null()
+        } else {
+            raw_turns.as_ptr()
+        };
+        let n_turns = c_int::try_from(raw_turns.len()).unwrap_or(0);
+
+        let mut err_ptr: *mut c_char = std::ptr::null_mut();
+        let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let rc = unsafe {
+            paratype_flow_warmup(
+                guard.0.as_ptr(),
+                c_sys.as_ptr(),
+                turns_ptr,
+                n_turns,
+                &mut err_ptr,
+            )
+        };
+        if rc == 0 {
+            if !err_ptr.is_null() {
+                unsafe { paratype_core_free_string(err_ptr) };
+            }
+            Ok(())
+        } else {
+            let msg = if err_ptr.is_null() {
+                "warmup failed".to_string()
+            } else {
+                let s = unsafe { CStr::from_ptr(err_ptr) }
+                    .to_string_lossy()
+                    .into_owned();
+                unsafe { paratype_core_free_string(err_ptr) };
+                s
+            };
+            Err(CoreError::TranscribeFailed(msg))
+        }
+    }
+}
+
+pub fn deduplicate_hypotheses(raw: Vec<NBestHypothesis>) -> Vec<NBestHypothesis> {
+    let mut out: Vec<NBestHypothesis> = Vec::with_capacity(raw.len());
+    for mut item in raw {
+        let trimmed = item.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        item.text = trimmed.to_string();
+        if !out.iter().any(|existing| existing.text == item.text) {
+            out.push(item);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -307,5 +544,35 @@ mod tests {
     fn flow_open_rejects_empty_path() {
         let err = FlowEngine::open("").err().expect("empty path must fail");
         assert!(matches!(err, CoreError::LoadFailed(_)));
+    }
+
+    #[test]
+    fn deduplicates_nbest_hypotheses_preserving_rank_order() {
+        let raw = vec![
+            NBestHypothesis {
+                text: " Linking Park ".to_string(),
+                score: -0.25,
+                normalized_score: -0.04,
+            },
+            NBestHypothesis {
+                text: "Linkin Park".to_string(),
+                score: -2.12,
+                normalized_score: -0.35,
+            },
+            NBestHypothesis {
+                text: "Linkin Park".to_string(),
+                score: -3.93,
+                normalized_score: -0.65,
+            },
+            NBestHypothesis {
+                text: " ".to_string(),
+                score: -5.0,
+                normalized_score: -1.0,
+            },
+        ];
+        let dedup = deduplicate_hypotheses(raw);
+        assert_eq!(dedup.len(), 2);
+        assert_eq!(dedup[0].text, "Linking Park");
+        assert_eq!(dedup[1].text, "Linkin Park");
     }
 }

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <vector>
 
 struct paratype_engine {
     parakeet_ctx* ctx = nullptr;
@@ -119,6 +120,10 @@ paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
     auto t0 = std::chrono::steady_clock::now();
     char* text = parakeet_capi_transcribe_pcm_lang(
         engine->ctx, samples, n_samples, sample_rate, 0, lang);
+    if (!text && lang && lang[0] != '\0') {
+        text = parakeet_capi_transcribe_pcm_lang(
+            engine->ctx, samples, n_samples, sample_rate, 0, nullptr);
+    }
     res.transcribe_ms = elapsed_ms(t0);
 
     if (!text) {
@@ -129,6 +134,47 @@ paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
     }
 
     res.text = text;
+    res.code = 0;
+    return res;
+}
+
+paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* engine,
+                                                          const float* samples,
+                                                          int n_samples,
+                                                          int sample_rate,
+                                                          int beam_size,
+                                                          int nbest,
+                                                          const char* lang) {
+    paratype_result_t res{nullptr, nullptr, 0.0, 1};
+    if (!engine || !engine->ctx) {
+        res.error = dup_cstr("engine handle is null");
+        return res;
+    }
+    if (!samples || n_samples <= 0) {
+        res.error = dup_cstr("PCM buffer is empty");
+        return res;
+    }
+    if (beam_size < 1) beam_size = 6;
+    if (nbest < 1) nbest = 3;
+    if (nbest > beam_size) nbest = beam_size;
+
+    auto t0 = std::chrono::steady_clock::now();
+    char* json = parakeet_capi_transcribe_pcm_nbest_json(
+        engine->ctx, samples, n_samples, sample_rate, beam_size, nbest, 1, lang);
+    if (!json && lang && lang[0] != '\0') {
+        json = parakeet_capi_transcribe_pcm_nbest_json(
+            engine->ctx, samples, n_samples, sample_rate, beam_size, nbest, 1, nullptr);
+    }
+    res.transcribe_ms = elapsed_ms(t0);
+
+    if (!json) {
+        const char* err = parakeet_capi_last_error(engine->ctx);
+        res.error = dup_cstr((err && err[0]) ? err : "nbest transcription failed");
+        res.code = 2;
+        return res;
+    }
+
+    res.text = json;
     res.code = 0;
     return res;
 }
@@ -222,10 +268,12 @@ void paratype_flow_close(paratype_flow_t* flow) {
     delete flow;
 }
 
-paratype_result_t paratype_flow_clean(paratype_flow_t* flow,
-                                      const char* system_prompt,
-                                      const char* raw_text,
-                                      int max_tokens) {
+paratype_result_t paratype_flow_clean_fewshot(paratype_flow_t* flow,
+                                              const char* system_prompt,
+                                              const paratype_flow_turn_t* examples,
+                                              int n_examples,
+                                              const char* raw_text,
+                                              int max_tokens) {
     paratype_result_t res{nullptr, nullptr, 0.0, 1};
     if (!flow || !flow->ctx) {
         res.error = dup_cstr("flow handle is null");
@@ -237,12 +285,29 @@ paratype_result_t paratype_flow_clean(paratype_flow_t* flow,
         return res;
     }
 
+    std::vector<bonsai_turn> b_turns;
+    if (examples && n_examples > 0) {
+        b_turns.resize(static_cast<size_t>(n_examples));
+        for (int i = 0; i < n_examples; ++i) {
+            b_turns[static_cast<size_t>(i)].user = examples[i].user;
+            b_turns[static_cast<size_t>(i)].assistant = examples[i].assistant;
+        }
+    }
+
     auto t0 = std::chrono::steady_clock::now();
     char* b_err = nullptr;
-    char* out = bonsai_generate_chat(
-        flow->ctx, system_prompt, raw_text,
-        max_tokens > 0 ? max_tokens : 256, 0.0f,
-        nullptr, nullptr, nullptr, &b_err);
+    char* out = bonsai_generate_chat_fewshot(
+        flow->ctx,
+        system_prompt,
+        b_turns.empty() ? nullptr : b_turns.data(),
+        static_cast<int>(b_turns.size()),
+        raw_text,
+        max_tokens > 0 ? max_tokens : 256,
+        0.0f,
+        nullptr,
+        nullptr,
+        nullptr,
+        &b_err);
     res.transcribe_ms = elapsed_ms(t0);
     if (!out) {
         res.error = b_err ? b_err : dup_cstr("flow inference failed");
@@ -252,4 +317,38 @@ paratype_result_t paratype_flow_clean(paratype_flow_t* flow,
     res.text = out;
     res.code = 0;
     return res;
+}
+
+int paratype_flow_warmup(paratype_flow_t* flow,
+                         const char* system_prompt,
+                         const paratype_flow_turn_t* examples,
+                         int n_examples,
+                         char** out_error) {
+    if (out_error) *out_error = nullptr;
+    if (!flow || !flow->ctx) {
+        if (out_error) *out_error = dup_cstr("flow handle is null");
+        return 1;
+    }
+    std::vector<bonsai_turn> b_turns;
+    if (examples && n_examples > 0) {
+        b_turns.resize(static_cast<size_t>(n_examples));
+        for (int i = 0; i < n_examples; ++i) {
+            b_turns[static_cast<size_t>(i)].user = examples[i].user;
+            b_turns[static_cast<size_t>(i)].assistant = examples[i].assistant;
+        }
+    }
+    return bonsai_warmup(
+        flow->ctx,
+        system_prompt,
+        b_turns.empty() ? nullptr : b_turns.data(),
+        static_cast<int>(b_turns.size()),
+        out_error);
+}
+
+paratype_result_t paratype_flow_clean(paratype_flow_t* flow,
+                                      const char* system_prompt,
+                                      const char* raw_text,
+                                      int max_tokens) {
+    return paratype_flow_clean_fewshot(
+        flow, system_prompt, nullptr, 0, raw_text, max_tokens);
 }

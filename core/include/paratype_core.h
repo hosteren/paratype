@@ -34,6 +34,16 @@ paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
                                                int sample_rate,
                                                const char* lang);
 
+/* Transcribe mono float32 PCM samples and return N-best ranked hypotheses JSON.
+   `beam_size >= nbest >= 1`. Always release via paratype_core_free_result. */
+paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* engine,
+                                                          const float* samples,
+                                                          int n_samples,
+                                                          int sample_rate,
+                                                          int beam_size,
+                                                          int nbest,
+                                                          const char* lang);
+
 /* Transcribe a WAV file directly from disk. Release via paratype_core_free_result. */
 paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
                                                const char* wav_path,
@@ -44,6 +54,11 @@ void paratype_core_free_string(char* s);
 void paratype_core_free_result(paratype_result_t* res);
 
 typedef struct paratype_flow paratype_flow_t;
+
+typedef struct paratype_flow_turn {
+    const char* user;
+    const char* assistant;
+} paratype_flow_turn_t;
 
 /* Load an in-process Ternary-Bonsai GGUF Flow cleanup model. Returns NULL on error. */
 paratype_flow_t* paratype_flow_open(const char* gguf_path,
@@ -58,6 +73,21 @@ paratype_result_t paratype_flow_clean(paratype_flow_t* flow,
                                       const char* system_prompt,
                                       const char* raw_text,
                                       int max_tokens);
+
+/* Run local Flow cleanup generation with multi-turn few-shot examples and prefix cache. */
+paratype_result_t paratype_flow_clean_fewshot(paratype_flow_t* flow,
+                                              const char* system_prompt,
+                                              const paratype_flow_turn_t* examples,
+                                              int n_examples,
+                                              const char* raw_text,
+                                              int max_tokens);
+
+/* Prefill and snapshot the static Flow prompt prefix and compile shaders. */
+int paratype_flow_warmup(paratype_flow_t* flow,
+                         const char* system_prompt,
+                         const paratype_flow_turn_t* examples,
+                         int n_examples,
+                         char** out_error);
 
 #ifdef __cplusplus
 }

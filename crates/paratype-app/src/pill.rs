@@ -2,8 +2,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
+use gtk4::gdk::Key;
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, DrawingArea, Label, Orientation, Window, WindowHandle};
+use gtk4::{
+    Align, Box as GtkBox, Button, DrawingArea, Entry, EventControllerKey, GestureClick, Label,
+    Orientation, Window, WindowHandle,
+};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use paratype_audio::METER_BARS;
 
@@ -19,8 +23,16 @@ pub enum PillPhase {
 
 pub struct PillWidgets {
     pub window: Window,
+    is_layer_shell: bool,
     preview_box: GtkBox,
+    view_row: GtkBox,
+    edit_row: GtkBox,
     preview_label: Label,
+    edit_btn: Button,
+    clear_btn: Button,
+    raw_preview_text: Rc<RefCell<String>>,
+    is_live_preview: Rc<Cell<bool>>,
+    is_editing: Rc<Cell<bool>>,
     root_box: GtkBox,
     status_tab: GtkBox,
     status_label: Label,
@@ -40,6 +52,7 @@ impl PillWidgets {
         on_toggle_record: Rc<dyn Fn()>,
         on_open_settings: Rc<dyn Fn()>,
         on_quit: Rc<dyn Fn()>,
+        on_correct_speech: Rc<dyn Fn(String)>,
     ) -> Self {
         let window = Window::builder()
             .application(app)
@@ -49,7 +62,8 @@ impl PillWidgets {
             .build();
         window.add_css_class("paratype-pill-window");
 
-        if position != PillPosition::Floating && gtk4_layer_shell::is_supported() {
+        let is_layer_shell = position != PillPosition::Floating && gtk4_layer_shell::is_supported();
+        if is_layer_shell {
             window.init_layer_shell();
             window.set_layer(Layer::Overlay);
             match position {
@@ -66,26 +80,180 @@ impl PillWidgets {
             window.set_keyboard_mode(KeyboardMode::None);
         }
 
+        // Zero spacing so top Speech Tab, center HUD bar, and bottom status tab attach seamlessly.
         let stack = GtkBox::builder()
             .orientation(Orientation::Vertical)
-            .spacing(4)
+            .spacing(0)
             .halign(Align::Center)
             .build();
         stack.add_css_class("paratype-hud-stack");
 
-        // 1. Live transcription preview above the HUD bar
+        // 1. Persistent Speech Tab above the HUD bar (live preview while speaking, click-to-correct after)
         let preview_box = GtkBox::builder()
-            .orientation(Orientation::Horizontal)
+            .orientation(Orientation::Vertical)
             .halign(Align::Center)
             .visible(false)
             .build();
         preview_box.add_css_class("paratype-preview");
 
+        let view_row = GtkBox::builder()
+            .orientation(Orientation::Horizontal)
+            .spacing(6)
+            .halign(Align::Center)
+            .valign(Align::Center)
+            .build();
+
         let preview_label = Label::new(None);
         preview_label.set_wrap(true);
         preview_label.set_max_width_chars(56);
         preview_label.add_css_class("paratype-preview-text");
-        preview_box.append(&preview_label);
+
+        let edit_btn = Button::with_label("✎");
+        edit_btn.set_tooltip_text(Some("Correct text & auto-learn vocabulary"));
+        edit_btn.add_css_class("paratype-mini-btn");
+
+        let clear_btn = Button::with_label("✕");
+        clear_btn.set_tooltip_text(Some("Dismiss speech tab"));
+        clear_btn.add_css_class("paratype-mini-btn");
+
+        view_row.append(&preview_label);
+        view_row.append(&edit_btn);
+        view_row.append(&clear_btn);
+
+        let edit_row = GtkBox::builder()
+            .orientation(Orientation::Horizontal)
+            .spacing(4)
+            .halign(Align::Center)
+            .valign(Align::Center)
+            .visible(false)
+            .build();
+
+        let edit_entry = Entry::new();
+        edit_entry.add_css_class("paratype-edit-entry");
+
+        let apply_btn = Button::with_label("✓");
+        apply_btn.set_tooltip_text(Some("Save correction & add to vocabulary"));
+        apply_btn.add_css_class("paratype-mini-btn");
+
+        let cancel_btn = Button::with_label("✕");
+        cancel_btn.set_tooltip_text(Some("Cancel edit (Esc)"));
+        cancel_btn.add_css_class("paratype-mini-btn");
+
+        edit_row.append(&edit_entry);
+        edit_row.append(&apply_btn);
+        edit_row.append(&cancel_btn);
+
+        preview_box.append(&view_row);
+        preview_box.append(&edit_row);
+
+        let raw_preview_text = Rc::new(RefCell::new(String::new()));
+        let is_live_preview = Rc::new(Cell::new(false));
+        let is_editing = Rc::new(Cell::new(false));
+
+        let enter_edit: Rc<dyn Fn()> = {
+            let view_r = view_row.clone();
+            let edit_r = edit_row.clone();
+            let entry = edit_entry.clone();
+            let raw_ref = Rc::clone(&raw_preview_text);
+            let live_ref = Rc::clone(&is_live_preview);
+            let editing_ref = Rc::clone(&is_editing);
+            let win_ref = window.clone();
+            Rc::new(move || {
+                if live_ref.get() || editing_ref.get() {
+                    return;
+                }
+                let text = raw_ref.borrow().trim().to_string();
+                if text.is_empty() {
+                    return;
+                }
+                editing_ref.set(true);
+                entry.set_text(&text);
+                view_r.set_visible(false);
+                edit_r.set_visible(true);
+                if is_layer_shell {
+                    win_ref.set_keyboard_mode(KeyboardMode::OnDemand);
+                }
+                entry.grab_focus();
+                entry.select_region(0, -1);
+            })
+        };
+
+        let leave_edit: Rc<dyn Fn()> = {
+            let view_r = view_row.clone();
+            let edit_r = edit_row.clone();
+            let editing_ref = Rc::clone(&is_editing);
+            let win_ref = window.clone();
+            Rc::new(move || {
+                if !editing_ref.get() {
+                    return;
+                }
+                editing_ref.set(false);
+                edit_r.set_visible(false);
+                view_r.set_visible(true);
+                if is_layer_shell {
+                    win_ref.set_keyboard_mode(KeyboardMode::None);
+                }
+            })
+        };
+
+        let submit_edit: Rc<dyn Fn()> = {
+            let entry = edit_entry.clone();
+            let leave = Rc::clone(&leave_edit);
+            let on_corr = Rc::clone(&on_correct_speech);
+            Rc::new(move || {
+                let updated = entry.text().trim().to_string();
+                leave();
+                if !updated.is_empty() {
+                    on_corr(updated);
+                }
+            })
+        };
+
+        {
+            let enter = Rc::clone(&enter_edit);
+            edit_btn.connect_clicked(move |_| enter());
+        }
+        {
+            let enter = Rc::clone(&enter_edit);
+            let click = GestureClick::new();
+            click.connect_released(move |_, _, _, _| enter());
+            preview_label.add_controller(click);
+        }
+        {
+            let pbox = preview_box.clone();
+            let raw_ref = Rc::clone(&raw_preview_text);
+            let leave = Rc::clone(&leave_edit);
+            clear_btn.connect_clicked(move |_| {
+                leave();
+                raw_ref.borrow_mut().clear();
+                pbox.set_visible(false);
+            });
+        }
+        {
+            let submit = Rc::clone(&submit_edit);
+            edit_entry.connect_activate(move |_| submit());
+        }
+        {
+            let submit = Rc::clone(&submit_edit);
+            apply_btn.connect_clicked(move |_| submit());
+        }
+        {
+            let leave = Rc::clone(&leave_edit);
+            cancel_btn.connect_clicked(move |_| leave());
+        }
+        {
+            let leave = Rc::clone(&leave_edit);
+            let key_ctrl = EventControllerKey::new();
+            key_ctrl.connect_key_pressed(move |_, key, _, _| {
+                if key == Key::Escape {
+                    leave();
+                    gtk4::glib::Propagation::Stop
+                } else {
+                    gtk4::glib::Propagation::Proceed
+                }
+            });
+            edit_entry.add_controller(key_ctrl);
+        }
 
         // 2. Main compact HUD bar
         let root_box = GtkBox::builder()
@@ -153,7 +321,7 @@ impl PillWidgets {
         root_box.append(&settings_btn);
         root_box.append(&quit_btn);
 
-        // 3. Auto-vanishing status tab beneath the HUD bar
+        // 3. Auto-vanishing status tab beneath the HUD bar (stays fixed-height via CSS opacity!)
         let status_tab = GtkBox::builder()
             .orientation(Orientation::Horizontal)
             .halign(Align::Center)
@@ -180,8 +348,16 @@ impl PillWidgets {
 
         Self {
             window,
+            is_layer_shell,
             preview_box,
+            view_row,
+            edit_row,
             preview_label,
+            edit_btn,
+            clear_btn,
+            raw_preview_text,
+            is_live_preview,
+            is_editing,
             root_box,
             status_tab,
             status_label,
@@ -230,6 +406,17 @@ impl PillWidgets {
         }
     }
 
+    pub fn exit_edit_mode(&self) {
+        if self.is_editing.get() {
+            self.is_editing.set(false);
+            self.edit_row.set_visible(false);
+            self.view_row.set_visible(true);
+            if self.is_layer_shell {
+                self.window.set_keyboard_mode(KeyboardMode::None);
+            }
+        }
+    }
+
     pub fn set_preview(
         &self,
         style: PreviewStyle,
@@ -237,14 +424,23 @@ impl PillWidgets {
         text: Option<&str>,
         is_live: bool,
     ) {
+        self.exit_edit_mode();
+        self.is_live_preview.set(is_live);
+
         if style == PreviewStyle::Off {
+            self.raw_preview_text.borrow_mut().clear();
             self.preview_box.set_visible(false);
             return;
         }
         let Some(body) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+            self.raw_preview_text.borrow_mut().clear();
             self.preview_box.set_visible(false);
             return;
         };
+
+        *self.raw_preview_text.borrow_mut() = body.to_string();
+        self.edit_btn.set_visible(!is_live);
+        self.clear_btn.set_visible(!is_live);
 
         self.preview_box.remove_css_class("live");
         if is_live {
@@ -297,7 +493,8 @@ impl PillWidgets {
         }
 
         self.status_label.set_text(status_text);
-        self.status_tab.set_visible(true);
+        self.status_tab.remove_css_class("hidden");
+        self.status_tab.set_can_target(true);
         *self.status_shown_at.borrow_mut() = Some(Instant::now());
         self.telemetry_label.set_text(telemetry);
     }
@@ -315,8 +512,10 @@ impl PillWidgets {
             .borrow()
             .is_some_and(|t| t.elapsed().as_secs() >= timeout_secs);
         if should_hide {
-            self.status_tab.set_visible(false);
-            self.preview_box.set_visible(false);
+            // Keep layout box height fixed via opacity=0 so HUD never jumps vertically,
+            // and keep top Speech Tab persistent so user can click to correct anytime.
+            self.status_tab.add_css_class("hidden");
+            self.status_tab.set_can_target(false);
             *self.status_shown_at.borrow_mut() = None;
         }
     }

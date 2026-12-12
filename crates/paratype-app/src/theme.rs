@@ -37,12 +37,39 @@ window.paratype-pill-window {
     background-color: #181512;
     color: #F1ECE3;
     border: 1px solid #423A33;
-    border-radius: 6px;
-    padding: 8px 14px;
+    border-bottom-width: 0px;
+    border-radius: 6px 6px 0px 0px;
+    padding: 6px 12px;
 }
 
 .paratype-preview.live {
     border-color: #E07856;
+}
+
+.paratype-edit-entry {
+    background-color: #211D19;
+    color: #F1ECE3;
+    border: 1px solid #E07856;
+    border-radius: 4px;
+    padding: 2px 8px;
+    min-width: 240px;
+    font-size: 13px;
+}
+
+button.paratype-mini-btn {
+    background-color: #2B2520;
+    color: #C4B8A8;
+    border: 1px solid #423A33;
+    border-radius: 4px;
+    min-width: 22px;
+    min-height: 20px;
+    padding: 1px 6px;
+    font-size: 11px;
+}
+
+button.paratype-mini-btn:hover {
+    border-color: #E07856;
+    color: #F1ECE3;
 }
 
 .paratype-preview-text.flair-editorial {
@@ -85,6 +112,12 @@ window.paratype-pill-window {
     border-top-width: 0px;
     border-radius: 0px 0px 6px 6px;
     padding: 3px 12px;
+    min-height: 22px;
+    transition: opacity 180ms ease;
+}
+
+.paratype-status-tab.hidden {
+    opacity: 0;
 }
 
 .paratype-status {
@@ -202,12 +235,39 @@ window.paratype-pill-window {
     background-color: #F6F2EA;
     color: #1D1916;
     border: 1px solid #D1C7B8;
-    border-radius: 6px;
-    padding: 8px 14px;
+    border-bottom-width: 0px;
+    border-radius: 6px 6px 0px 0px;
+    padding: 6px 12px;
 }
 
 .paratype-preview.live {
     border-color: #B84326;
+}
+
+.paratype-edit-entry {
+    background-color: #FDFBF7;
+    color: #1D1916;
+    border: 1px solid #B84326;
+    border-radius: 4px;
+    padding: 2px 8px;
+    min-width: 240px;
+    font-size: 13px;
+}
+
+button.paratype-mini-btn {
+    background-color: #EDE6D9;
+    color: #574F47;
+    border: 1px solid #D1C7B8;
+    border-radius: 4px;
+    min-width: 22px;
+    min-height: 20px;
+    padding: 1px 6px;
+    font-size: 11px;
+}
+
+button.paratype-mini-btn:hover {
+    border-color: #B84326;
+    color: #1D1916;
 }
 
 .paratype-preview-text.flair-editorial {
@@ -250,6 +310,12 @@ window.paratype-pill-window {
     border-top-width: 0px;
     border-radius: 0px 0px 6px 6px;
     padding: 3px 12px;
+    min-height: 22px;
+    transition: opacity 180ms ease;
+}
+
+.paratype-status-tab.hidden {
+    opacity: 0;
 }
 
 .paratype-status {

@@ -278,8 +278,8 @@ std::string Tokenizer::decode_tokens(const std::vector<int32_t>& ids) const {
     return out;
 }
 
-std::vector<int32_t> Tokenizer::format_chat_prompt(const std::string& system_prompt,
-                                                     const std::string& user_prompt) const {
+std::vector<int32_t> Tokenizer::format_chat_prefix(const std::string& system_prompt,
+                                                     const std::vector<ChatTurn>& examples) const {
     std::vector<int32_t> ids;
     auto push_text = [&](const std::string& s) {
         auto e = encode(s);
@@ -292,6 +292,35 @@ std::vector<int32_t> Tokenizer::format_chat_prompt(const std::string& system_pro
         ids.push_back(im_end_id_);
         push_text("\n");
     }
+
+    for (const auto& ex : examples) {
+        ids.push_back(im_start_id_);
+        push_text("user\n" + ex.user);
+        ids.push_back(im_end_id_);
+        push_text("\n");
+
+        ids.push_back(im_start_id_);
+        push_text("assistant\n");
+        if (think_start_id_ >= 0 && think_end_id_ >= 0) {
+            ids.push_back(think_start_id_);
+            push_text("\n\n");
+            ids.push_back(think_end_id_);
+            push_text("\n");
+        }
+        push_text(ex.assistant);
+        ids.push_back(im_end_id_);
+        push_text("\n");
+    }
+
+    return ids;
+}
+
+std::vector<int32_t> Tokenizer::format_chat_suffix(const std::string& user_prompt) const {
+    std::vector<int32_t> ids;
+    auto push_text = [&](const std::string& s) {
+        auto e = encode(s);
+        ids.insert(ids.end(), e.begin(), e.end());
+    };
 
     ids.push_back(im_start_id_);
     push_text("user\n" + user_prompt);
@@ -307,6 +336,14 @@ std::vector<int32_t> Tokenizer::format_chat_prompt(const std::string& system_pro
         push_text("\n");
     }
 
+    return ids;
+}
+
+std::vector<int32_t> Tokenizer::format_chat_prompt(const std::string& system_prompt,
+                                                     const std::string& user_prompt) const {
+    auto ids = format_chat_prefix(system_prompt, {});
+    auto suffix = format_chat_suffix(user_prompt);
+    ids.insert(ids.end(), suffix.begin(), suffix.end());
     return ids;
 }
 

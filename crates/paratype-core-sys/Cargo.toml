@@ -8,4 +8,6 @@ repository.workspace = true
 description = "Safe Rust FFI bindings to libparatype_core (C++17 + GGML Parakeet engine)"
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true

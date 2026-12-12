@@ -48,6 +48,8 @@ pub struct AppConfig {
     #[serde(default = "default_flow_model_path")]
     pub flow_model_path: String,
     pub language: String,
+    #[serde(default = "default_preferred_languages")]
+    pub preferred_languages: Vec<String>,
     pub audio_device: String,
     pub preserve_clipboard: bool,
     pub min_audio_secs: f32,
@@ -80,6 +82,10 @@ fn default_status_timeout_secs() -> u64 {
     10
 }
 
+fn default_preferred_languages() -> Vec<String> {
+    vec!["en".to_string(), "da".to_string()]
+}
+
 fn default_flow_model_path() -> String {
     dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from(".cache"))
@@ -97,6 +103,7 @@ impl Default for AppConfig {
             model_path: model_default.to_string_lossy().into_owned(),
             flow_model_path: default_flow_model_path(),
             language: "auto".to_string(),
+            preferred_languages: default_preferred_languages(),
             audio_device: String::new(),
             preserve_clipboard: true,
             min_audio_secs: 0.25,
@@ -113,6 +120,22 @@ impl Default for AppConfig {
             flow: FlowConfig::default(),
             larynx: LarynxConfig::default(),
         }
+    }
+}
+
+impl AppConfig {
+    pub fn effective_asr_language(&self) -> Option<&str> {
+        let explicit = self.language.trim();
+        if !explicit.is_empty() && !explicit.eq_ignore_ascii_case("auto") {
+            return Some(explicit);
+        }
+        if self.preferred_languages.len() == 1 {
+            let single = self.preferred_languages[0].trim();
+            if !single.is_empty() && !single.eq_ignore_ascii_case("auto") {
+                return Some(single);
+            }
+        }
+        None
     }
 }
 
@@ -152,9 +175,17 @@ mod tests {
         let cfg = AppConfig::default();
         assert_eq!(cfg.hotkey.keys, vec!["KEY_LEFTALT", "KEY_LEFTMETA"]);
         assert_eq!(cfg.flow.endpoint, "http://127.0.0.1:8080");
+        assert_eq!(cfg.preferred_languages, vec!["en", "da"]);
+        assert!(cfg.effective_asr_language().is_none());
         assert!(cfg.preserve_clipboard);
         assert!(cfg.live_preview);
         assert_eq!(cfg.status_timeout_secs, 10);
+
+        let single = AppConfig {
+            preferred_languages: vec!["da".to_string()],
+            ..cfg
+        };
+        assert_eq!(single.effective_asr_language(), Some("da"));
     }
 
     #[test]

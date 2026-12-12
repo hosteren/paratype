@@ -15,8 +15,41 @@
 
 namespace {
 
-constexpr int kMaxSeqLen = 1024;
+constexpr int kMaxSeqLen = 1536;
 constexpr size_t kGraphNodes = 32768;
+
+uint64_t fnv1a_update(uint64_t h, const std::string& s) {
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    h ^= 0xFF;
+    h *= 1099511628211ULL;
+    return h;
+}
+
+uint64_t hash_prefix(const std::string& sys, const std::vector<bonsai::ChatTurn>& examples) {
+    uint64_t h = 14695981039346656037ULL;
+    h = fnv1a_update(h, sys);
+    for (const auto& ex : examples) {
+        h = fnv1a_update(h, ex.user);
+        h = fnv1a_update(h, ex.assistant);
+    }
+    return h;
+}
+
+std::vector<bonsai::ChatTurn> convert_turns(const bonsai_turn* examples, int n_examples) {
+    std::vector<bonsai::ChatTurn> out;
+    if (!examples || n_examples <= 0) return out;
+    out.reserve(static_cast<size_t>(n_examples));
+    for (int i = 0; i < n_examples; ++i) {
+        bonsai::ChatTurn t;
+        t.user = examples[i].user ? examples[i].user : "";
+        t.assistant = examples[i].assistant ? examples[i].assistant : "";
+        out.push_back(std::move(t));
+    }
+    return out;
+}
 
 char* dup_cstr(const std::string& s) {
     char* out = static_cast<char*>(std::malloc(s.size() + 1));
@@ -78,6 +111,23 @@ struct StateCache {
     void reset() {
         if (buf) {
             ggml_backend_buffer_clear(buf, 0);
+        }
+    }
+
+    void copy_from(const StateCache& src) {
+        for (size_t i = 0; i < layers.size() && i < src.layers.size(); ++i) {
+            if (layers[i].conv_state && src.layers[i].conv_state) {
+                ggml_backend_tensor_copy(src.layers[i].conv_state, layers[i].conv_state);
+            }
+            if (layers[i].ssm_state && src.layers[i].ssm_state) {
+                ggml_backend_tensor_copy(src.layers[i].ssm_state, layers[i].ssm_state);
+            }
+            if (layers[i].k_cache && src.layers[i].k_cache) {
+                ggml_backend_tensor_copy(src.layers[i].k_cache, layers[i].k_cache);
+            }
+            if (layers[i].v_cache && src.layers[i].v_cache) {
+                ggml_backend_tensor_copy(src.layers[i].v_cache, layers[i].v_cache);
+            }
         }
     }
 };
@@ -375,12 +425,46 @@ int32_t sample_token(std::vector<float>& logits,
 struct bonsai_ctx {
     std::unique_ptr<bonsai::Model> model;
     std::unique_ptr<StateCache> cache;
+    std::unique_ptr<StateCache> prefix_cache;
+    uint64_t prefix_hash = 0;
+    int prefix_n_past = 0;
+    bool has_prefix_cache = false;
     ggml_gallocr_t cpu_galloc = nullptr;
 
     ~bonsai_ctx() {
         if (cpu_galloc) ggml_gallocr_free(cpu_galloc);
     }
 };
+
+static bool ensure_prefix_cache(bonsai_ctx* ctx,
+                                const std::string& sys,
+                                const std::vector<bonsai::ChatTurn>& turns,
+                                std::string& err) {
+    const uint64_t h = hash_prefix(sys, turns);
+    if (ctx->has_prefix_cache && ctx->prefix_hash == h) {
+        ctx->cache->copy_from(*ctx->prefix_cache);
+        return true;
+    }
+
+    auto prefix_tokens = ctx->model->tokenizer.format_chat_prefix(sys, turns);
+    if (static_cast<int>(prefix_tokens.size()) + 64 > kMaxSeqLen) {
+        err = "static prompt prefix exceeds max sequence length 1536";
+        return false;
+    }
+
+    ctx->cache->reset();
+    if (!prefix_tokens.empty()) {
+        std::vector<float> dummy_logits;
+        if (!eval_step(*ctx->model, *ctx->cache, ctx->cpu_galloc, prefix_tokens, 0, dummy_logits, err)) {
+            return false;
+        }
+    }
+    ctx->prefix_cache->copy_from(*ctx->cache);
+    ctx->prefix_hash = h;
+    ctx->prefix_n_past = static_cast<int>(prefix_tokens.size());
+    ctx->has_prefix_cache = true;
+    return true;
+}
 
 bonsai_ctx* bonsai_load(const char* gguf_path, char** out_error) {
     if (out_error) *out_error = nullptr;
@@ -392,7 +476,8 @@ bonsai_ctx* bonsai_load(const char* gguf_path, char** out_error) {
     }
 
     auto cache = std::make_unique<StateCache>();
-    if (!cache->init(*model)) {
+    auto prefix_cache = std::make_unique<StateCache>();
+    if (!cache->init(*model) || !prefix_cache->init(*model)) {
         if (out_error) *out_error = dup_cstr("failed to allocate inference state cache");
         return nullptr;
     }
@@ -407,6 +492,7 @@ bonsai_ctx* bonsai_load(const char* gguf_path, char** out_error) {
     }
     ctx->model = std::move(model);
     ctx->cache = std::move(cache);
+    ctx->prefix_cache = std::move(prefix_cache);
     return ctx;
 }
 
@@ -414,40 +500,47 @@ void bonsai_free(bonsai_ctx* ctx) {
     delete ctx;
 }
 
-char* bonsai_generate_chat(bonsai_ctx* ctx,
-                           const char* system_prompt,
-                           const char* user_prompt,
-                           int max_tokens,
-                           float temperature,
-                           double* out_prefill_ms,
-                           double* out_decode_ms,
-                           int* out_tokens,
-                           char** out_error) {
+char* bonsai_generate_chat_fewshot(bonsai_ctx* ctx,
+                                   const char* system_prompt,
+                                   const bonsai_turn* examples,
+                                   int n_examples,
+                                   const char* user_prompt,
+                                   int max_tokens,
+                                   float temperature,
+                                   double* out_prefill_ms,
+                                   double* out_decode_ms,
+                                   int* out_tokens,
+                                   char** out_error) {
     if (out_error) *out_error = nullptr;
     if (out_prefill_ms) *out_prefill_ms = 0.0;
     if (out_decode_ms) *out_decode_ms = 0.0;
     if (out_tokens) *out_tokens = 0;
 
-    if (!ctx || !ctx->model || !ctx->cache) {
+    if (!ctx || !ctx->model || !ctx->cache || !ctx->prefix_cache) {
         if (out_error) *out_error = dup_cstr("bonsai_ctx is null");
         return nullptr;
     }
 
     const std::string sys = system_prompt ? system_prompt : "";
     const std::string usr = user_prompt ? user_prompt : "";
-    auto prompt = ctx->model->tokenizer.format_chat_prompt(sys, usr);
+    const auto turns = convert_turns(examples, n_examples);
+    auto suffix = ctx->model->tokenizer.format_chat_suffix(usr);
     const int limit = std::clamp(max_tokens > 0 ? max_tokens : 256, 1, 512);
-    if (static_cast<int>(prompt.size()) + limit > kMaxSeqLen) {
-        if (out_error) *out_error = dup_cstr("prompt exceeds max sequence length 1024");
+
+    std::string err;
+    auto t0 = std::chrono::steady_clock::now();
+    if (!ensure_prefix_cache(ctx, sys, turns, err)) {
+        if (out_error) *out_error = dup_cstr(err);
         return nullptr;
     }
 
-    ctx->cache->reset();
+    if (ctx->prefix_n_past + static_cast<int>(suffix.size()) + limit > kMaxSeqLen) {
+        if (out_error) *out_error = dup_cstr("prompt exceeds max sequence length 1536");
+        return nullptr;
+    }
 
     std::vector<float> logits;
-    std::string err;
-    auto t0 = std::chrono::steady_clock::now();
-    if (!eval_step(*ctx->model, *ctx->cache, ctx->cpu_galloc, prompt, 0, logits, err)) {
+    if (!eval_step(*ctx->model, *ctx->cache, ctx->cpu_galloc, suffix, ctx->prefix_n_past, logits, err)) {
         if (out_error) *out_error = dup_cstr(err);
         return nullptr;
     }
@@ -458,7 +551,7 @@ char* bonsai_generate_chat(bonsai_ctx* ctx,
 
     std::mt19937 rng(42);
     std::vector<int32_t> generated;
-    int n_past = static_cast<int>(prompt.size());
+    int n_past = ctx->prefix_n_past + static_cast<int>(suffix.size());
     const int32_t eos = ctx->model->tokenizer.eos_id();
     const int32_t im_end = ctx->model->tokenizer.im_end_id();
 
@@ -486,6 +579,44 @@ char* bonsai_generate_chat(bonsai_ctx* ctx,
 
     std::string text = ctx->model->tokenizer.decode_tokens(generated);
     return dup_cstr(text);
+}
+
+char* bonsai_generate_chat(bonsai_ctx* ctx,
+                           const char* system_prompt,
+                           const char* user_prompt,
+                           int max_tokens,
+                           float temperature,
+                           double* out_prefill_ms,
+                           double* out_decode_ms,
+                           int* out_tokens,
+                           char** out_error) {
+    return bonsai_generate_chat_fewshot(
+        ctx, system_prompt, nullptr, 0, user_prompt,
+        max_tokens, temperature, out_prefill_ms, out_decode_ms, out_tokens, out_error);
+}
+
+int bonsai_warmup(bonsai_ctx* ctx,
+                  const char* system_prompt,
+                  const bonsai_turn* examples,
+                  int n_examples,
+                  char** out_error) {
+    if (out_error) *out_error = nullptr;
+    if (!ctx || !ctx->model || !ctx->cache || !ctx->prefix_cache) {
+        if (out_error) *out_error = dup_cstr("bonsai_ctx is null");
+        return 1;
+    }
+    char* err = nullptr;
+    char* out = bonsai_generate_chat_fewshot(
+        ctx, system_prompt, examples, n_examples,
+        "<asr>\n1) hello world\n2) hello world\n</asr>",
+        2, 0.0f, nullptr, nullptr, nullptr, &err);
+    if (!out) {
+        if (out_error) *out_error = err;
+        else std::free(err);
+        return 2;
+    }
+    std::free(out);
+    return 0;
 }
 
 void bonsai_free_string(char* s) {

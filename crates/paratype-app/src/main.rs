@@ -12,16 +12,18 @@ use std::time::{Duration, Instant};
 use gtk4::gdk::Display;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, Box as GtkBox, Button, CssProvider, DropDown, Entry, Label, Orientation,
-    ScrolledWindow, Switch, Window, STYLE_PROVIDER_PRIORITY_APPLICATION,
+    Application, Box as GtkBox, Button, CheckButton, CssProvider, DropDown, Entry, FlowBox, Label,
+    Orientation, ScrolledWindow, Switch, Window, STYLE_PROVIDER_PRIORITY_APPLICATION,
     STYLE_PROVIDER_PRIORITY_USER,
 };
 use paratype_audio::{list_input_devices, passes_noise_gate, AudioRecorder, METER_BARS};
 use paratype_core_sys::{Engine, FlowEngine};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
-    build_flow_system_prompt, clean_with_flow_fail_open, diagnose_inject, encode_wav_pcm16,
-    inject_text, strip_thinking_blocks, transcribe_via_larynx, CleanupMode,
+    apply_exact_aliases, build_flow_prompt_pack, clean_hypotheses_with_http_fail_open,
+    copy_to_clipboard, diagnose_inject, encode_wav_pcm16, format_flow_user_prompt, inject_text,
+    learn_correction, retrieve_phonetic_hints, should_skip_llm_fast_path, transcribe_via_larynx,
+    verify_llm_output, CleanupMode,
 };
 
 use crate::config::{
@@ -33,6 +35,7 @@ use crate::pill::{PillPhase, PillWidgets};
 enum WorkerMsg {
     LivePreview(String),
     Finished {
+        raw_asr: String,
         text: String,
         stt_ms: f64,
         flow_ms: f64,
@@ -49,6 +52,8 @@ struct RuntimeState {
     flow_engine: Option<Arc<FlowEngine>>,
     recording: bool,
     last_preview_poll: Instant,
+    last_raw_asr: String,
+    last_final_text: String,
 }
 
 fn main() {
@@ -133,6 +138,8 @@ fn build_ui(app: &Application) {
         flow_engine: None,
         recording: false,
         last_preview_poll: Instant::now(),
+        last_raw_asr: String::new(),
+        last_final_text: String::new(),
     }));
 
     if std::path::Path::new(&cfg.model_path).exists() {
@@ -143,7 +150,15 @@ fn build_ui(app: &Application) {
     }
     if cfg.flow.mode != CleanupMode::Off && std::path::Path::new(&cfg.flow_model_path).exists() {
         match FlowEngine::open(&cfg.flow_model_path) {
-            Ok(flow) => state.borrow_mut().flow_engine = Some(Arc::new(flow)),
+            Ok(flow) => {
+                let arc = Arc::new(flow);
+                spawn_flow_warmup(
+                    Arc::clone(&arc),
+                    cfg.flow.mode,
+                    cfg.preferred_languages.clone(),
+                );
+                state.borrow_mut().flow_engine = Some(arc);
+            }
             Err(err) => eprintln!("[paratype] failed initial Flow model load: {err}"),
         }
     }
@@ -181,12 +196,64 @@ fn build_ui(app: &Application) {
         app_for_quit.quit();
     });
 
+    let state_for_correct = Rc::clone(&state);
+    let pill_for_correct = Rc::clone(&pill_holder);
+    let on_correct_speech: Rc<dyn Fn(String)> = Rc::new(move |corrected: String| {
+        let mut st = state_for_correct.borrow_mut();
+        let learned = learn_correction(&st.last_raw_asr, &st.last_final_text, &corrected);
+        for term in &learned.vocab_terms {
+            if !st
+                .cfg
+                .flow
+                .vocabulary
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(term))
+            {
+                st.cfg.flow.vocabulary.push(term.clone());
+            }
+        }
+        if let Some(rule) = &learned.replacement_rule {
+            if !st
+                .cfg
+                .flow
+                .replacements
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(rule))
+            {
+                st.cfg.flow.replacements.push(rule.clone());
+            }
+        }
+        st.last_final_text = corrected.clone();
+        if let Err(err) = save(&config_path(), &st.cfg) {
+            eprintln!("[paratype] failed saving learned correction: {err}");
+        }
+        let _ = copy_to_clipboard(&corrected);
+        let style = st.cfg.preview_style;
+        let prefix = st.cfg.preview_prefix.clone();
+        drop(st);
+
+        let status = if learned.summary.is_empty() {
+            "✓ Updated clipboard".to_string()
+        } else {
+            format!("✓ Learned: {}", clip_chars(&learned.summary, 32))
+        };
+        eprintln!(
+            "[paratype] user correction saved: summary={:?}",
+            learned.summary
+        );
+        if let Some(p) = pill_for_correct.borrow().as_ref() {
+            p.set_preview(style, &prefix, Some(&corrected), false);
+            p.set_state(PillPhase::Ready, &status, "learned");
+        }
+    });
+
     let pill = Rc::new(PillWidgets::build(
         app,
         cfg.pill_position,
         toggle_record,
         open_settings,
         quit_app,
+        on_correct_speech,
     ));
     pill.set_theme(cfg.theme);
     pill.set_flair(cfg.preview_style, cfg.preview_size);
@@ -364,11 +431,7 @@ fn build_ui(app: &Application) {
             let mut st = state_tick.borrow_mut();
             if st.recording {
                 let live_enabled = st.cfg.live_preview && st.cfg.preview_style != PreviewStyle::Off;
-                let lang = if st.cfg.language.trim().is_empty() {
-                    None
-                } else {
-                    Some(st.cfg.language.clone())
-                };
+                let lang = st.cfg.effective_asr_language().map(str::to_string);
                 let eng_opt = st.engine.clone();
                 let mut should_poll_preview = false;
                 let mut pcm_pair: Option<(Vec<f32>, u32)> = None;
@@ -427,11 +490,17 @@ fn build_ui(app: &Application) {
                     }
                 }
                 WorkerMsg::Finished {
+                    raw_asr,
                     text,
                     stt_ms,
                     flow_ms,
                     backend,
                 } => {
+                    {
+                        let mut st_mut = state_tick.borrow_mut();
+                        st_mut.last_raw_asr = raw_asr;
+                        st_mut.last_final_text = text.clone();
+                    }
                     pill_tick.update_bars([0.08; METER_BARS]);
                     pill_tick.set_preview(style, &prefix, Some(&text), false);
                     let clipped = clip_chars(&text, 34);
@@ -477,16 +546,12 @@ fn run_pipeline(
     sample_rate: u32,
     tx: mpsc::Sender<WorkerMsg>,
 ) {
-    let lang = if cfg.language.trim().is_empty() {
-        None
-    } else {
-        Some(cfg.language.as_str())
-    };
+    let lang = cfg.effective_asr_language();
 
-    let (raw_text, stt_ms) = if cfg.larynx.enabled {
+    let (hypotheses, stt_ms): (Vec<String>, f64) = if cfg.larynx.enabled {
         let t0 = std::time::Instant::now();
         match transcribe_via_larynx(&cfg.larynx, &samples, sample_rate, lang) {
-            Ok(txt) => (txt, t0.elapsed().as_secs_f64() * 1000.0),
+            Ok(txt) => (vec![txt], t0.elapsed().as_secs_f64() * 1000.0),
             Err(err) => {
                 eprintln!("[paratype] larynx STT failed: {err}");
                 let _ = tx.send(WorkerMsg::Failed(err.to_string()));
@@ -494,12 +559,32 @@ fn run_pipeline(
             }
         }
     } else if let Some(eng) = engine {
-        match eng.transcribe_pcm(&samples, sample_rate, lang) {
-            Ok(out) => (out.text, out.transcribe_ms),
-            Err(err) => {
-                eprintln!("[paratype] parakeet STT failed: {err}");
-                let _ = tx.send(WorkerMsg::Failed(err.to_string()));
-                return;
+        if cfg.flow.mode != CleanupMode::Off && cfg.flow.nbest_enabled {
+            match eng.transcribe_pcm_nbest(
+                &samples,
+                sample_rate,
+                cfg.flow.nbest_beam_size,
+                cfg.flow.nbest_count,
+                lang,
+            ) {
+                Ok(out) => (
+                    out.hypotheses.into_iter().map(|h| h.text).collect(),
+                    out.transcribe_ms,
+                ),
+                Err(err) => {
+                    eprintln!("[paratype] parakeet N-best STT failed: {err}");
+                    let _ = tx.send(WorkerMsg::Failed(err.to_string()));
+                    return;
+                }
+            }
+        } else {
+            match eng.transcribe_pcm(&samples, sample_rate, lang) {
+                Ok(out) => (vec![out.text], out.transcribe_ms),
+                Err(err) => {
+                    eprintln!("[paratype] parakeet STT failed: {err}");
+                    let _ = tx.send(WorkerMsg::Failed(err.to_string()));
+                    return;
+                }
             }
         }
     } else {
@@ -508,47 +593,76 @@ fn run_pipeline(
         return;
     };
 
+    let raw_asr = hypotheses
+        .first()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
     eprintln!(
-        "[paratype] stt={:.1}ms chars={} text={:?}",
+        "[paratype] stt={:.1}ms hyps={} chars={} text={:?}",
         stt_ms,
-        raw_text.chars().count(),
-        raw_text.trim()
+        hypotheses.len(),
+        raw_asr.chars().count(),
+        raw_asr
     );
 
-    if raw_text.trim().is_empty() {
+    if raw_asr.is_empty() {
         let _ = tx.send(WorkerMsg::EmptyOrQuiet);
         return;
     }
 
+    let aliased_hyps: Vec<String> = hypotheses
+        .iter()
+        .map(|h| apply_exact_aliases(h.trim(), &cfg.flow.replacements))
+        .filter(|h| !h.is_empty())
+        .collect();
+    let hyp_refs: Vec<&str> = aliased_hyps.iter().map(String::as_str).collect();
+    let alias_fallback = hyp_refs
+        .first()
+        .copied()
+        .unwrap_or(raw_asr.as_str())
+        .to_string();
+
     let (cleaned_text, flow_ms) = if cfg.flow.mode == CleanupMode::Off {
-        (raw_text.trim().to_string(), 0.0)
-    } else if let Some(flow) = flow_engine {
-        let sys_prompt = build_flow_system_prompt(cfg.flow.mode, &cfg.flow.vocabulary);
-        match flow.clean_chat(&sys_prompt, raw_text.trim(), 256) {
-            Ok(out) => {
-                let text = strip_thinking_blocks(&out.text);
-                eprintln!(
-                    "[paratype] flow=in_process ms={:.1} text={:?}",
-                    out.transcribe_ms, text
-                );
-                if text.is_empty() {
-                    (raw_text.trim().to_string(), out.transcribe_ms)
-                } else {
-                    (text, out.transcribe_ms)
+        (alias_fallback, 0.0)
+    } else {
+        let hints = retrieve_phonetic_hints(&hyp_refs, &cfg.flow.vocabulary, 5);
+        if cfg.flow.fast_path_bypass && should_skip_llm_fast_path(cfg.flow.mode, &hyp_refs, &hints)
+        {
+            eprintln!("[paratype] flow=fast_path_bypass text={:?}", alias_fallback);
+            (alias_fallback, 0.0)
+        } else if let Some(flow) = flow_engine {
+            let pack = build_flow_prompt_pack(cfg.flow.mode, &cfg.preferred_languages);
+            let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
+            match flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, 256) {
+                Ok(out) => {
+                    let decision = verify_llm_output(&hyp_refs, &out.text, cfg.flow.mode);
+                    eprintln!(
+                        "[paratype] flow=in_process ms={:.1} hints={} guardrail={} text={:?}",
+                        out.transcribe_ms,
+                        hints.len(),
+                        decision.reason,
+                        decision.text
+                    );
+                    (decision.text, out.transcribe_ms)
+                }
+                Err(err) => {
+                    eprintln!("[paratype] in-process Flow failed open: {err}");
+                    (alias_fallback, 0.0)
                 }
             }
-            Err(err) => {
-                eprintln!("[paratype] in-process Flow failed open: {err}");
-                (raw_text.trim().to_string(), 0.0)
-            }
+        } else {
+            let flow_res = clean_hypotheses_with_http_fail_open(
+                &cfg.flow,
+                &hyp_refs,
+                &cfg.preferred_languages,
+            );
+            eprintln!(
+                "[paratype] flow=http cleaned={} ms={:.1} fallback={:?}",
+                flow_res.cleaned, flow_res.elapsed_ms, flow_res.fallback_reason
+            );
+            (flow_res.text, flow_res.elapsed_ms)
         }
-    } else {
-        let flow_res = clean_with_flow_fail_open(&cfg.flow, &raw_text);
-        eprintln!(
-            "[paratype] flow=http cleaned={} ms={:.1} fallback={:?}",
-            flow_res.cleaned, flow_res.elapsed_ms, flow_res.fallback_reason
-        );
-        (flow_res.text, flow_res.elapsed_ms)
     };
 
     let final_output = if cfg.append_trailing_space {
@@ -566,6 +680,7 @@ fn run_pipeline(
                 );
             }
             let _ = tx.send(WorkerMsg::Finished {
+                raw_asr,
                 text: final_output,
                 stt_ms,
                 flow_ms,
@@ -644,9 +759,46 @@ fn show_settings_window(
     bt_hint.set_wrap(true);
     audio_card.append(&bt_hint);
 
+    let lang_grid = FlowBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .max_children_per_line(4)
+        .column_spacing(8)
+        .row_spacing(4)
+        .build();
+    let lang_options: Vec<(&'static str, &'static str)> = vec![
+        ("en", "English"),
+        ("da", "Danish"),
+        ("de", "German"),
+        ("sv", "Swedish"),
+        ("no", "Norwegian"),
+        ("fr", "French"),
+        ("es", "Spanish"),
+        ("nl", "Dutch"),
+        ("it", "Italian"),
+        ("pt", "Portuguese"),
+        ("pl", "Polish"),
+        ("fi", "Finnish"),
+    ];
+    let mut lang_checks: Vec<(&'static str, CheckButton)> = Vec::with_capacity(lang_options.len());
+    for (code, name) in &lang_options {
+        let cb = CheckButton::with_label(name);
+        let active = cfg
+            .preferred_languages
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(code));
+        cb.set_active(active);
+        lang_grid.insert(&cb, -1);
+        lang_checks.push((*code, cb));
+    }
+    labeled_widget(
+        &audio_card,
+        "Spoken languages (saves compute & guides Flow cleanup)",
+        &lang_grid,
+    );
+
     let lang_entry = labeled_entry(
         &audio_card,
-        "Language (auto / en / sv / ...)",
+        "ASR language override (auto = use checked list, or pin e.g. da / en)",
         &cfg.language,
     );
     let min_rms_entry = labeled_entry(
@@ -802,8 +954,23 @@ fn show_settings_window(
         labeled_entry(&ai_card, "Flow HTTP fallback endpoint", &cfg.flow.endpoint);
     let vocab_entry = labeled_entry(
         &ai_card,
-        "Preferred vocabulary (comma-separated)",
+        "Personal vocabulary (phonetic hints, comma-separated)",
         &cfg.flow.vocabulary.join(", "),
+    );
+    let replacements_entry = labeled_entry(
+        &ai_card,
+        "Exact & auto-learned replacements (wrong => right, comma-separated)",
+        &cfg.flow.replacements.join(", "),
+    );
+    let nbest_switch = labeled_switch(
+        &ai_card,
+        "N-best beam disambiguation (fixes proper nouns & names)",
+        cfg.flow.nbest_enabled,
+    );
+    let fast_path_switch = labeled_switch(
+        &ai_card,
+        "Skip LLM on short clean bursts (1-4 words, no fillers/hints)",
+        cfg.flow.fast_path_bypass,
     );
 
     let doc_hk = diagnose_input_permissions();
@@ -832,6 +999,16 @@ fn show_settings_window(
         let mic_idx = mic_dropdown.selected() as usize;
         next.audio_device = mic_ids.get(mic_idx).cloned().unwrap_or_default();
         next.language = lang_entry.text().trim().to_string();
+        next.preferred_languages = lang_checks
+            .iter()
+            .filter_map(|(code, cb)| {
+                if cb.is_active() {
+                    Some((*code).to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
         if let Ok(v) = min_rms_entry.text().trim().parse::<f32>() {
             next.min_peak_rms = v.clamp(0.0001, 0.5);
         }
@@ -895,6 +1072,14 @@ fn show_settings_window(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        next.flow.replacements = replacements_entry
+            .text()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        next.flow.nbest_enabled = nbest_switch.is_active();
+        next.flow.fast_path_bypass = fast_path_switch.is_active();
 
         provider_c.load_from_string(theme::build_css(next.theme));
         if let Some(pill) = pill_holder.borrow().as_ref() {
@@ -918,6 +1103,8 @@ fn show_settings_window(
         let need_flow_reload = next.flow.mode != CleanupMode::Off
             && (state.borrow().flow_engine.is_none() || next.flow_model_path != prev_flow_model);
 
+        let prev_mode = state.borrow().cfg.flow.mode;
+        let prev_langs = state.borrow().cfg.preferred_languages.clone();
         if need_stt_reload && std::path::Path::new(&next.model_path).exists() {
             state.borrow_mut().engine = None;
             if let Ok(eng) = Engine::open(&next.model_path) {
@@ -929,7 +1116,19 @@ fn show_settings_window(
         } else if need_flow_reload && std::path::Path::new(&next.flow_model_path).exists() {
             state.borrow_mut().flow_engine = None;
             if let Ok(flow) = FlowEngine::open(&next.flow_model_path) {
-                state.borrow_mut().flow_engine = Some(Arc::new(flow));
+                let arc = Arc::new(flow);
+                spawn_flow_warmup(
+                    Arc::clone(&arc),
+                    next.flow.mode,
+                    next.preferred_languages.clone(),
+                );
+                state.borrow_mut().flow_engine = Some(arc);
+            }
+        } else if (next.flow.mode != prev_mode || next.preferred_languages != prev_langs)
+            && state.borrow().flow_engine.is_some()
+        {
+            if let Some(arc) = state.borrow().flow_engine.clone() {
+                spawn_flow_warmup(arc, next.flow.mode, next.preferred_languages.clone());
             }
         }
         state.borrow_mut().cfg = next;
@@ -983,6 +1182,25 @@ fn labeled_switch(parent: &GtkBox, title: &str, active: bool) -> Switch {
     row.append(&sw);
     parent.append(&row);
     sw
+}
+
+fn spawn_flow_warmup(flow: Arc<FlowEngine>, mode: CleanupMode, preferred_languages: Vec<String>) {
+    if mode == CleanupMode::Off {
+        return;
+    }
+    thread::spawn(move || {
+        let t0 = Instant::now();
+        let pack = build_flow_prompt_pack(mode, &preferred_languages);
+        match flow.warmup(&pack.system, &pack.examples) {
+            Ok(()) => eprintln!(
+                "[paratype] flow warmup complete in {:.1}ms (mode={:?}, langs={:?})",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                mode,
+                preferred_languages
+            ),
+            Err(err) => eprintln!("[paratype] flow warmup warning: {err}"),
+        }
+    });
 }
 
 fn read_rss_mib() -> Option<f64> {

@@ -9,6 +9,11 @@
 
 namespace bonsai {
 
+struct ChatTurn {
+    std::string user;
+    std::string assistant;
+};
+
 class Tokenizer {
 public:
     bool load(const struct gguf_context* gguf, std::string& err);
@@ -17,6 +22,9 @@ public:
     std::string decode_token(int32_t id) const;
     std::string decode_tokens(const std::vector<int32_t>& ids) const;
 
+    std::vector<int32_t> format_chat_prefix(const std::string& system_prompt,
+                                            const std::vector<ChatTurn>& examples) const;
+    std::vector<int32_t> format_chat_suffix(const std::string& user_prompt) const;
     std::vector<int32_t> format_chat_prompt(const std::string& system_prompt,
                                             const std::string& user_prompt) const;
 
