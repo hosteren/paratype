@@ -1,0 +1,25 @@
+# Build artifacts
+/target/
+/core/build/
+**/*.o
+**/*.a
+**/*.so
+**/*.dylib
+**/*.dll
+
+# Local models, caches, and runtime data
+/models/
+*.gguf
+*.bin
+*.wav
+*.tmp
+.DS_Store
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+config.local.toml

@@ -1,0 +1,169 @@
+#include "paratype_core.h"
+#include "parakeet_capi.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+
+struct paratype_engine {
+    parakeet_ctx* ctx = nullptr;
+};
+
+namespace {
+
+char* dup_cstr(const char* s) {
+    if (!s) {
+        return nullptr;
+    }
+    size_t len = std::strlen(s);
+    char* out = static_cast<char*>(std::malloc(len + 1));
+    if (out) {
+        std::memcpy(out, s, len + 1);
+    }
+    return out;
+}
+
+double elapsed_ms(std::chrono::steady_clock::time_point start) {
+    auto now = std::chrono::steady_clock::now();
+    return std::chrono::duration<double, std::milli>(now - start).count();
+}
+
+} // namespace
+
+const char* paratype_core_version(void) {
+    return "0.1.0-ggml";
+}
+
+paratype_engine_t* paratype_core_open(const char* gguf_path,
+                                      double* out_load_ms,
+                                      char** out_error) {
+    if (out_error) {
+        *out_error = nullptr;
+    }
+    if (out_load_ms) {
+        *out_load_ms = 0.0;
+    }
+    if (!gguf_path || gguf_path[0] == '\0') {
+        if (out_error) {
+            *out_error = dup_cstr("gguf_path is empty");
+        }
+        return nullptr;
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    parakeet_ctx* ctx = parakeet_capi_load(gguf_path);
+    double ms = elapsed_ms(t0);
+    if (out_load_ms) {
+        *out_load_ms = ms;
+    }
+
+    if (!ctx) {
+        if (out_error) {
+            *out_error = dup_cstr("failed to load GGUF model");
+        }
+        return nullptr;
+    }
+
+    auto* eng = new (std::nothrow) paratype_engine();
+    if (!eng) {
+        parakeet_capi_free(ctx);
+        if (out_error) {
+            *out_error = dup_cstr("out of memory");
+        }
+        return nullptr;
+    }
+    eng->ctx = ctx;
+    return eng;
+}
+
+void paratype_core_close(paratype_engine_t* engine) {
+    if (!engine) {
+        return;
+    }
+    if (engine->ctx) {
+        parakeet_capi_free(engine->ctx);
+        engine->ctx = nullptr;
+    }
+    delete engine;
+}
+
+paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
+                                               const float* samples,
+                                               int n_samples,
+                                               int sample_rate,
+                                               const char* lang) {
+    paratype_result_t res{nullptr, nullptr, 0.0, 1};
+    if (!engine || !engine->ctx) {
+        res.error = dup_cstr("engine handle is null");
+        return res;
+    }
+    if (!samples || n_samples <= 0) {
+        res.error = dup_cstr("PCM buffer is empty");
+        return res;
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    char* text = parakeet_capi_transcribe_pcm_lang(
+        engine->ctx, samples, n_samples, sample_rate, 0, lang);
+    res.transcribe_ms = elapsed_ms(t0);
+
+    if (!text) {
+        const char* err = parakeet_capi_last_error(engine->ctx);
+        res.error = dup_cstr((err && err[0]) ? err : "transcription failed");
+        res.code = 2;
+        return res;
+    }
+
+    res.text = text;
+    res.code = 0;
+    return res;
+}
+
+paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
+                                               const char* wav_path,
+                                               const char* lang) {
+    paratype_result_t res{nullptr, nullptr, 0.0, 1};
+    if (!engine || !engine->ctx) {
+        res.error = dup_cstr("engine handle is null");
+        return res;
+    }
+    if (!wav_path || wav_path[0] == '\0') {
+        res.error = dup_cstr("wav_path is empty");
+        return res;
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    char* text = parakeet_capi_transcribe_path_lang(
+        engine->ctx, wav_path, 0, lang);
+    res.transcribe_ms = elapsed_ms(t0);
+
+    if (!text) {
+        const char* err = parakeet_capi_last_error(engine->ctx);
+        res.error = dup_cstr((err && err[0]) ? err : "transcription failed");
+        res.code = 2;
+        return res;
+    }
+
+    res.text = text;
+    res.code = 0;
+    return res;
+}
+
+void paratype_core_free_string(char* s) {
+    parakeet_capi_free_string(s);
+}
+
+void paratype_core_free_result(paratype_result_t* res) {
+    if (!res) {
+        return;
+    }
+    if (res->text) {
+        parakeet_capi_free_string(res->text);
+        res->text = nullptr;
+    }
+    if (res->error) {
+        std::free(res->error);
+        res->error = nullptr;
+    }
+}

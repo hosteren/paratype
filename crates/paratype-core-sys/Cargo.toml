@@ -1,0 +1,11 @@
+[package]
+name = "paratype-core-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Safe Rust FFI bindings to libparatype_core (C++17 + GGML Parakeet engine)"
+
+[dependencies]
+thiserror.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "paratype-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Low-latency audio capture, downmix, live RMS bars, and noise-floor gate for Paratype"
+
+[dependencies]
+cpal = "0.15"
+thiserror.workspace = true
