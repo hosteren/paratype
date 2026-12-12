@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Head-to-head ASR benchmark across Parakeet/Ekko GGUF and Whisper/Edda GGML models."""
 
+import argparse
 import ctypes
 import json
 import os
@@ -61,16 +62,39 @@ def word_error_rate(ref: str, hyp: str) -> float:
     return dp[len(r)][len(h)] / len(r)
 
 
+def resolve_lang(model_name: str, mode: str) -> bytes | None:
+    if mode == "auto":
+        return b"auto"
+    if mode in ("da", "en"):
+        return mode.encode("ascii")
+    low = model_name.lower()
+    if "edda-turbo" in low or "en-da" in low or "turbo" in low:
+        return b"auto"
+    if "edda" in low or "ekko" in low:
+        return b"da"
+    return None
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    lib_path = repo_root / "core/build/libparatype_core.so"
-    models_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "paratype/models"
+    default_models_dir = (
+        Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "paratype/models"
+    )
 
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("wavs", nargs="*", type=Path, help="16-bit PCM WAV files")
+    ap.add_argument("--models-dir", type=Path, default=default_models_dir)
+    ap.add_argument("--model", action="append", type=Path, default=[], help="Explicit model path (repeatable)")
+    ap.add_argument("--lang", choices=("default", "auto", "da", "en"), default="default")
+    ap.add_argument("--no-prompt", action="store_true", help="Skip Whisper +prompt hotwords pass")
+    args = ap.parse_args()
+
+    lib_path = repo_root / "core/build/libparatype_core.so"
     if not lib_path.exists():
         print(f"Missing {lib_path}; build core/build first.", file=sys.stderr)
         return 2
 
-    wavs = [Path(a) for a in sys.argv[1:]] if len(sys.argv) > 1 else []
+    wavs = list(args.wavs)
     if not wavs:
         default_wav = Path("/tmp/paratype-last.wav")
         if default_wav.exists():
@@ -79,15 +103,18 @@ def main() -> int:
         print("Pass one or more 16-bit WAV paths (or record once with PARATYPE_DEBUG_WAV=1).", file=sys.stderr)
         return 1
 
-    models = sorted(
-        p
-        for p in models_dir.iterdir()
-        if p.is_file()
-        and p.suffix in {".gguf", ".bin"}
-        and not p.name.startswith("Ternary-Bonsai")
-    )
+    if args.model:
+        models = [p for p in args.model if p.is_file()]
+    else:
+        models = sorted(
+            p
+            for p in args.models_dir.iterdir()
+            if p.is_file()
+            and p.suffix in {".gguf", ".bin"}
+            and not p.name.startswith("Ternary-Bonsai")
+        )
     if not models:
-        print(f"No ASR models found under {models_dir}", file=sys.stderr)
+        print(f"No ASR models found under {args.models_dir}", file=sys.stderr)
         return 1
 
     lib = ctypes.CDLL(str(lib_path))
@@ -135,15 +162,15 @@ def main() -> int:
                 msg = err.value.decode("utf-8", "replace") if err.value else "unknown error"
                 if err.value:
                     lib.paratype_core_free_string(err)
-                print(f"- {m.name:30s} LOAD FAILED: {msg}")
+                print(f"- {m.name:36s} LOAD FAILED: {msg}")
                 continue
 
             backend = lib.paratype_core_engine_backend(eng).decode("utf-8", "replace")
             rss_after = read_rss_mib()
-            lang = b"da" if ("edda" in m.name.lower() or "ekko" in m.name.lower()) else None
+            lang = resolve_lang(m.name, args.lang)
 
             prompts = [("", b"")]
-            if backend == "whisper":
+            if backend == "whisper" and not args.no_prompt:
                 prompts.append(("+prompt", hotwords))
 
             for p_tag, p_bytes in prompts:
@@ -159,7 +186,7 @@ def main() -> int:
                 )
                 if res.code != 0:
                     emsg = res.error.decode("utf-8", "replace") if res.error else "err"
-                    print(f"- {m.name:30s} {backend:8s} {p_tag:7s} FAIL: {emsg}")
+                    print(f"- {m.name:36s} {backend:8s} {p_tag:7s} FAIL: {emsg}")
                     lib.paratype_core_free_result(ctypes.byref(res))
                     continue
                 payload = json.loads(res.text.decode("utf-8", "replace"))
@@ -167,8 +194,9 @@ def main() -> int:
                 top = hyps[0] if hyps else ""
                 rtf = res.transcribe_ms / max(audio_ms, 1.0)
                 wer_str = f" wer={word_error_rate(ref, top)*100:.1f}%" if ref else ""
+                lang_tag = lang.decode("ascii") if lang else "auto"
                 print(
-                    f"- {m.name:30s} {backend:8s} {p_tag:7s} "
+                    f"- {m.name:36s} {backend:8s} [{lang_tag:4s}] {p_tag:7s} "
                     f"load={load_ms.value:6.1f}ms drss={max(0.0, rss_after-rss_before):5.0f}MiB "
                     f"stt={res.transcribe_ms:6.1f}ms rtf={rtf:.3f}x{wer_str} hyps={hyps!r}"
                 )

@@ -221,6 +221,47 @@ button.paratype-profile-btn:hover {
     border-color: #E07856;
     color: #F1ECE3;
 }
+
+stackswitcher.paratype-tabs {
+    border-bottom: 1px solid #423A33;
+    padding-bottom: 0px;
+}
+
+stackswitcher.paratype-tabs button {
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: #C4B8A8;
+    border: 1px solid transparent;
+    border-bottom: 2px solid transparent;
+    border-radius: 4px 4px 0px 0px;
+    padding: 6px 12px;
+    font-family: "Inter", "Segoe UI", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+stackswitcher.paratype-tabs button:hover {
+    color: #F1ECE3;
+    background-color: #211D19;
+}
+
+stackswitcher.paratype-tabs button:focus-visible {
+    outline: 2px solid #E07856;
+    outline-offset: -2px;
+}
+
+stackswitcher.paratype-tabs button:checked {
+    background-color: #211D19;
+    color: #F1ECE3;
+    border-color: #423A33;
+    border-bottom: 2px solid #E07856;
+}
+
+.paratype-settings-footer {
+    border-top: 1px solid #423A33;
+    padding-top: 10px;
+}
 "#;
 
 const LIGHT_CSS: &str = r#"
@@ -435,5 +476,46 @@ button.paratype-profile-btn {
 button.paratype-profile-btn:hover {
     border-color: #B84326;
     color: #1D1916;
+}
+
+stackswitcher.paratype-tabs {
+    border-bottom: 1px solid #D1C7B8;
+    padding-bottom: 0px;
+}
+
+stackswitcher.paratype-tabs button {
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: #574F47;
+    border: 1px solid transparent;
+    border-bottom: 2px solid transparent;
+    border-radius: 4px 4px 0px 0px;
+    padding: 6px 12px;
+    font-family: "Inter", "Segoe UI", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+stackswitcher.paratype-tabs button:hover {
+    color: #1D1916;
+    background-color: #FDFBF7;
+}
+
+stackswitcher.paratype-tabs button:focus-visible {
+    outline: 2px solid #B84326;
+    outline-offset: -2px;
+}
+
+stackswitcher.paratype-tabs button:checked {
+    background-color: #FDFBF7;
+    color: #1D1916;
+    border-color: #D1C7B8;
+    border-bottom: 2px solid #B84326;
+}
+
+.paratype-settings-footer {
+    border-top: 1px solid #D1C7B8;
+    padding-top: 10px;
 }
 "#;

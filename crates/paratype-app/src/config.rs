@@ -148,6 +148,12 @@ impl AppConfig {
             .join("paratype/models");
         let known = [
             ("EU·Parakeet", "parakeet-redux-Q8_0.gguf", "auto"),
+            ("EN+DA·EddaTurbo", "ggml-edda-turbo-en-da-q5_0.bin", "auto"),
+            (
+                "EN+DA·EddaTurbo Q8",
+                "ggml-edda-turbo-en-da-q8_0.bin",
+                "auto",
+            ),
             ("DA·Edda", "ggml-edda-v0.2-q5_0.bin", "da"),
             ("DA·Edda Q8", "ggml-edda-v0.2-q8_0.bin", "da"),
             ("DA·Ekko", "ekko-v1-tiny-q5_0.gguf", "da"),
@@ -214,7 +220,9 @@ impl AppConfig {
             .file_name()
             .and_then(|s| s.to_str())
             .map(|s| {
-                if s.contains("edda") {
+                if s.contains("edda-turbo") {
+                    "EN+DA·EddaTurbo".to_string()
+                } else if s.contains("edda") {
                     "DA·Edda".to_string()
                 } else if s.contains("ekko") {
                     "DA·Ekko".to_string()

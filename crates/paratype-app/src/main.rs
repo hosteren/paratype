@@ -13,8 +13,8 @@ use gtk4::gdk::Display;
 use gtk4::prelude::*;
 use gtk4::{
     Application, Box as GtkBox, Button, CheckButton, CssProvider, DropDown, Entry, FlowBox, Label,
-    Orientation, ScrolledWindow, Switch, Window, STYLE_PROVIDER_PRIORITY_APPLICATION,
-    STYLE_PROVIDER_PRIORITY_USER,
+    Orientation, Stack, StackSwitcher, StackTransitionType, Switch, Window,
+    STYLE_PROVIDER_PRIORITY_APPLICATION, STYLE_PROVIDER_PRIORITY_USER,
 };
 use paratype_audio::{list_input_devices, passes_noise_gate, AudioRecorder, METER_BARS};
 use paratype_core_sys::{Engine, FlowEngine};
@@ -815,23 +815,20 @@ fn show_settings_window(
     let win = Window::builder()
         .application(app)
         .title("Paratype Settings")
-        .default_width(560)
-        .default_height(680)
+        .default_width(640)
+        .default_height(560)
+        .resizable(true)
         .build();
     win.add_css_class("paratype-settings");
 
-    let cfg = state.borrow().cfg.clone();
-
-    let scroller = ScrolledWindow::builder()
-        .vexpand(true)
-        .hexpand(true)
-        .build();
+    let mut cfg = state.borrow().cfg.clone();
+    cfg.ensure_discovered_profiles();
 
     let outer = GtkBox::builder()
         .orientation(Orientation::Vertical)
         .spacing(12)
         .margin_top(16)
-        .margin_bottom(16)
+        .margin_bottom(14)
         .margin_start(16)
         .margin_end(16)
         .build();
@@ -841,8 +838,20 @@ fn show_settings_window(
     heading.set_halign(gtk4::Align::Start);
     outer.append(&heading);
 
-    // --- Card 1: Audio & Microphone ---
-    let audio_card = make_card(&outer, "Audio & Microphone");
+    let stack = Stack::builder()
+        .transition_type(StackTransitionType::Crossfade)
+        .transition_duration(120)
+        .vhomogeneous(false)
+        .vexpand(true)
+        .build();
+
+    let switcher = StackSwitcher::builder().stack(&stack).build();
+    switcher.add_css_class("paratype-tabs");
+    outer.append(&switcher);
+    outer.append(&stack);
+
+    // --- Tab 1: Audio ---
+    let audio_card = make_tab_card("Audio & Languages");
     let devices = list_input_devices().unwrap_or_default();
     let mut mic_labels: Vec<String> = vec!["System default".to_string()];
     let mut mic_ids: Vec<String> = vec![String::new()];
@@ -908,24 +917,31 @@ fn show_settings_window(
         &lang_grid,
     );
 
-    let lang_entry = labeled_entry(
-        &audio_card,
-        "ASR language override (auto = use checked list, or pin e.g. da / en)",
-        &cfg.language,
-    );
-    let min_rms_entry = labeled_entry(
-        &audio_card,
-        "Noise gate minimum RMS (default 0.004)",
-        &format!("{:.4}", cfg.min_peak_rms),
-    );
-    let min_secs_entry = labeled_entry(
-        &audio_card,
-        "Minimum speech seconds (default 0.25)",
-        &format!("{:.2}", cfg.min_audio_secs),
+    let audio_params_row = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(10)
+        .homogeneous(true)
+        .build();
+    let lang_entry = Entry::new();
+    lang_entry.set_text(&cfg.language);
+    labeled_col(
+        &audio_params_row,
+        "ASR language override (auto/da/en)",
+        &lang_entry,
     );
 
-    // --- Card 2: Hotkey & Injection ---
-    let hk_card = make_card(&outer, "Hotkey & Injection");
+    let min_rms_entry = Entry::new();
+    min_rms_entry.set_text(&format!("{:.4}", cfg.min_peak_rms));
+    labeled_col(&audio_params_row, "Noise gate RMS (0.004)", &min_rms_entry);
+
+    let min_secs_entry = Entry::new();
+    min_secs_entry.set_text(&format!("{:.2}", cfg.min_audio_secs));
+    labeled_col(&audio_params_row, "Min speech (s) (0.25)", &min_secs_entry);
+    audio_card.append(&audio_params_row);
+    stack.add_titled(&audio_card, Some("audio"), "Audio");
+
+    // --- Tab 2: Hotkey ---
+    let hk_card = make_tab_card("Hotkey & Injection");
     let hk_mode_dropdown = DropDown::from_strings(&["Hold (Push-to-Talk)", "Toggle"]);
     hk_mode_dropdown.set_selected(match cfg.hotkey.mode {
         HotkeyMode::Hold => 0,
@@ -966,15 +982,26 @@ fn show_settings_window(
         "Append trailing space after dictation",
         cfg.append_trailing_space,
     );
+    stack.add_titled(&hk_card, Some("hotkey"), "Hotkey");
 
-    // --- Card 3: HUD & Live Flair ---
-    let hud_card = make_card(&outer, "HUD & Live Transcription Flair");
+    // --- Tab 3: HUD ---
+    let hud_card = make_tab_card("HUD & Live Transcription Flair");
     let theme_switch = labeled_switch(
         &hud_card,
         "Light theme (Paper)",
         cfg.theme == ThemeMode::Light,
     );
+    let live_switch = labeled_switch(
+        &hud_card,
+        "Show live speech preview while talking",
+        cfg.live_preview,
+    );
 
+    let hud_row_a = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(10)
+        .homogeneous(true)
+        .build();
     let pos_dropdown =
         DropDown::from_strings(&["Bottom (Overlay)", "Top (Overlay)", "Floating (Draggable)"]);
     pos_dropdown.set_selected(match cfg.pill_position {
@@ -982,17 +1009,7 @@ fn show_settings_window(
         PillPosition::Top => 1,
         PillPosition::Floating => 2,
     });
-    labeled_widget(
-        &hud_card,
-        "HUD placement (restart to move layer)",
-        &pos_dropdown,
-    );
-
-    let live_switch = labeled_switch(
-        &hud_card,
-        "Show live speech preview while talking",
-        cfg.live_preview,
-    );
+    labeled_col(&hud_row_a, "HUD placement (restart)", &pos_dropdown);
 
     let flair_dropdown = DropDown::from_strings(&[
         "Editorial (Georgia Serif)",
@@ -1008,8 +1025,14 @@ fn show_settings_window(
         PreviewStyle::Caption => 3,
         PreviewStyle::Off => 4,
     });
-    labeled_widget(&hud_card, "Live speech flair style", &flair_dropdown);
+    labeled_col(&hud_row_a, "Live speech flair style", &flair_dropdown);
+    hud_card.append(&hud_row_a);
 
+    let hud_row_b = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(10)
+        .homogeneous(true)
+        .build();
     let size_dropdown =
         DropDown::from_strings(&["Compact (13 px)", "Standard (15 px)", "Large (19 px)"]);
     size_dropdown.set_selected(match cfg.preview_size {
@@ -1017,17 +1040,17 @@ fn show_settings_window(
         PreviewSize::Standard => 1,
         PreviewSize::Large => 2,
     });
-    labeled_widget(&hud_card, "Live speech text size", &size_dropdown);
+    labeled_col(&hud_row_b, "Live speech text size", &size_dropdown);
+
+    let timeout_entry = Entry::new();
+    timeout_entry.set_text(&cfg.status_timeout_secs.to_string());
+    labeled_col(&hud_row_b, "Status auto-hide (s, 0=keep)", &timeout_entry);
+    hud_card.append(&hud_row_b);
 
     let prefix_entry = labeled_entry(
         &hud_card,
         "Custom flair prefix (e.g. » or > )",
         &cfg.preview_prefix,
-    );
-    let timeout_entry = labeled_entry(
-        &hud_card,
-        "Status tab auto-hide seconds (0 = always visible)",
-        &cfg.status_timeout_secs.to_string(),
     );
 
     let css_hint = Label::new(Some(&format!(
@@ -1038,12 +1061,10 @@ fn show_settings_window(
     css_hint.set_halign(gtk4::Align::Start);
     css_hint.set_wrap(true);
     hud_card.append(&css_hint);
+    stack.add_titled(&hud_card, Some("hud"), "HUD");
 
-    // --- Card 4: AI Models & Flow Cleanup ---
-    let mut cfg = state.borrow().cfg.clone();
-    cfg.ensure_discovered_profiles();
-    let ai_card = make_card(&outer, "Models & Ternary-Bonsai Flow");
-
+    // --- Tab 4: Models ---
+    let models_card = make_tab_card("ASR & Flow Models");
     let mut prof_labels: Vec<String> = cfg
         .asr_profiles
         .iter()
@@ -1057,10 +1078,10 @@ fn show_settings_window(
     if !cfg.asr_profiles.is_empty() {
         prof_dropdown.set_selected(cfg.active_profile.min(cfg.asr_profiles.len() - 1) as u32);
     }
-    labeled_widget(&ai_card, "Active ASR profile", &prof_dropdown);
+    labeled_widget(&models_card, "Active ASR profile", &prof_dropdown);
 
     let model_entry = labeled_entry(
-        &ai_card,
+        &models_card,
         "ASR model path (.gguf Parakeet/Ekko or .bin Whisper/Edda)",
         &cfg.model_path,
     );
@@ -1075,6 +1096,32 @@ fn show_settings_window(
         });
     }
 
+    let flow_backend_dropdown = DropDown::from_strings(&[
+        "Auto (In-Process Bonsai if loaded, else HTTP)",
+        "In-Process (Ternary-Bonsai GGUF)",
+        "HTTP Server (llama-server / Ollama — e.g. Gemma 3 / Qwen3)",
+    ]);
+    flow_backend_dropdown.set_selected(match cfg.flow.backend {
+        FlowBackend::Auto => 0,
+        FlowBackend::InProcess => 1,
+        FlowBackend::Http => 2,
+    });
+    labeled_widget(&models_card, "Flow cleanup backend", &flow_backend_dropdown);
+
+    let flow_model_entry = labeled_entry(
+        &models_card,
+        "Flow GGUF path (in-process Bonsai)",
+        &cfg.flow_model_path,
+    );
+    let flow_endpoint_entry = labeled_entry(
+        &models_card,
+        "Flow HTTP server endpoint",
+        &cfg.flow.endpoint,
+    );
+    stack.add_titled(&models_card, Some("models"), "Models");
+
+    // --- Tab 5: Flow & Vocab ---
+    let flow_card = make_tab_card("Flow Cleanup & Personal Vocabulary");
     let flow_mode_dropdown = DropDown::from_strings(&[
         "Off (Raw ASR)",
         "Clean (Punctuation & Disfluencies)",
@@ -1087,47 +1134,37 @@ fn show_settings_window(
         CleanupMode::Concise => 2,
         CleanupMode::Code => 3,
     });
-    labeled_widget(&ai_card, "Flow cleanup mode", &flow_mode_dropdown);
+    labeled_widget(&flow_card, "Flow cleanup mode", &flow_mode_dropdown);
 
-    let flow_backend_dropdown = DropDown::from_strings(&[
-        "Auto (In-Process Bonsai if loaded, else HTTP)",
-        "In-Process (Ternary-Bonsai GGUF)",
-        "HTTP Server (llama-server / Ollama — e.g. Gemma 3 / Qwen3)",
-    ]);
-    flow_backend_dropdown.set_selected(match cfg.flow.backend {
-        FlowBackend::Auto => 0,
-        FlowBackend::InProcess => 1,
-        FlowBackend::Http => 2,
-    });
-    labeled_widget(&ai_card, "Flow cleanup backend", &flow_backend_dropdown);
-
-    let flow_model_entry = labeled_entry(
-        &ai_card,
-        "Flow GGUF path (in-process Bonsai)",
-        &cfg.flow_model_path,
-    );
-    let flow_endpoint_entry =
-        labeled_entry(&ai_card, "Flow HTTP server endpoint", &cfg.flow.endpoint);
-    let vocab_entry = labeled_entry(
-        &ai_card,
-        "Personal vocabulary (phonetic hints, comma-separated)",
-        &cfg.flow.vocabulary.join(", "),
-    );
-    let replacements_entry = labeled_entry(
-        &ai_card,
-        "Exact & auto-learned replacements (wrong => right, comma-separated)",
-        &cfg.flow.replacements.join(", "),
-    );
     let nbest_switch = labeled_switch(
-        &ai_card,
+        &flow_card,
         "N-best beam disambiguation (fixes proper nouns & names)",
         cfg.flow.nbest_enabled,
     );
     let fast_path_switch = labeled_switch(
-        &ai_card,
+        &flow_card,
         "Skip LLM on short clean bursts (1-4 words, no fillers/hints)",
         cfg.flow.fast_path_bypass,
     );
+
+    let vocab_entry = labeled_entry(
+        &flow_card,
+        "Personal vocabulary (phonetic hints, comma-separated)",
+        &cfg.flow.vocabulary.join(", "),
+    );
+    let replacements_entry = labeled_entry(
+        &flow_card,
+        "Exact & auto-learned replacements (wrong => right, comma-separated)",
+        &cfg.flow.replacements.join(", "),
+    );
+    stack.add_titled(&flow_card, Some("flow"), "Flow & Vocab");
+
+    // --- Pinned Footer ---
+    let footer = GtkBox::builder()
+        .orientation(Orientation::Vertical)
+        .spacing(8)
+        .build();
+    footer.add_css_class("paratype-settings-footer");
 
     let doc_hk = diagnose_input_permissions();
     let doc_inj = diagnose_inject();
@@ -1142,8 +1179,19 @@ fn show_settings_window(
         doc_inj.has_ydotool
     )));
     doctor_lbl.add_css_class("paratype-mono");
+    doctor_lbl.set_halign(gtk4::Align::Start);
     doctor_lbl.set_wrap(true);
-    outer.append(&doctor_lbl);
+    footer.append(&doctor_lbl);
+
+    let btn_row = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk4::Align::End)
+        .build();
+    let cancel_btn = Button::with_label("Cancel");
+    cancel_btn.add_css_class("paratype-icon-btn");
+    let win_cancel = win.clone();
+    cancel_btn.connect_clicked(move |_| win_cancel.close());
 
     let save_btn = Button::with_label("Save & Apply");
     save_btn.add_css_class("paratype-primary");
@@ -1297,14 +1345,16 @@ fn show_settings_window(
         state.borrow_mut().cfg = next;
         win_c.close();
     });
-    outer.append(&save_btn);
+    btn_row.append(&cancel_btn);
+    btn_row.append(&save_btn);
+    footer.append(&btn_row);
+    outer.append(&footer);
 
-    scroller.set_child(Some(&outer));
-    win.set_child(Some(&scroller));
+    win.set_child(Some(&outer));
     win.present();
 }
 
-fn make_card(outer: &GtkBox, title: &str) -> GtkBox {
+fn make_tab_card(title: &str) -> GtkBox {
     let card = GtkBox::builder()
         .orientation(Orientation::Vertical)
         .spacing(8)
@@ -1314,8 +1364,16 @@ fn make_card(outer: &GtkBox, title: &str) -> GtkBox {
     hdr.add_css_class("paratype-section");
     hdr.set_halign(gtk4::Align::Start);
     card.append(&hdr);
-    outer.append(&card);
     card
+}
+
+fn labeled_col(row: &GtkBox, title: &str, widget: &impl IsA<gtk4::Widget>) {
+    let col = GtkBox::builder()
+        .orientation(Orientation::Vertical)
+        .spacing(4)
+        .build();
+    labeled_widget(&col, title, widget);
+    row.append(&col);
 }
 
 fn labeled_entry(parent: &GtkBox, title: &str, value: &str) -> Entry {

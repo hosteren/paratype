@@ -124,3 +124,14 @@ set_target_properties(bonsai-bench PROPERTIES
     BUILD_RPATH "$ORIGIN"
     INSTALL_RPATH "$ORIGIN"
 )
+
+add_executable(paratype-whisper-quantize tools/whisper_quantize.cpp)
+target_link_libraries(paratype-whisper-quantize PRIVATE
+    ggml
+    ggml-base
+    Threads::Threads
+)
+set_target_properties(paratype-whisper-quantize PROPERTIES
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+)
