@@ -32,6 +32,7 @@ struct ParatypeResultRaw {
 
 extern "C" {
     fn paratype_core_version() -> *const c_char;
+    fn paratype_core_engine_backend(engine: *const ParatypeEngineOpaque) -> *const c_char;
     fn paratype_core_open(
         gguf_path: *const c_char,
         out_load_ms: *mut c_double,
@@ -45,7 +46,15 @@ extern "C" {
         sample_rate: c_int,
         lang: *const c_char,
     ) -> ParatypeResultRaw;
-    fn paratype_core_transcribe_pcm_nbest_json(
+    fn paratype_core_transcribe_pcm_prompt(
+        engine: *mut ParatypeEngineOpaque,
+        samples: *const c_float,
+        n_samples: c_int,
+        sample_rate: c_int,
+        lang: *const c_char,
+        initial_prompt: *const c_char,
+    ) -> ParatypeResultRaw;
+    fn paratype_core_transcribe_pcm_nbest_prompt_json(
         engine: *mut ParatypeEngineOpaque,
         samples: *const c_float,
         n_samples: c_int,
@@ -53,6 +62,7 @@ extern "C" {
         beam_size: c_int,
         nbest: c_int,
         lang: *const c_char,
+        initial_prompt: *const c_char,
     ) -> ParatypeResultRaw;
     fn paratype_core_transcribe_wav(
         engine: *mut ParatypeEngineOpaque,
@@ -191,11 +201,34 @@ impl Engine {
         })
     }
 
+    pub fn backend_name(&self) -> String {
+        let Ok(guard) = self.handle.lock() else {
+            return "unknown".to_string();
+        };
+        let ptr = unsafe { paratype_core_engine_backend(guard.0.as_ptr()) };
+        if ptr.is_null() {
+            return "unknown".to_string();
+        }
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
     pub fn transcribe_pcm(
         &self,
         samples: &[f32],
         sample_rate: u32,
         lang: Option<&str>,
+    ) -> Result<TranscribeOutput, CoreError> {
+        self.transcribe_pcm_with_prompt(samples, sample_rate, lang, None)
+    }
+
+    pub fn transcribe_pcm_with_prompt(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        lang: Option<&str>,
+        initial_prompt: Option<&str>,
     ) -> Result<TranscribeOutput, CoreError> {
         if samples.is_empty() {
             return Err(CoreError::EmptyAudio);
@@ -204,19 +237,25 @@ impl Engine {
             Some(l) if !l.trim().is_empty() => Some(CString::new(l.trim())?),
             _ => None,
         };
+        let c_prompt = match initial_prompt {
+            Some(p) if !p.trim().is_empty() => Some(CString::new(p.trim())?),
+            _ => None,
+        };
         let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let prompt_ptr = c_prompt.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
 
         let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
         let n_samples = c_int::try_from(samples.len()).unwrap_or(c_int::MAX);
         let sr = c_int::try_from(sample_rate).unwrap_or(16_000);
 
         let mut raw = unsafe {
-            paratype_core_transcribe_pcm(
+            paratype_core_transcribe_pcm_prompt(
                 guard.0.as_ptr(),
                 samples.as_ptr(),
                 n_samples,
                 sr,
                 lang_ptr,
+                prompt_ptr,
             )
         };
         extract_result(&mut raw)
@@ -230,6 +269,18 @@ impl Engine {
         nbest: u8,
         lang: Option<&str>,
     ) -> Result<NBestOutput, CoreError> {
+        self.transcribe_pcm_nbest_with_prompt(samples, sample_rate, beam_size, nbest, lang, None)
+    }
+
+    pub fn transcribe_pcm_nbest_with_prompt(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        beam_size: u8,
+        nbest: u8,
+        lang: Option<&str>,
+        initial_prompt: Option<&str>,
+    ) -> Result<NBestOutput, CoreError> {
         if samples.is_empty() {
             return Err(CoreError::EmptyAudio);
         }
@@ -239,14 +290,19 @@ impl Engine {
             Some(l) if !l.trim().is_empty() => Some(CString::new(l.trim())?),
             _ => None,
         };
+        let c_prompt = match initial_prompt {
+            Some(p) if !p.trim().is_empty() => Some(CString::new(p.trim())?),
+            _ => None,
+        };
         let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let prompt_ptr = c_prompt.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
 
         let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
         let n_samples = c_int::try_from(samples.len()).unwrap_or(c_int::MAX);
         let sr = c_int::try_from(sample_rate).unwrap_or(16_000);
 
         let mut raw = unsafe {
-            paratype_core_transcribe_pcm_nbest_json(
+            paratype_core_transcribe_pcm_nbest_prompt_json(
                 guard.0.as_ptr(),
                 samples.as_ptr(),
                 n_samples,
@@ -254,6 +310,7 @@ impl Engine {
                 beam,
                 keep,
                 lang_ptr,
+                prompt_ptr,
             )
         };
         if raw.code == 0 {

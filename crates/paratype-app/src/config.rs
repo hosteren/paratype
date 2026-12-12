@@ -42,9 +42,25 @@ pub enum PreviewSize {
     Large,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsrProfile {
+    pub name: String,
+    pub model_path: String,
+    #[serde(default = "default_auto_lang")]
+    pub language: String,
+}
+
+fn default_auto_lang() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub model_path: String,
+    #[serde(default)]
+    pub asr_profiles: Vec<AsrProfile>,
+    #[serde(default)]
+    pub active_profile: usize,
     #[serde(default = "default_flow_model_path")]
     pub flow_model_path: String,
     pub language: String,
@@ -101,6 +117,8 @@ impl Default for AppConfig {
             .join("paratype/models/parakeet-redux-Q8_0.gguf");
         Self {
             model_path: model_default.to_string_lossy().into_owned(),
+            asr_profiles: Vec::new(),
+            active_profile: 0,
             flow_model_path: default_flow_model_path(),
             language: "auto".to_string(),
             preferred_languages: default_preferred_languages(),
@@ -124,10 +142,101 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn ensure_discovered_profiles(&mut self) {
+        let models_dir = dirs::cache_dir()
+            .unwrap_or_else(|| PathBuf::from(".cache"))
+            .join("paratype/models");
+        let known = [
+            ("EU·Parakeet", "parakeet-redux-Q8_0.gguf", "auto"),
+            ("DA·Edda", "ggml-edda-v0.2-q5_0.bin", "da"),
+            ("DA·Edda Q8", "ggml-edda-v0.2-q8_0.bin", "da"),
+            ("DA·Ekko", "ekko-v1-tiny-q5_0.gguf", "da"),
+            ("Multi·Whisper", "ggml-large-v3-turbo-q5_0.bin", "auto"),
+            ("Multi·Whisper Q8", "ggml-large-v3-turbo-q8_0.bin", "auto"),
+        ];
+
+        // Drop stale auto-added entries whose files were removed, keeping custom paths if still active
+        self.asr_profiles
+            .retain(|p| Path::new(&p.model_path).exists());
+
+        for (name, filename, lang) in known {
+            let p = models_dir.join(filename);
+            if p.exists() {
+                let p_str = p.to_string_lossy().into_owned();
+                if !self.asr_profiles.iter().any(|x| x.model_path == p_str) {
+                    self.asr_profiles.push(AsrProfile {
+                        name: name.to_string(),
+                        model_path: p_str,
+                        language: lang.to_string(),
+                    });
+                }
+            }
+        }
+
+        if !self.model_path.trim().is_empty()
+            && Path::new(&self.model_path).exists()
+            && !self
+                .asr_profiles
+                .iter()
+                .any(|x| x.model_path == self.model_path)
+        {
+            let fname = Path::new(&self.model_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Custom")
+                .to_string();
+            self.asr_profiles.push(AsrProfile {
+                name: fname,
+                model_path: self.model_path.clone(),
+                language: self.language.clone(),
+            });
+        }
+
+        if let Some(idx) = self
+            .asr_profiles
+            .iter()
+            .position(|x| x.model_path == self.model_path)
+        {
+            self.active_profile = idx;
+        } else if !self.asr_profiles.is_empty() {
+            self.active_profile = self.active_profile.min(self.asr_profiles.len() - 1);
+            self.model_path = self.asr_profiles[self.active_profile].model_path.clone();
+        } else {
+            self.active_profile = 0;
+        }
+    }
+
+    pub fn active_profile_label(&self) -> String {
+        if let Some(p) = self.asr_profiles.get(self.active_profile) {
+            return p.name.clone();
+        }
+        Path::new(&self.model_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| {
+                if s.contains("edda") {
+                    "DA·Edda".to_string()
+                } else if s.contains("ekko") {
+                    "DA·Ekko".to_string()
+                } else if s.contains("parakeet") {
+                    "EU·Parakeet".to_string()
+                } else {
+                    "ASR".to_string()
+                }
+            })
+            .unwrap_or_else(|| "ASR".to_string())
+    }
+
     pub fn effective_asr_language(&self) -> Option<&str> {
         let explicit = self.language.trim();
         if !explicit.is_empty() && !explicit.eq_ignore_ascii_case("auto") {
             return Some(explicit);
+        }
+        if let Some(prof) = self.asr_profiles.get(self.active_profile) {
+            let p_lang = prof.language.trim();
+            if !p_lang.is_empty() && !p_lang.eq_ignore_ascii_case("auto") {
+                return Some(p_lang);
+            }
         }
         if self.preferred_languages.len() == 1 {
             let single = self.preferred_languages[0].trim();

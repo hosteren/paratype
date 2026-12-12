@@ -20,10 +20,10 @@ use paratype_audio::{list_input_devices, passes_noise_gate, AudioRecorder, METER
 use paratype_core_sys::{Engine, FlowEngine};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
-    apply_exact_aliases, build_flow_prompt_pack, clean_hypotheses_with_http_fail_open,
-    copy_to_clipboard, diagnose_inject, encode_wav_pcm16, format_flow_user_prompt, inject_text,
-    learn_correction, retrieve_phonetic_hints, should_skip_llm_fast_path, transcribe_via_larynx,
-    verify_llm_output, CleanupMode,
+    apply_exact_aliases, build_flow_prompt_pack, build_whisper_initial_prompt,
+    clean_hypotheses_with_http_fail_open, copy_to_clipboard, diagnose_inject, encode_wav_pcm16,
+    format_flow_user_prompt, inject_text, learn_correction, retrieve_phonetic_hints,
+    should_skip_llm_fast_path, transcribe_via_larynx, verify_llm_output, CleanupMode, FlowBackend,
 };
 
 use crate::config::{
@@ -40,6 +40,13 @@ enum WorkerMsg {
         stt_ms: f64,
         flow_ms: f64,
         backend: String,
+    },
+    ModelSwitched {
+        profile_idx: usize,
+        profile_name: String,
+        model_path: String,
+        language: String,
+        result: Result<Arc<Engine>, String>,
     },
     EmptyOrQuiet,
     Failed(String),
@@ -107,7 +114,8 @@ fn print_doctor() {
 }
 
 fn build_ui(app: &Application) {
-    let cfg = load_or_default(&config_path());
+    let mut cfg = load_or_default(&config_path());
+    cfg.ensure_discovered_profiles();
     let provider = CssProvider::new();
     provider.load_from_string(theme::build_css(cfg.theme));
     if let Some(display) = Display::default() {
@@ -247,6 +255,54 @@ fn build_ui(app: &Application) {
         }
     });
 
+    let (work_tx, work_rx) = mpsc::channel::<WorkerMsg>();
+    let preview_busy = Arc::new(AtomicBool::new(false));
+    let switching_model = Arc::new(AtomicBool::new(false));
+
+    let state_for_cycle = Rc::clone(&state);
+    let pill_for_cycle = Rc::clone(&pill_holder);
+    let tx_for_cycle = work_tx.clone();
+    let switching_for_cycle = Arc::clone(&switching_model);
+    let on_cycle_profile: Rc<dyn Fn()> = Rc::new(move || {
+        if switching_for_cycle.load(Ordering::Acquire) {
+            return;
+        }
+        let mut st = state_for_cycle.borrow_mut();
+        st.cfg.ensure_discovered_profiles();
+        if st.cfg.asr_profiles.len() <= 1 || st.recording {
+            return;
+        }
+        let next_idx = (st.cfg.active_profile + 1) % st.cfg.asr_profiles.len();
+        let next_prof = st.cfg.asr_profiles[next_idx].clone();
+        drop(st);
+
+        if switching_for_cycle.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(p) = pill_for_cycle.borrow().as_ref() {
+            p.set_state(
+                PillPhase::Transcribing,
+                &format!("● Loading {}…", next_prof.name),
+                "loading",
+            );
+        }
+        let tx = tx_for_cycle.clone();
+        let flag = Arc::clone(&switching_for_cycle);
+        thread::spawn(move || {
+            let res = Engine::open(&next_prof.model_path)
+                .map(Arc::new)
+                .map_err(|e| e.to_string());
+            flag.store(false, Ordering::Release);
+            let _ = tx.send(WorkerMsg::ModelSwitched {
+                profile_idx: next_idx,
+                profile_name: next_prof.name,
+                model_path: next_prof.model_path,
+                language: next_prof.language,
+                result: res,
+            });
+        });
+    });
+
     let pill = Rc::new(PillWidgets::build(
         app,
         cfg.pill_position,
@@ -254,16 +310,18 @@ fn build_ui(app: &Application) {
         open_settings,
         quit_app,
         on_correct_speech,
+        on_cycle_profile,
     ));
     pill.set_theme(cfg.theme);
     pill.set_flair(cfg.preview_style, cfg.preview_size);
+    pill.set_profile_label(&cfg.active_profile_label(), cfg.asr_profiles.len() > 1);
     *pill_holder.borrow_mut() = Some(Rc::clone(&pill));
 
     let hotkey_label = format_hotkey(&cfg.hotkey);
     if state.borrow().engine.is_some() || cfg.larynx.enabled {
         pill.set_state(
             PillPhase::Ready,
-            &format!("✓ Ready · {hotkey_label}"),
+            &format!("✓ Ready ({}) · {hotkey_label}", cfg.active_profile_label()),
             "ready",
         );
     } else {
@@ -272,9 +330,16 @@ fn build_ui(app: &Application) {
     pill.window.present();
 
     let inj_startup = diagnose_inject();
+    let backend_name = state
+        .borrow()
+        .engine
+        .as_ref()
+        .map_or_else(|| "none".to_string(), |e| e.backend_name());
     eprintln!(
-        "[paratype] started: stt={} flow={} display={:?} pos={:?} audio={:?} flair={:?} hotkey={}",
+        "[paratype] started: stt={} asr_backend={} profiles={} flow={} display={:?} pos={:?} audio={:?} flair={:?} hotkey={}",
         state.borrow().engine.is_some(),
+        backend_name,
+        cfg.asr_profiles.len(),
         state.borrow().flow_engine.is_some(),
         inj_startup.display_server,
         cfg.pill_position,
@@ -294,9 +359,6 @@ fn build_ui(app: &Application) {
             eprintln!("[paratype] hotkey listener unavailable: {err}");
         }
     }
-
-    let (work_tx, work_rx) = mpsc::channel::<WorkerMsg>();
-    let preview_busy = Arc::new(AtomicBool::new(false));
 
     let pill_tick = Rc::clone(&pill);
     let state_tick = Rc::clone(&state);
@@ -447,7 +509,9 @@ fn build_ui(app: &Application) {
                     if live_enabled
                         && snap.active_secs >= 0.45
                         && st.last_preview_poll.elapsed() >= Duration::from_millis(900)
-                        && eng_opt.is_some()
+                        && eng_opt
+                            .as_ref()
+                            .is_some_and(|e| e.backend_name() != "whisper")
                         && !preview_busy.swap(true, Ordering::AcqRel)
                     {
                         should_poll_preview = true;
@@ -515,6 +579,43 @@ fn build_ui(app: &Application) {
                         &ms_tag,
                     );
                 }
+                WorkerMsg::ModelSwitched {
+                    profile_idx,
+                    profile_name,
+                    model_path,
+                    language,
+                    result,
+                } => match result {
+                    Ok(eng) => {
+                        let bname = eng.backend_name();
+                        let load_ms = eng.load_ms;
+                        let switchable;
+                        {
+                            let mut st_mut = state_tick.borrow_mut();
+                            st_mut.engine = Some(eng);
+                            st_mut.cfg.active_profile = profile_idx;
+                            st_mut.cfg.model_path = model_path;
+                            let _ = save(&config_path(), &st_mut.cfg);
+                            switchable = st_mut.cfg.asr_profiles.len() > 1;
+                        }
+                        pill_tick.set_profile_label(&profile_name, switchable);
+                        pill_tick.set_state(
+                            PillPhase::Ready,
+                            &format!("✓ {profile_name} ({bname}, lang={language})"),
+                            &format!("{:.0} ms", load_ms),
+                        );
+                        eprintln!(
+                            "[paratype] switched ASR profile={profile_name:?} backend={bname} load={load_ms:.1}ms"
+                        );
+                    }
+                    Err(err) => {
+                        pill_tick.set_state(
+                            PillPhase::Error,
+                            &format!("✕ Load {profile_name}: {err}"),
+                            "err",
+                        );
+                    }
+                },
                 WorkerMsg::EmptyOrQuiet => {
                     pill_tick.update_bars([0.08; METER_BARS]);
                     pill_tick.set_preview(style, &prefix, None, false);
@@ -547,6 +648,12 @@ fn run_pipeline(
     tx: mpsc::Sender<WorkerMsg>,
 ) {
     let lang = cfg.effective_asr_language();
+    let whisper_prompt = build_whisper_initial_prompt(&cfg.flow.vocabulary, &cfg.flow.replacements);
+    let prompt_opt = if whisper_prompt.is_empty() {
+        None
+    } else {
+        Some(whisper_prompt.as_str())
+    };
 
     let (hypotheses, stt_ms): (Vec<String>, f64) = if cfg.larynx.enabled {
         let t0 = std::time::Instant::now();
@@ -560,36 +667,37 @@ fn run_pipeline(
         }
     } else if let Some(eng) = engine {
         if cfg.flow.mode != CleanupMode::Off && cfg.flow.nbest_enabled {
-            match eng.transcribe_pcm_nbest(
+            match eng.transcribe_pcm_nbest_with_prompt(
                 &samples,
                 sample_rate,
                 cfg.flow.nbest_beam_size,
                 cfg.flow.nbest_count,
                 lang,
+                prompt_opt,
             ) {
                 Ok(out) => (
                     out.hypotheses.into_iter().map(|h| h.text).collect(),
                     out.transcribe_ms,
                 ),
                 Err(err) => {
-                    eprintln!("[paratype] parakeet N-best STT failed: {err}");
+                    eprintln!("[paratype] STT nbest failed: {err}");
                     let _ = tx.send(WorkerMsg::Failed(err.to_string()));
                     return;
                 }
             }
         } else {
-            match eng.transcribe_pcm(&samples, sample_rate, lang) {
+            match eng.transcribe_pcm_with_prompt(&samples, sample_rate, lang, prompt_opt) {
                 Ok(out) => (vec![out.text], out.transcribe_ms),
                 Err(err) => {
-                    eprintln!("[paratype] parakeet STT failed: {err}");
+                    eprintln!("[paratype] STT failed: {err}");
                     let _ = tx.send(WorkerMsg::Failed(err.to_string()));
                     return;
                 }
             }
         }
     } else {
-        eprintln!("[paratype] STT aborted: no GGUF model loaded");
-        let _ = tx.send(WorkerMsg::Failed("no GGUF model loaded".to_string()));
+        eprintln!("[paratype] STT aborted: no GGUF/GGML model loaded");
+        let _ = tx.send(WorkerMsg::Failed("no ASR model loaded".to_string()));
         return;
     };
 
@@ -631,7 +739,8 @@ fn run_pipeline(
         {
             eprintln!("[paratype] flow=fast_path_bypass text={:?}", alias_fallback);
             (alias_fallback, 0.0)
-        } else if let Some(flow) = flow_engine {
+        } else if cfg.flow.backend != FlowBackend::Http && flow_engine.is_some() {
+            let flow = flow_engine.as_ref().expect("checked is_some");
             let pack = build_flow_prompt_pack(cfg.flow.mode, &cfg.preferred_languages);
             let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
             match flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, 256) {
@@ -651,6 +760,9 @@ fn run_pipeline(
                     (alias_fallback, 0.0)
                 }
             }
+        } else if cfg.flow.backend == FlowBackend::InProcess {
+            eprintln!("[paratype] flow=in_process unavailable (not loaded); using raw");
+            (alias_fallback, 0.0)
         } else {
             let flow_res = clean_hypotheses_with_http_fail_open(
                 &cfg.flow,
@@ -928,11 +1040,43 @@ fn show_settings_window(
     hud_card.append(&css_hint);
 
     // --- Card 4: AI Models & Flow Cleanup ---
+    let mut cfg = state.borrow().cfg.clone();
+    cfg.ensure_discovered_profiles();
     let ai_card = make_card(&outer, "Models & Ternary-Bonsai Flow");
-    let model_entry = labeled_entry(&ai_card, "Parakeet GGUF path", &cfg.model_path);
+
+    let mut prof_labels: Vec<String> = cfg
+        .asr_profiles
+        .iter()
+        .map(|p| format!("{} ({})", p.name, p.language))
+        .collect();
+    if prof_labels.is_empty() {
+        prof_labels.push("Custom path below".to_string());
+    }
+    let prof_refs: Vec<&str> = prof_labels.iter().map(String::as_str).collect();
+    let prof_dropdown = DropDown::from_strings(&prof_refs);
+    if !cfg.asr_profiles.is_empty() {
+        prof_dropdown.set_selected(cfg.active_profile.min(cfg.asr_profiles.len() - 1) as u32);
+    }
+    labeled_widget(&ai_card, "Active ASR profile", &prof_dropdown);
+
+    let model_entry = labeled_entry(
+        &ai_card,
+        "ASR model path (.gguf Parakeet/Ekko or .bin Whisper/Edda)",
+        &cfg.model_path,
+    );
+    {
+        let me = model_entry.clone();
+        let profs = cfg.asr_profiles.clone();
+        prof_dropdown.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some(p) = profs.get(idx) {
+                me.set_text(&p.model_path);
+            }
+        });
+    }
 
     let flow_mode_dropdown = DropDown::from_strings(&[
-        "Off (Raw Parakeet)",
+        "Off (Raw ASR)",
         "Clean (Punctuation & Disfluencies)",
         "Concise (Tight Prose)",
         "Code (Identifiers & Commands)",
@@ -945,13 +1089,25 @@ fn show_settings_window(
     });
     labeled_widget(&ai_card, "Flow cleanup mode", &flow_mode_dropdown);
 
+    let flow_backend_dropdown = DropDown::from_strings(&[
+        "Auto (In-Process Bonsai if loaded, else HTTP)",
+        "In-Process (Ternary-Bonsai GGUF)",
+        "HTTP Server (llama-server / Ollama — e.g. Gemma 3 / Qwen3)",
+    ]);
+    flow_backend_dropdown.set_selected(match cfg.flow.backend {
+        FlowBackend::Auto => 0,
+        FlowBackend::InProcess => 1,
+        FlowBackend::Http => 2,
+    });
+    labeled_widget(&ai_card, "Flow cleanup backend", &flow_backend_dropdown);
+
     let flow_model_entry = labeled_entry(
         &ai_card,
         "Flow GGUF path (in-process Bonsai)",
         &cfg.flow_model_path,
     );
     let flow_endpoint_entry =
-        labeled_entry(&ai_card, "Flow HTTP fallback endpoint", &cfg.flow.endpoint);
+        labeled_entry(&ai_card, "Flow HTTP server endpoint", &cfg.flow.endpoint);
     let vocab_entry = labeled_entry(
         &ai_card,
         "Personal vocabulary (phonetic hints, comma-separated)",
@@ -1058,11 +1214,17 @@ fn show_settings_window(
         }
 
         next.model_path = model_entry.text().trim().to_string();
+        next.ensure_discovered_profiles();
         next.flow.mode = match flow_mode_dropdown.selected() {
             1 => CleanupMode::Clean,
             2 => CleanupMode::Concise,
             3 => CleanupMode::Code,
             _ => CleanupMode::Off,
+        };
+        next.flow.backend = match flow_backend_dropdown.selected() {
+            1 => FlowBackend::InProcess,
+            2 => FlowBackend::Http,
+            _ => FlowBackend::Auto,
         };
         next.flow_model_path = flow_model_entry.text().trim().to_string();
         next.flow.endpoint = flow_endpoint_entry.text().trim().to_string();
@@ -1085,6 +1247,7 @@ fn show_settings_window(
         if let Some(pill) = pill_holder.borrow().as_ref() {
             pill.set_theme(next.theme);
             pill.set_flair(next.preview_style, next.preview_size);
+            pill.set_profile_label(&next.active_profile_label(), next.asr_profiles.len() > 1);
             pill.set_state(PillPhase::Ready, "✓ Settings saved", "applied");
         }
 

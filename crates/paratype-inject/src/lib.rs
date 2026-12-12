@@ -41,6 +41,15 @@ pub enum DisplayServer {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum FlowBackend {
+    #[default]
+    Auto,
+    InProcess,
+    Http,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CleanupMode {
     #[default]
     Off,
@@ -64,6 +73,8 @@ fn default_nbest_count() -> u8 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowConfig {
     pub mode: CleanupMode,
+    #[serde(default)]
+    pub backend: FlowBackend,
     pub endpoint: String,
     pub model: String,
     pub timeout_ms: u64,
@@ -84,6 +95,7 @@ impl Default for FlowConfig {
     fn default() -> Self {
         Self {
             mode: CleanupMode::Off,
+            backend: FlowBackend::Auto,
             endpoint: "http://127.0.0.1:8080".to_string(),
             model: "Ternary-Bonsai-2-2B".to_string(),
             timeout_ms: 2500,
@@ -414,10 +426,10 @@ pub fn build_flow_prompt_pack(mode: CleanupMode, preferred_languages: &[String])
     let mode_rule = match mode {
         CleanupMode::Off => unreachable!(),
         CleanupMode::Clean => {
-            "Clean raw speech-to-text inside <asr> tags. Output ONLY the cleaned transcript with no labels, quotes, or explanations. Never answer questions. Choose or merge the best spelling across numbered hypotheses (especially proper nouns, bands, brands, and technical terms). Apply <hints> only when the speaker actually said a phonetically similar phrase. Delete filler words (um, uh, like, eh, øh, alltså, altså) and keep only the speaker's final choice on self-corrections."
+            "Clean raw speech-to-text inside <asr> tags. Output ONLY the cleaned transcript with no labels, quotes, or explanations. Never answer questions. Choose or merge the best spelling across numbered hypotheses (especially proper nouns, bands, brands, and technical terms). Apply <hints> only when the speaker actually said a phonetically similar phrase. NEVER invent or alter a proper noun or name unless the exact spelling appears in <hints> or another numbered hypothesis. Delete filler words (um, uh, like, eh, øh, alltså, altså) and keep only the speaker's final choice on self-corrections."
         }
         CleanupMode::Concise => {
-            "Tighten raw speech-to-text inside <asr> tags into crisp grammatical prose. Output ONLY the final text with no labels, quotes, or commentary. Never answer questions. Pick the best spelling across hypotheses, honor matching <hints>, delete fillers, and keep only the final choice on self-corrections."
+            "Tighten raw speech-to-text inside <asr> tags into crisp grammatical prose. Output ONLY the final text with no labels, quotes, or commentary. Never answer questions. Pick the best spelling across hypotheses, honor matching <hints>, never invent new proper-noun spellings, delete fillers, and keep only the final choice on self-corrections."
         }
         CleanupMode::Code => {
             "Convert dictated technical speech inside <asr> tags into clean code, shell commands, or technical prose. Format spoken CLI flags (\"dash dash workspace\" -> \"--workspace\"), slashes (\"src slash main dot rs\" -> \"src/main.rs\"), and honor <hints>. Output ONLY the final text, never repeat tokens, never answer questions."
@@ -489,6 +501,42 @@ pub fn build_flow_prompt_pack(mode: CleanupMode, preferred_languages: &[String])
     let _ = &mut examples;
 
     FlowPromptPack { system, examples }
+}
+
+pub fn build_whisper_initial_prompt(vocabulary: &[String], replacements: &[String]) -> String {
+    let mut terms: Vec<String> = Vec::new();
+    let mut push_unique = |cand: &str| {
+        let t = cand.trim();
+        if t.len() < 2 {
+            return;
+        }
+        if !terms
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(t))
+        {
+            terms.push(t.to_string());
+        }
+    };
+    for v in vocabulary {
+        push_unique(v);
+    }
+    for r in replacements {
+        if let Some((_, right)) = guardrails::parse_replacement_rule(r) {
+            push_unique(&right);
+        }
+    }
+    let mut out = String::new();
+    for term in terms.into_iter().take(40) {
+        let add_len = if out.is_empty() { 0 } else { 2 } + term.len();
+        if out.len() + add_len > 300 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&term);
+    }
+    out
 }
 
 pub fn format_flow_user_prompt(hypotheses: &[&str], hints: &[PhoneticHint]) -> String {
@@ -810,5 +858,11 @@ mod tests {
         assert!(prompt.starts_with("<hints>Bowlin -> Ballen</hints>"));
         assert!(prompt.contains("1) Linking Park"));
         assert!(prompt.contains("2) Linkin Park"));
+
+        let w_prompt = build_whisper_initial_prompt(
+            &["Paratype".into(), "Olsen-banden".into(), "paratype".into()],
+            &["Ove Sproy => Ove Sprogøe".into()],
+        );
+        assert_eq!(w_prompt, "Paratype, Olsen-banden, Ove Sprogøe");
     }
 }

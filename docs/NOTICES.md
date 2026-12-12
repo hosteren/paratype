@@ -6,8 +6,9 @@
 
 | Component | Path | License | Notes |
 |---|---|---|---|
-| **ggml** | `core/third_party/ggml/` | MIT | Tensor math and CPU execution runtime |
-| **parakeet.cpp** | `core/parakeet/` | MIT / Apache-2.0 | FastConformer + TDT/CTC GGML inference engine |
+| **ggml** | `core/third_party/ggml/` | MIT | Tensor math and CPU/Vulkan/CUDA execution runtime |
+| **parakeet.cpp** | `core/parakeet/` | MIT / Apache-2.0 | FastConformer + TDT/CTC/RNN-T GGML inference engine |
+| **whisper.cpp** | `core/whisper/` | MIT | Whisper GGML speech-to-text inference engine |
 | **dr_wav** | `core/parakeet/dr_wav.h` | MIT-0 / Unlicense | Header-only WAV decoder |
 
 ## Dynamic System Libraries (`paratype-app`)
@@ -29,5 +30,7 @@ All Rust workspace dependencies (`cpal`, `evdev`, `gtk4`, `gtk4-layer-shell`, `r
 `paratype` does not redistribute model weights in git. When configured, users download models directly from upstream hubs and remain bound by those upstream licenses:
 
 - **Parakeet Redux** (`moondream/parakeet-redux` GGUF) — CC-BY-4.0 (attribution required; commercial and open-source use permitted under CC-BY-4.0 terms)
+- **Edda v0.2** (`danish-foundation-models/edda-v0.2` / GGML conversions) — Apache-2.0 (Danish Whisper large-v3-turbo fine-tune by Alexandra Institute / CoRal)
+- **Ekko v1 Tiny** (`RyeAI/ekko-v1-tiny` GGUF) — NVIDIA Open Model License (110M Danish FastConformer RNN-T)
 - **NVIDIA Parakeet / Canary** GGUF conversions — CC-BY-4.0
-- **Ternary-Bonsai-2-2B** (`prism-ml/Ternary-Bonsai-2-2B-gguf`, ~550 MB Q2_0 / 1-bit ternary) — Apache-2.0 (run via loopback `llama-server` from upstream `llama.cpp`, MIT)
+- **Ternary-Bonsai-2-2B** (`prism-ml/Ternary-Bonsai-2-2B-gguf`, ~550 MB Q2_0 / 1-bit ternary) — Apache-2.0 (in-process `core/bonsai/` GGML engine or loopback `llama-server`)

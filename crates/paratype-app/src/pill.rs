@@ -37,6 +37,7 @@ pub struct PillWidgets {
     status_tab: GtkBox,
     status_label: Label,
     telemetry_label: Label,
+    profile_btn: Button,
     record_btn: Button,
     waveform: DrawingArea,
     bars: Rc<RefCell<[f32; METER_BARS]>>,
@@ -53,6 +54,7 @@ impl PillWidgets {
         on_open_settings: Rc<dyn Fn()>,
         on_quit: Rc<dyn Fn()>,
         on_correct_speech: Rc<dyn Fn(String)>,
+        on_cycle_profile: Rc<dyn Fn()>,
     ) -> Self {
         let window = Window::builder()
             .application(app)
@@ -304,6 +306,11 @@ impl PillWidgets {
         let telemetry_label = Label::new(Some("ready"));
         telemetry_label.add_css_class("paratype-mono");
 
+        let profile_btn = Button::with_label("ASR");
+        profile_btn.set_tooltip_text(Some("Click to switch speech model profile"));
+        profile_btn.add_css_class("paratype-profile-btn");
+        profile_btn.connect_clicked(move |_| on_cycle_profile());
+
         let settings_btn = Button::with_label("⚙");
         settings_btn.set_tooltip_text(Some("Paratype Settings"));
         settings_btn.add_css_class("paratype-icon-btn");
@@ -318,6 +325,7 @@ impl PillWidgets {
         root_box.append(&record_btn);
         root_box.append(&waveform);
         root_box.append(&telemetry_label);
+        root_box.append(&profile_btn);
         root_box.append(&settings_btn);
         root_box.append(&quit_btn);
 
@@ -362,6 +370,7 @@ impl PillWidgets {
             status_tab,
             status_label,
             telemetry_label,
+            profile_btn,
             record_btn,
             waveform,
             bars,
@@ -374,6 +383,19 @@ impl PillWidgets {
     pub fn set_theme(&self, mode: ThemeMode) {
         *self.theme.borrow_mut() = mode;
         self.waveform.queue_draw();
+    }
+
+    pub fn set_profile_label(&self, label: &str, switchable: bool) {
+        self.profile_btn.set_label(label);
+        if switchable {
+            self.profile_btn
+                .set_tooltip_text(Some("Click to switch ASR model profile"));
+            self.profile_btn.set_sensitive(true);
+        } else {
+            self.profile_btn
+                .set_tooltip_text(Some("Active ASR model (add more models in Settings)"));
+            self.profile_btn.set_sensitive(false);
+        }
     }
 
     pub fn set_flair(&self, style: PreviewStyle, size: PreviewSize) {

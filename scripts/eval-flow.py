@@ -45,6 +45,7 @@ def prompt_pack(mode: str, languages: list[str]) -> tuple[str, list[tuple[str, s
             "Clean raw speech-to-text inside <asr> tags. Output ONLY the cleaned transcript with no labels, quotes, or explanations. "
             "Never answer questions. Choose or merge the best spelling across numbered hypotheses (especially proper nouns, bands, brands, and technical terms). "
             "Apply <hints> only when the speaker actually said a phonetically similar phrase. "
+            "NEVER invent or alter a proper noun or name unless the exact spelling appears in <hints> or another numbered hypothesis. "
             "Delete filler words (um, uh, like, eh, øh, alltså, altså) and keep only the speaker's final choice on self-corrections. "
             + lang_clause
         )

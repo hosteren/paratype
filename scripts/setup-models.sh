@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODELS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/paratype/models"
+mkdir -p "$MODELS_DIR"
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/setup-models.sh [FLAGS]
+
+Downloads local GGML/GGUF ASR and Flow models into ~/.cache/paratype/models/:
+  --parakeet       moondream/parakeet-redux Q8_0 GGUF (~706 MB, 25 European langs)
+  --edda-q5        danish-foundation-models/edda-v0.2 Q5_0 GGML (~574 MB, #1 Danish Whisper turbo)
+  --edda-q8        danish-foundation-models/edda-v0.2 Q8_0 GGML (~874 MB, near-lossless Danish)
+  --ekko           RyeAI/ekko-v1-tiny Q5_0 GGUF (~135 MB, ultra-fast Danish RNN-T)
+  --whisper-turbo  whisper-large-v3-turbo Q5_0 GGML (~574 MB, 99 languages)
+  --bonsai         prism-ml/Ternary-Bonsai-2-2B Q2_0 GGUF (~550 MB, Flow cleanup)
+  --all-danish     Fetch both --edda-q5 and --ekko
+  -h, --help       Show this help
+EOF
+}
+
+fetch_model() {
+  local url="$1"
+  local dest="$MODELS_DIR/$2"
+  if [[ -s "$dest" ]]; then
+    echo "Already present: $dest"
+    return 0
+  fi
+  echo "Downloading $2 -> $dest"
+  local tmp="${dest}.part"
+  rm -f "$tmp"
+  curl -fL --progress-bar "$url" -o "$tmp"
+  mv -f "$tmp" "$dest"
+  echo "Saved: $dest ($(du -h "$dest" | cut -f1))"
+}
+
+if [[ $# -eq 0 ]]; then
+  usage
+  exit 0
+fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --parakeet)
+      fetch_model "https://huggingface.co/moondream/parakeet-redux/resolve/main/parakeet-redux-Q8_0.gguf" "parakeet-redux-Q8_0.gguf"
+      ;;
+    --edda-q5)
+      fetch_model "https://huggingface.co/ladll/edda-v0.2-ggml/resolve/main/ggml-edda-v0.2-q5_0.bin" "ggml-edda-v0.2-q5_0.bin"
+      ;;
+    --edda-q8)
+      fetch_model "https://huggingface.co/emillykkegrann/edda-v0.2-GGML/resolve/main/ggml-edda-v0.2-q8_0.bin" "ggml-edda-v0.2-q8_0.bin"
+      ;;
+    --ekko)
+      fetch_model "https://huggingface.co/RyeAI/ekko-v1-tiny/resolve/main/gguf-parakeet.cpp/ekko-v1-tiny-q5_0.gguf" "ekko-v1-tiny-q5_0.gguf"
+      ;;
+    --whisper-turbo)
+      fetch_model "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin" "ggml-large-v3-turbo-q5_0.bin"
+      ;;
+    --bonsai)
+      fetch_model "https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-Q2_0.gguf" "Ternary-Bonsai-2-2B-Q2_0.gguf"
+      ;;
+    --all-danish)
+      fetch_model "https://huggingface.co/ladll/edda-v0.2-ggml/resolve/main/ggml-edda-v0.2-q5_0.bin" "ggml-edda-v0.2-q5_0.bin"
+      fetch_model "https://huggingface.co/RyeAI/ekko-v1-tiny/resolve/main/gguf-parakeet.cpp/ekko-v1-tiny-q5_0.gguf" "ekko-v1-tiny-q5_0.gguf"
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done

@@ -1,15 +1,29 @@
 #include "paratype_core.h"
 #include "parakeet_capi.h"
+#include "audio_io.hpp"
 #include "bonsai.h"
+#include "whisper.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <new>
+#include <string>
+#include <thread>
 #include <vector>
 
+enum class AsrBackend {
+    Parakeet,
+    Whisper,
+};
+
 struct paratype_engine {
+    AsrBackend backend = AsrBackend::Parakeet;
     parakeet_ctx* ctx = nullptr;
+    struct whisper_context* wctx = nullptr;
 };
 
 namespace {
@@ -31,10 +45,142 @@ double elapsed_ms(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(now - start).count();
 }
 
+void whisper_quiet_log(enum ggml_log_level level, const char* text, void* /*user_data*/) {
+    if (level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN ||
+        std::getenv("PARATYPE_WHISPER_DEBUG") != nullptr) {
+        std::fputs(text, stderr);
+    }
+}
+
+bool is_gguf_file(const char* path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    char magic[4] = {};
+    in.read(magic, 4);
+    return in.gcount() == 4 && magic[0] == 'G' && magic[1] == 'G' &&
+           magic[2] == 'U' && magic[3] == 'F';
+}
+
+std::string json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    return out;
+}
+
+std::string wrap_single_nbest_json(const std::string& text, int beam_size) {
+    return std::string("{\"beam_size\":") + std::to_string(beam_size) +
+           ",\"hypotheses\":[{\"text\":\"" + json_escape(text) +
+           "\",\"score\":0.0,\"normalized_score\":0.0}]}";
+}
+
+std::string trim_ascii(std::string s) {
+    auto not_space = [](unsigned char c) {
+        return c != ' ' && c != '\t' && c != '\r' && c != '\n';
+    };
+    auto first = std::find_if(s.begin(), s.end(), not_space);
+    if (first == s.end()) {
+        return "";
+    }
+    auto last = std::find_if(s.rbegin(), s.rend(), not_space).base();
+    return std::string(first, last);
+}
+
+bool transcribe_whisper_16k(struct whisper_context* wctx,
+                            const float* samples,
+                            int n_samples,
+                            int sample_rate,
+                            const char* lang,
+                            const char* initial_prompt,
+                            std::string& out_text,
+                            std::string& out_err) {
+    std::vector<float> buf;
+    const float* pcm_ptr = samples;
+    int pcm_len = n_samples;
+    if (sample_rate > 0 && sample_rate != WHISPER_SAMPLE_RATE) {
+        std::vector<float> raw(samples, samples + n_samples);
+        buf = pk::resample_linear(raw, sample_rate, WHISPER_SAMPLE_RATE);
+        pcm_ptr = buf.data();
+        pcm_len = static_cast<int>(buf.size());
+    }
+
+    whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
+    wp.beam_search.beam_size = 5;
+    wp.no_timestamps = true;
+    wp.no_context = true;
+    wp.single_segment = false;
+    wp.print_progress = false;
+    wp.print_realtime = false;
+    wp.print_special = false;
+    wp.print_timestamps = false;
+    const int hw = static_cast<int>(std::thread::hardware_concurrency());
+    wp.n_threads = std::clamp(hw > 0 ? hw : 4, 1, 8);
+    wp.detect_language = false;
+    if (lang && lang[0] != '\0' && std::strcmp(lang, "auto") != 0) {
+        wp.language = lang;
+    } else {
+        wp.language = "auto";
+    }
+    if (initial_prompt && initial_prompt[0] != '\0') {
+        wp.initial_prompt = initial_prompt;
+    }
+
+    if (whisper_full(wctx, wp, pcm_ptr, pcm_len) != 0) {
+        out_err = "whisper_full transcription failed";
+        return false;
+    }
+
+    const int n_seg = whisper_full_n_segments(wctx);
+    std::string combined;
+    for (int i = 0; i < n_seg; ++i) {
+        const char* seg = whisper_full_get_segment_text(wctx, i);
+        if (!seg) {
+            continue;
+        }
+        std::string piece = trim_ascii(seg);
+        if (piece.empty()) {
+            continue;
+        }
+        if (!combined.empty()) {
+            combined.push_back(' ');
+        }
+        combined.append(piece);
+    }
+    out_text = trim_ascii(combined);
+    return true;
+}
+
 } // namespace
 
 const char* paratype_core_version(void) {
     return "0.1.0-ggml";
+}
+
+const char* paratype_core_engine_backend(const paratype_engine_t* engine) {
+    if (!engine) {
+        return "unknown";
+    }
+    return (engine->backend == AsrBackend::Whisper) ? "whisper" : "parakeet";
 }
 
 paratype_engine_t* paratype_core_open(const char* gguf_path,
@@ -60,34 +206,72 @@ paratype_engine_t* paratype_core_open(const char* gguf_path,
 #if defined(GGML_USE_VULKAN) && !defined(GGML_USE_CUDA)
     // Parakeet FastConformer hits a GGML Vulkan blank-transcript bug on
     // longer real-world audio clips; CPU is ~150-370ms with 0 MB VRAM
-    // while Ternary-Bonsai stays on Vulkan0 (~150 tok/s).
+    // while Whisper and Ternary-Bonsai stay on Vulkan0.
     setenv("PARAKEET_DEVICE", "cpu", 0);
 #endif
 #endif
 
     auto t0 = std::chrono::steady_clock::now();
-    parakeet_ctx* ctx = parakeet_capi_load(gguf_path);
+    if (is_gguf_file(gguf_path)) {
+        parakeet_ctx* ctx = parakeet_capi_load(gguf_path);
+        double ms = elapsed_ms(t0);
+        if (out_load_ms) {
+            *out_load_ms = ms;
+        }
+        if (!ctx) {
+            if (out_error) {
+                *out_error = dup_cstr("failed to load GGUF model");
+            }
+            return nullptr;
+        }
+        auto* eng = new (std::nothrow) paratype_engine();
+        if (!eng) {
+            parakeet_capi_free(ctx);
+            if (out_error) {
+                *out_error = dup_cstr("out of memory");
+            }
+            return nullptr;
+        }
+        eng->backend = AsrBackend::Parakeet;
+        eng->ctx = ctx;
+        return eng;
+    }
+
+    whisper_log_set(whisper_quiet_log, nullptr);
+    whisper_context_params cparams = whisper_context_default_params();
+    const char* wdev = std::getenv("PARATYPE_WHISPER_DEVICE");
+    const bool allow_gpu = !(wdev && std::strcmp(wdev, "cpu") == 0);
+    const char* fa_env = std::getenv("PARATYPE_WHISPER_FLASH_ATTN");
+    const bool use_fa = !(fa_env && std::strcmp(fa_env, "0") == 0);
+    cparams.use_gpu = allow_gpu;
+    cparams.flash_attn = use_fa;
+
+    struct whisper_context* wctx = whisper_init_from_file_with_params(gguf_path, cparams);
+    if (!wctx && cparams.use_gpu) {
+        cparams.use_gpu = false;
+        cparams.flash_attn = false;
+        wctx = whisper_init_from_file_with_params(gguf_path, cparams);
+    }
     double ms = elapsed_ms(t0);
     if (out_load_ms) {
         *out_load_ms = ms;
     }
-
-    if (!ctx) {
+    if (!wctx) {
         if (out_error) {
-            *out_error = dup_cstr("failed to load GGUF model");
+            *out_error = dup_cstr("failed to load Whisper GGML model");
         }
         return nullptr;
     }
-
     auto* eng = new (std::nothrow) paratype_engine();
     if (!eng) {
-        parakeet_capi_free(ctx);
+        whisper_free(wctx);
         if (out_error) {
             *out_error = dup_cstr("out of memory");
         }
         return nullptr;
     }
-    eng->ctx = ctx;
+    eng->backend = AsrBackend::Whisper;
+    eng->wctx = wctx;
     return eng;
 }
 
@@ -99,16 +283,21 @@ void paratype_core_close(paratype_engine_t* engine) {
         parakeet_capi_free(engine->ctx);
         engine->ctx = nullptr;
     }
+    if (engine->wctx) {
+        whisper_free(engine->wctx);
+        engine->wctx = nullptr;
+    }
     delete engine;
 }
 
-paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
-                                               const float* samples,
-                                               int n_samples,
-                                               int sample_rate,
-                                               const char* lang) {
+paratype_result_t paratype_core_transcribe_pcm_prompt(paratype_engine_t* engine,
+                                                      const float* samples,
+                                                      int n_samples,
+                                                      int sample_rate,
+                                                      const char* lang,
+                                                      const char* initial_prompt) {
     paratype_result_t res{nullptr, nullptr, 0.0, 1};
-    if (!engine || !engine->ctx) {
+    if (!engine || (!engine->ctx && !engine->wctx)) {
         res.error = dup_cstr("engine handle is null");
         return res;
     }
@@ -118,6 +307,22 @@ paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
     }
 
     auto t0 = std::chrono::steady_clock::now();
+    if (engine->backend == AsrBackend::Whisper) {
+        std::string text;
+        std::string err;
+        if (!transcribe_whisper_16k(
+                engine->wctx, samples, n_samples, sample_rate, lang, initial_prompt, text, err)) {
+            res.transcribe_ms = elapsed_ms(t0);
+            res.error = dup_cstr(err.c_str());
+            res.code = 2;
+            return res;
+        }
+        res.transcribe_ms = elapsed_ms(t0);
+        res.text = dup_cstr(text.c_str());
+        res.code = 0;
+        return res;
+    }
+
     char* text = parakeet_capi_transcribe_pcm_lang(
         engine->ctx, samples, n_samples, sample_rate, 0, lang);
     if (!text && lang && lang[0] != '\0') {
@@ -138,15 +343,25 @@ paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
     return res;
 }
 
-paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* engine,
-                                                          const float* samples,
-                                                          int n_samples,
-                                                          int sample_rate,
-                                                          int beam_size,
-                                                          int nbest,
-                                                          const char* lang) {
+paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
+                                               const float* samples,
+                                               int n_samples,
+                                               int sample_rate,
+                                               const char* lang) {
+    return paratype_core_transcribe_pcm_prompt(
+        engine, samples, n_samples, sample_rate, lang, nullptr);
+}
+
+paratype_result_t paratype_core_transcribe_pcm_nbest_prompt_json(paratype_engine_t* engine,
+                                                                 const float* samples,
+                                                                 int n_samples,
+                                                                 int sample_rate,
+                                                                 int beam_size,
+                                                                 int nbest,
+                                                                 const char* lang,
+                                                                 const char* initial_prompt) {
     paratype_result_t res{nullptr, nullptr, 0.0, 1};
-    if (!engine || !engine->ctx) {
+    if (!engine || (!engine->ctx && !engine->wctx)) {
         res.error = dup_cstr("engine handle is null");
         return res;
     }
@@ -159,11 +374,44 @@ paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* eng
     if (nbest > beam_size) nbest = beam_size;
 
     auto t0 = std::chrono::steady_clock::now();
+    if (engine->backend == AsrBackend::Whisper) {
+        std::string text;
+        std::string err;
+        if (!transcribe_whisper_16k(
+                engine->wctx, samples, n_samples, sample_rate, lang, initial_prompt, text, err)) {
+            res.transcribe_ms = elapsed_ms(t0);
+            res.error = dup_cstr(err.c_str());
+            res.code = 2;
+            return res;
+        }
+        res.transcribe_ms = elapsed_ms(t0);
+        res.text = dup_cstr(wrap_single_nbest_json(text, 5).c_str());
+        res.code = 0;
+        return res;
+    }
+
     char* json = parakeet_capi_transcribe_pcm_nbest_json(
         engine->ctx, samples, n_samples, sample_rate, beam_size, nbest, 1, lang);
     if (!json && lang && lang[0] != '\0') {
         json = parakeet_capi_transcribe_pcm_nbest_json(
             engine->ctx, samples, n_samples, sample_rate, beam_size, nbest, 1, nullptr);
+    }
+    if (!json) {
+        // Fallback for non-TDT models (e.g. RNN-T Ekko v1 Tiny) without double encoding.
+        char* greedy = parakeet_capi_transcribe_pcm_lang(
+            engine->ctx, samples, n_samples, sample_rate, 0, lang);
+        if (!greedy && lang && lang[0] != '\0') {
+            greedy = parakeet_capi_transcribe_pcm_lang(
+                engine->ctx, samples, n_samples, sample_rate, 0, nullptr);
+        }
+        if (greedy) {
+            std::string wrapped = wrap_single_nbest_json(greedy, 1);
+            parakeet_capi_free_string(greedy);
+            res.transcribe_ms = elapsed_ms(t0);
+            res.text = dup_cstr(wrapped.c_str());
+            res.code = 0;
+            return res;
+        }
     }
     res.transcribe_ms = elapsed_ms(t0);
 
@@ -179,11 +427,22 @@ paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* eng
     return res;
 }
 
+paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* engine,
+                                                          const float* samples,
+                                                          int n_samples,
+                                                          int sample_rate,
+                                                          int beam_size,
+                                                          int nbest,
+                                                          const char* lang) {
+    return paratype_core_transcribe_pcm_nbest_prompt_json(
+        engine, samples, n_samples, sample_rate, beam_size, nbest, lang, nullptr);
+}
+
 paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
                                                const char* wav_path,
                                                const char* lang) {
     paratype_result_t res{nullptr, nullptr, 0.0, 1};
-    if (!engine || !engine->ctx) {
+    if (!engine || (!engine->ctx && !engine->wctx)) {
         res.error = dup_cstr("engine handle is null");
         return res;
     }
@@ -193,6 +452,36 @@ paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
     }
 
     auto t0 = std::chrono::steady_clock::now();
+    if (engine->backend == AsrBackend::Whisper) {
+        pk::Audio audio;
+        if (!pk::load_audio_16k_mono(wav_path, audio)) {
+            res.transcribe_ms = elapsed_ms(t0);
+            res.error = dup_cstr("failed to load WAV file");
+            res.code = 2;
+            return res;
+        }
+        std::string text;
+        std::string err;
+        if (!transcribe_whisper_16k(
+                engine->wctx,
+                audio.samples.data(),
+                static_cast<int>(audio.samples.size()),
+                audio.sample_rate,
+                lang,
+                nullptr,
+                text,
+                err)) {
+            res.transcribe_ms = elapsed_ms(t0);
+            res.error = dup_cstr(err.c_str());
+            res.code = 2;
+            return res;
+        }
+        res.transcribe_ms = elapsed_ms(t0);
+        res.text = dup_cstr(text.c_str());
+        res.code = 0;
+        return res;
+    }
+
     char* text = parakeet_capi_transcribe_path_lang(
         engine->ctx, wav_path, 0, lang);
     res.transcribe_ms = elapsed_ms(t0);

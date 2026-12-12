@@ -65,10 +65,20 @@ set(BONSAI_SRCS
     bonsai/bonsai_infer.cpp
 )
 
+set(WHISPER_SRCS
+    whisper/src/whisper.cpp
+    whisper/src/aneforge/whisper-aneforge.cpp
+)
+
 add_library(paratype_core SHARED
     ${PARAKEET_SRCS}
     ${BONSAI_SRCS}
+    ${WHISPER_SRCS}
     src/paratype_core.cpp
+)
+
+target_compile_definitions(paratype_core PRIVATE
+    WHISPER_VERSION="1.9.6"
 )
 
 target_include_directories(paratype_core PUBLIC
@@ -77,6 +87,8 @@ target_include_directories(paratype_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/parakeet/include
     ${CMAKE_CURRENT_SOURCE_DIR}/bonsai
     ${CMAKE_CURRENT_SOURCE_DIR}/bonsai/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/whisper/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/whisper/src
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/include
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/src
 )

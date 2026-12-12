@@ -18,6 +18,15 @@
     "expected_exact": "Mister Ballen"
   },
   {
+    "id": "unhinted_unknown_name",
+    "category": "no_invented_names",
+    "mode": "clean",
+    "languages": ["en", "da"],
+    "user_prompt": "<asr>Mr. Bowlen</asr>",
+    "expected_contains": ["Bowlen"],
+    "forbidden": ["Boglen", "Bawlen"]
+  },
+  {
     "id": "hint_mister_ballen_sentence",
     "category": "phonetic_hint",
     "mode": "clean",

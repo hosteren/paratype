@@ -204,6 +204,23 @@ button.paratype-quit-btn:hover {
     border-color: #FB7185;
     color: #FB7185;
 }
+
+button.paratype-profile-btn {
+    background-color: #2B2520;
+    color: #E07856;
+    border: 1px solid #423A33;
+    border-radius: 4px;
+    padding: 2px 7px;
+    min-height: 24px;
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+button.paratype-profile-btn:hover {
+    border-color: #E07856;
+    color: #F1ECE3;
+}
 "#;
 
 const LIGHT_CSS: &str = r#"
@@ -401,5 +418,22 @@ button.paratype-icon-btn.recording {
 button.paratype-quit-btn:hover {
     border-color: #B91C1C;
     color: #B91C1C;
+}
+
+button.paratype-profile-btn {
+    background-color: #EDE6D9;
+    color: #B84326;
+    border: 1px solid #D1C7B8;
+    border-radius: 4px;
+    padding: 2px 7px;
+    min-height: 24px;
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+button.paratype-profile-btn:hover {
+    border-color: #B84326;
+    color: #1D1916;
 }
 "#;

@@ -25,14 +25,26 @@ paratype_engine_t* paratype_core_open(const char* gguf_path,
 /* Release an engine loaded via paratype_core_open. Safe on NULL. */
 void paratype_core_close(paratype_engine_t* engine);
 
+/* Returns "parakeet", "whisper", or "unknown". Static string; do not free. */
+const char* paratype_core_engine_backend(const paratype_engine_t* engine);
+
 /* Transcribe mono float32 PCM samples (resampled internally if sample_rate != 16000).
-   `lang` may be NULL or "" for auto / default, or e.g. "en", "sv", "de".
+   `lang` may be NULL or "" for auto / default, or e.g. "en", "da", "de".
    Always release returned buffers via paratype_core_free_result. */
 paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
                                                const float* samples,
                                                int n_samples,
                                                int sample_rate,
                                                const char* lang);
+
+/* Transcribe mono float32 PCM samples with an optional initial prompt / hotwords
+   (used by Whisper backend; ignored on Parakeet). */
+paratype_result_t paratype_core_transcribe_pcm_prompt(paratype_engine_t* engine,
+                                                      const float* samples,
+                                                      int n_samples,
+                                                      int sample_rate,
+                                                      const char* lang,
+                                                      const char* initial_prompt);
 
 /* Transcribe mono float32 PCM samples and return N-best ranked hypotheses JSON.
    `beam_size >= nbest >= 1`. Always release via paratype_core_free_result. */
@@ -43,6 +55,16 @@ paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* eng
                                                           int beam_size,
                                                           int nbest,
                                                           const char* lang);
+
+/* Same as paratype_core_transcribe_pcm_nbest_json, plus optional initial_prompt hotwords. */
+paratype_result_t paratype_core_transcribe_pcm_nbest_prompt_json(paratype_engine_t* engine,
+                                                                 const float* samples,
+                                                                 int n_samples,
+                                                                 int sample_rate,
+                                                                 int beam_size,
+                                                                 int nbest,
+                                                                 const char* lang,
+                                                                 const char* initial_prompt);
 
 /* Transcribe a WAV file directly from disk. Release via paratype_core_free_result. */
 paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
