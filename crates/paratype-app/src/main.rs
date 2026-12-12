@@ -200,11 +200,7 @@ fn build_ui(app: &Application) {
             "ready",
         );
     } else {
-        pill.set_state(
-            PillPhase::Error,
-            "✕ No model · Open ⚙ Settings",
-            "missing",
-        );
+        pill.set_state(PillPhase::Error, "✕ No model · Open ⚙ Settings", "missing");
     }
     pill.window.present();
 
@@ -227,11 +223,7 @@ fn build_ui(app: &Application) {
     let _hk_handle = Arc::new(Mutex::new(spawn_listener(&cfg.hotkey, hk_tx)));
     if let Ok(guard) = _hk_handle.lock() {
         if let Err(err) = &*guard {
-            pill.set_state(
-                PillPhase::Ready,
-                "✓ Click ● (No hotkey perms)",
-                "click ●",
-            );
+            pill.set_state(PillPhase::Ready, "✓ Click ● (No hotkey perms)", "click ●");
             eprintln!("[paratype] hotkey listener unavailable: {err}");
         }
     }
@@ -258,7 +250,10 @@ fn build_ui(app: &Application) {
                     };
                     match AudioRecorder::start(preferred.as_deref()) {
                         Ok(rec) => {
-                            eprintln!("[paratype] recording started (device={})", rec.device_label());
+                            eprintln!(
+                                "[paratype] recording started (device={})",
+                                rec.device_label()
+                            );
                             let style = st.cfg.preview_style;
                             let prefix = st.cfg.preview_prefix.clone();
                             st.recorder = Some(rec);
@@ -311,7 +306,12 @@ fn build_ui(app: &Application) {
                                 );
                                 let label = format_hotkey(&cfg_snap.hotkey);
                                 pill_tick.update_bars([0.08; METER_BARS]);
-                                pill_tick.set_preview(cfg_snap.preview_style, &cfg_snap.preview_prefix, None, false);
+                                pill_tick.set_preview(
+                                    cfg_snap.preview_style,
+                                    &cfg_snap.preview_prefix,
+                                    None,
+                                    false,
+                                );
                                 pill_tick.set_state(
                                     PillPhase::Ready,
                                     &format!("✓ Quiet ({:.3} RMS) · {label}", audio.peak_rms),
@@ -625,7 +625,11 @@ fn show_settings_window(
     mic_dropdown.set_selected(selected_mic);
     labeled_widget(&audio_card, "Microphone source", &mic_dropdown);
 
-    let lang_entry = labeled_entry(&audio_card, "Language (auto / en / sv / ...)", &cfg.language);
+    let lang_entry = labeled_entry(
+        &audio_card,
+        "Language (auto / en / sv / ...)",
+        &cfg.language,
+    );
     let min_rms_entry = labeled_entry(
         &audio_card,
         "Noise gate minimum RMS (default 0.004)",
@@ -644,7 +648,11 @@ fn show_settings_window(
         HotkeyMode::Hold => 0,
         HotkeyMode::Toggle => 1,
     });
-    labeled_widget(&hk_card, "Hotkey behavior (restart to rebind)", &hk_mode_dropdown);
+    labeled_widget(
+        &hk_card,
+        "Hotkey behavior (restart to rebind)",
+        &hk_mode_dropdown,
+    );
 
     let keys_entry = labeled_entry(
         &hk_card,
@@ -678,21 +686,30 @@ fn show_settings_window(
 
     // --- Card 3: HUD & Live Flair ---
     let hud_card = make_card(&outer, "HUD & Live Transcription Flair");
-    let theme_switch = labeled_switch(&hud_card, "Light theme (Paper)", cfg.theme == ThemeMode::Light);
+    let theme_switch = labeled_switch(
+        &hud_card,
+        "Light theme (Paper)",
+        cfg.theme == ThemeMode::Light,
+    );
 
-    let pos_dropdown = DropDown::from_strings(&[
-        "Bottom (Overlay)",
-        "Top (Overlay)",
-        "Floating (Draggable)",
-    ]);
+    let pos_dropdown =
+        DropDown::from_strings(&["Bottom (Overlay)", "Top (Overlay)", "Floating (Draggable)"]);
     pos_dropdown.set_selected(match cfg.pill_position {
         PillPosition::Bottom => 0,
         PillPosition::Top => 1,
         PillPosition::Floating => 2,
     });
-    labeled_widget(&hud_card, "HUD placement (restart to move layer)", &pos_dropdown);
+    labeled_widget(
+        &hud_card,
+        "HUD placement (restart to move layer)",
+        &pos_dropdown,
+    );
 
-    let live_switch = labeled_switch(&hud_card, "Show live speech preview while talking", cfg.live_preview);
+    let live_switch = labeled_switch(
+        &hud_card,
+        "Show live speech preview while talking",
+        cfg.live_preview,
+    );
 
     let flair_dropdown = DropDown::from_strings(&[
         "Editorial (Georgia Serif)",
@@ -710,7 +727,8 @@ fn show_settings_window(
     });
     labeled_widget(&hud_card, "Live speech flair style", &flair_dropdown);
 
-    let size_dropdown = DropDown::from_strings(&["Compact (13 px)", "Standard (15 px)", "Large (19 px)"]);
+    let size_dropdown =
+        DropDown::from_strings(&["Compact (13 px)", "Standard (15 px)", "Large (19 px)"]);
     size_dropdown.set_selected(match cfg.preview_size {
         PreviewSize::Compact => 0,
         PreviewSize::Standard => 1,
@@ -718,7 +736,11 @@ fn show_settings_window(
     });
     labeled_widget(&hud_card, "Live speech text size", &size_dropdown);
 
-    let prefix_entry = labeled_entry(&hud_card, "Custom flair prefix (e.g. » or > )", &cfg.preview_prefix);
+    let prefix_entry = labeled_entry(
+        &hud_card,
+        "Custom flair prefix (e.g. » or > )",
+        &cfg.preview_prefix,
+    );
     let timeout_entry = labeled_entry(
         &hud_card,
         "Status tab auto-hide seconds (0 = always visible)",
@@ -752,8 +774,13 @@ fn show_settings_window(
     });
     labeled_widget(&ai_card, "Flow cleanup mode", &flow_mode_dropdown);
 
-    let flow_model_entry = labeled_entry(&ai_card, "Flow GGUF path (in-process Bonsai)", &cfg.flow_model_path);
-    let flow_endpoint_entry = labeled_entry(&ai_card, "Flow HTTP fallback endpoint", &cfg.flow.endpoint);
+    let flow_model_entry = labeled_entry(
+        &ai_card,
+        "Flow GGUF path (in-process Bonsai)",
+        &cfg.flow_model_path,
+    );
+    let flow_endpoint_entry =
+        labeled_entry(&ai_card, "Flow HTTP fallback endpoint", &cfg.flow.endpoint);
     let vocab_entry = labeled_entry(
         &ai_card,
         "Preferred vocabulary (comma-separated)",
@@ -870,7 +897,8 @@ fn show_settings_window(
                 state.borrow_mut().engine = Some(Arc::new(eng));
             }
         }
-        if next.flow.mode != CleanupMode::Off && std::path::Path::new(&next.flow_model_path).exists()
+        if next.flow.mode != CleanupMode::Off
+            && std::path::Path::new(&next.flow_model_path).exists()
         {
             if let Ok(flow) = FlowEngine::open(&next.flow_model_path) {
                 state.borrow_mut().flow_engine = Some(Arc::new(flow));

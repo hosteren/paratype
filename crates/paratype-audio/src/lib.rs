@@ -171,9 +171,7 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
 
 impl AudioRecorder {
     pub fn start(preferred_device: Option<&str>) -> Result<Self, AudioError> {
-        let wanted = preferred_device
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let wanted = preferred_device.map(str::trim).filter(|s| !s.is_empty());
 
         if command_exists("parecord") {
             return Self::start_pipewire(wanted);
