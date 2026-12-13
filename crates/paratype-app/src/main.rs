@@ -1,3 +1,4 @@
+mod cli;
 mod config;
 mod pill;
 mod theme;
@@ -104,9 +105,16 @@ fn spawn_bt_warm(tx: mpsc::Sender<WorkerMsg>, device_id: String, hfp_profile: Bl
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--doctor") {
-        print_doctor();
-        return;
+    match args.get(1).map(String::as_str) {
+        None => {}
+        Some("--doctor") => return print_doctor(),
+        Some("--version") => return println!("paratype {}", env!("CARGO_PKG_VERSION")),
+        Some("theme") => std::process::exit(cli::theme_command(&args[2..])),
+        Some("--help" | "-h") => return print!("{}", cli::HELP),
+        Some(other) => {
+            eprint!("unknown argument {other:?}\n\n{}", cli::HELP);
+            std::process::exit(2);
+        }
     }
 
     let app = Application::builder()
@@ -119,7 +127,7 @@ fn main() {
         Some(window) => window.present(),
         None => build_ui(app),
     });
-    app.run();
+    app.run_with_args::<&str>(&[]);
 }
 
 fn print_doctor() {
@@ -170,7 +178,8 @@ fn build_ui(app: &Application) {
     warn_cleartext(&cfg);
     paratype_core_sys::set_whisper_params(cfg.whisper_beam_size, cfg.whisper_temp_inc);
     let provider = CssProvider::new();
-    provider.load_from_string(theme::build_css(cfg.theme));
+    let (hud_theme, theme_error) = active_theme(&cfg);
+    provider.load_from_string(&hud_theme.css(cfg.theme));
     if let Some(display) = Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
@@ -383,7 +392,7 @@ fn build_ui(app: &Application) {
         on_correct_speech,
         on_cycle_profile,
     ));
-    pill.set_theme(cfg.theme);
+    pill.apply_theme(&hud_theme, cfg.theme);
     pill.set_flair(cfg.preview_style, cfg.preview_size);
     pill.set_profile_label(&cfg.active_profile_label(), cfg.asr_profiles.len() > 1);
     *pill_holder.borrow_mut() = Some(Rc::clone(&pill));
@@ -406,6 +415,13 @@ fn build_ui(app: &Application) {
             PillPhase::Error,
             "✕ No model · run setup-models.sh --starter",
             "missing",
+        );
+    }
+    if theme_error.is_some() {
+        pill.set_state(
+            PillPhase::Error,
+            "✕ Theme error: using Paper & Ink",
+            "theme",
         );
     }
     pill.window.present();
@@ -1285,7 +1301,20 @@ fn show_settings_window(
     });
     labeled_col(&hud_row_a, "HUD placement (restart)", &pos_dropdown);
 
+    let theme_ids = theme::list_ids(&theme::user_theme_dir());
+    let theme_refs: Vec<&str> = theme_ids.iter().map(String::as_str).collect();
+    let hud_theme_dropdown = DropDown::from_strings(&theme_refs);
+    if let Some(idx) = theme_ids.iter().position(|t| *t == cfg.hud_theme) {
+        hud_theme_dropdown.set_selected(idx as u32);
+    }
+    labeled_widget(
+        &hud_card,
+        "HUD theme (add your own, see docs/THEMES.md)",
+        &hud_theme_dropdown,
+    );
+
     let flair_dropdown = DropDown::from_strings(&[
+        "Follow theme",
         "Editorial (Georgia Serif)",
         "Terminal (Mono Green + Cursor)",
         "Typewriter (Mono Amber)",
@@ -1293,11 +1322,12 @@ fn show_settings_window(
         "Off (Hide preview strip)",
     ]);
     flair_dropdown.set_selected(match cfg.preview_style {
-        PreviewStyle::Editorial => 0,
-        PreviewStyle::Terminal => 1,
-        PreviewStyle::Typewriter => 2,
-        PreviewStyle::Caption => 3,
-        PreviewStyle::Off => 4,
+        PreviewStyle::Theme => 0,
+        PreviewStyle::Editorial => 1,
+        PreviewStyle::Terminal => 2,
+        PreviewStyle::Typewriter => 3,
+        PreviewStyle::Caption => 4,
+        PreviewStyle::Off => 5,
     });
     labeled_col(&hud_row_a, "Live speech flair style", &flair_dropdown);
     hud_card.append(&hud_row_a);
@@ -1571,6 +1601,7 @@ fn show_settings_window(
     let provider_c = provider.clone();
     let win_c = win.clone();
     let tx_flow = work_tx.clone();
+    let state_for_quit = Rc::clone(&state);
     save_btn.connect_clicked(move |_| {
         let mut next = state.borrow().cfg.clone();
 
@@ -1638,12 +1669,16 @@ fn show_settings_window(
         };
         next.live_preview = live_switch.is_active();
         next.preview_style = match flair_dropdown.selected() {
-            1 => PreviewStyle::Terminal,
-            2 => PreviewStyle::Typewriter,
-            3 => PreviewStyle::Caption,
-            4 => PreviewStyle::Off,
-            _ => PreviewStyle::Editorial,
+            1 => PreviewStyle::Editorial,
+            2 => PreviewStyle::Terminal,
+            3 => PreviewStyle::Typewriter,
+            4 => PreviewStyle::Caption,
+            5 => PreviewStyle::Off,
+            _ => PreviewStyle::Theme,
         };
+        if let Some(id) = theme_ids.get(hud_theme_dropdown.selected() as usize) {
+            next.hud_theme = id.clone();
+        }
         next.preview_size = match size_dropdown.selected() {
             0 => PreviewSize::Compact,
             2 => PreviewSize::Large,
@@ -1711,12 +1746,17 @@ fn show_settings_window(
             next.flow.fast_path_max_words = v.clamp(1, 12);
         }
 
-        provider_c.load_from_string(theme::build_css(next.theme));
+        let (hud_theme, theme_error) = active_theme(&next);
+        provider_c.load_from_string(&hud_theme.css(next.theme));
         if let Some(pill) = pill_holder.borrow().as_ref() {
-            pill.set_theme(next.theme);
+            pill.apply_theme(&hud_theme, next.theme);
             pill.set_flair(next.preview_style, next.preview_size);
             pill.set_profile_label(&next.active_profile_label(), next.asr_profiles.len() > 1);
-            pill.set_state(PillPhase::Ready, "✓ Settings saved", "applied");
+            if theme_error.is_some() {
+                pill.set_state(PillPhase::Error, "✕ Theme error (see log)", "theme");
+            } else {
+                pill.set_state(PillPhase::Ready, "✓ Settings saved", "applied");
+            }
         }
 
         if let Err(err) = save(&config_path(), &next) {
@@ -1806,6 +1846,19 @@ fn show_settings_window(
         state.borrow_mut().cfg = next;
         win_c.close();
     });
+    let quit_btn = Button::with_label("Quit Paratype");
+    quit_btn.add_css_class("paratype-icon-btn");
+    quit_btn.add_css_class("paratype-quit-btn");
+    {
+        let app = app.clone();
+        quit_btn.connect_clicked(move |_| {
+            if let Some(bt) = state_for_quit.borrow_mut().warm_bt.take() {
+                bt.shutdown();
+            }
+            app.quit();
+        });
+    }
+    btn_row.append(&quit_btn);
     btn_row.append(&cancel_btn);
     btn_row.append(&save_btn);
     footer.append(&btn_row);
@@ -1813,6 +1866,17 @@ fn show_settings_window(
 
     win.set_child(Some(&outer));
     win.present();
+}
+
+/// The configured theme, or the default plus why the configured one failed.
+fn active_theme(cfg: &AppConfig) -> (theme::Theme, Option<String>) {
+    match theme::load(&cfg.hud_theme, &theme::user_theme_dir()) {
+        Ok(t) => (t, None),
+        Err(err) => {
+            eprintln!("[paratype] theme {:?}: {err}", cfg.hud_theme);
+            (theme::builtin_default(), Some(err))
+        }
+    }
 }
 
 fn warn_cleartext(cfg: &AppConfig) {

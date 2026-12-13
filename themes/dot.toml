@@ -1,0 +1,45 @@
+name = "Minimal Dot"
+description = "Just a record dot and a short waveform. Right-click for Settings."
+
+[shape]
+radius = 22
+padding_x = 8
+padding_y = 4
+gap = 6
+
+[waveform]
+style = "dots"
+width = 88
+height = 16
+
+[show]
+timer = false
+profile = false
+settings = false
+quit = false
+
+[dark]
+well = "#111113"
+surface = "#1b1b1f"
+chip = "#26262b"
+text = "#f4f4f5"
+muted = "#b4b4bd"
+border = "#2e2e35"
+accent = "#8ab4ff"
+accent_ink = "#0b1220"
+ok = "#5ee6a0"
+warn = "#ffd36b"
+error = "#ff8a8a"
+
+[light]
+well = "#f4f4f6"
+surface = "#ffffff"
+chip = "#ececf0"
+text = "#18181b"
+muted = "#52525b"
+border = "#d9d9e0"
+accent = "#2450c9"
+accent_ink = "#ffffff"
+ok = "#15693f"
+warn = "#8a5300"
+error = "#b3261e"

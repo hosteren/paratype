@@ -1,0 +1,28 @@
+name = "Paper & Ink"
+description = "Warm ink on paper, terracotta accent. The default."
+
+[dark]
+well = "#181512"
+surface = "#211d19"
+chip = "#2b2520"
+text = "#f1ece3"
+muted = "#c4b8a8"
+border = "#423a33"
+accent = "#e07856"
+accent_ink = "#181310"
+ok = "#4ade80"
+warn = "#fbbf24"
+error = "#fb7185"
+
+[light]
+well = "#f6f2ea"
+surface = "#fdfbf7"
+chip = "#ede6d9"
+text = "#1d1916"
+muted = "#574f47"
+border = "#d1c7b8"
+accent = "#b84326"
+accent_ink = "#fdfbf7"
+ok = "#17693b"
+warn = "#92400e"
+error = "#b91c1c"

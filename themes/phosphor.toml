@@ -1,0 +1,41 @@
+name = "Phosphor"
+description = "Square green-screen terminal with an oscilloscope line."
+
+[shape]
+radius = 0
+padding_x = 10
+padding_y = 6
+
+[fonts]
+ui = "JetBrains Mono, monospace"
+preview = "JetBrains Mono, Fira Code, monospace"
+
+[waveform]
+style = "line"
+width = 120
+
+[dark]
+well = "#020a05"
+surface = "#06140b"
+chip = "#0b2414"
+text = "#b6ffc9"
+muted = "#6fd38a"
+border = "#1f6b37"
+accent = "#39ff7a"
+accent_ink = "#02110a"
+ok = "#39ff7a"
+warn = "#ffd166"
+error = "#ff6b6b"
+
+[light]
+well = "#eef7ee"
+surface = "#f8fdf8"
+chip = "#ddeedf"
+text = "#06250f"
+muted = "#2f5a3b"
+border = "#8fbf9b"
+accent = "#0b6b2b"
+accent_ink = "#ffffff"
+ok = "#0b6b2b"
+warn = "#7a5200"
+error = "#a3121b"

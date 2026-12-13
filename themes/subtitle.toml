@@ -1,0 +1,46 @@
+name = "Subtitle Bar"
+description = "Captions under a slim bar, like film subtitles."
+
+[shape]
+radius = 4
+border = 0
+padding_x = 16
+padding_y = 6
+gap = 4
+preview_below = true
+
+[fonts]
+preview = "Atkinson Hyperlegible, Inter, sans-serif"
+
+[waveform]
+width = 180
+height = 16
+
+[show]
+profile = false
+
+[dark]
+well = "#000000"
+surface = "#141414"
+chip = "#222222"
+text = "#ffffff"
+muted = "#cfcfcf"
+border = "#303030"
+accent = "#ffd400"
+accent_ink = "#141000"
+ok = "#6ee7a0"
+warn = "#ffd400"
+error = "#ff8f8f"
+
+[light]
+well = "#fffdf2"
+surface = "#ffffff"
+chip = "#f1eedd"
+text = "#141414"
+muted = "#4a4a4a"
+border = "#d8d3bb"
+accent = "#6d5600"
+accent_ink = "#ffffff"
+ok = "#176b3c"
+warn = "#7a4b00"
+error = "#b3261e"

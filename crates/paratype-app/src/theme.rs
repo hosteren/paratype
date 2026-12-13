@@ -1,521 +1,525 @@
+//! HUD themes: one TOML file of tokens per theme (see `docs/THEMES.md`).
+//!
+//! A theme is data, not CSS: colours must be `#rrggbb` and font lists are
+//! restricted, so a shared theme file cannot inject styling or load anything.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
 use crate::config::ThemeMode;
 
-/// Nordic Paper & Ink CSS stylesheet for GTK4 3-tier HUD, live preview flairs, and Settings window.
-pub fn build_css(mode: ThemeMode) -> &'static str {
-    match mode {
-        ThemeMode::Dark => DARK_CSS,
-        ThemeMode::Light => LIGHT_CSS,
+pub const DEFAULT_THEME: &str = "paper-ink";
+
+const BUILTIN: &[(&str, &str)] = &[
+    ("paper-ink", include_str!("../../../themes/paper-ink.toml")),
+    ("phosphor", include_str!("../../../themes/phosphor.toml")),
+    ("dot", include_str!("../../../themes/dot.toml")),
+    ("subtitle", include_str!("../../../themes/subtitle.toml")),
+    (
+        "high-contrast",
+        include_str!("../../../themes/high-contrast.toml"),
+    ),
+    (
+        "index-card",
+        include_str!("../../../themes/index-card.toml"),
+    ),
+];
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Theme {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub shape: Shape,
+    #[serde(default)]
+    pub fonts: Fonts,
+    #[serde(default)]
+    pub waveform: Waveform,
+    #[serde(default)]
+    pub show: Show,
+    pub dark: Palette,
+    pub light: Palette,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Shape {
+    pub radius: u8,
+    pub border: u8,
+    pub padding_x: u8,
+    pub padding_y: u8,
+    /// Gap between preview, bar and status. 0 joins them into one card.
+    pub gap: u8,
+    pub preview_below: bool,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            radius: 6,
+            border: 1,
+            padding_x: 12,
+            padding_y: 7,
+            gap: 0,
+            preview_below: false,
+        }
     }
 }
 
-const DARK_CSS: &str = r#"
-window.paratype-pill-window {
-    background-color: transparent;
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Fonts {
+    pub ui: String,
+    pub mono: String,
+    pub preview: String,
 }
 
-.paratype-hud-stack {
-    background-color: transparent;
+impl Default for Fonts {
+    fn default() -> Self {
+        Self {
+            ui: "Inter, Segoe UI, sans-serif".to_string(),
+            mono: "JetBrains Mono, Fira Code, monospace".to_string(),
+            preview: "Georgia, Times New Roman, serif".to_string(),
+        }
+    }
 }
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaveStyle {
+    #[default]
+    Bars,
+    Line,
+    Dots,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Waveform {
+    pub style: WaveStyle,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Default for Waveform {
+    fn default() -> Self {
+        Self {
+            style: WaveStyle::Bars,
+            width: 92,
+            height: 20,
+        }
+    }
+}
+
+/// Parts of the HUD. Right-clicking the bar always opens Settings, so a theme
+/// may hide every button.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Show {
+    pub waveform: bool,
+    pub timer: bool,
+    pub profile: bool,
+    pub settings: bool,
+    pub quit: bool,
+    pub status: bool,
+}
+
+impl Default for Show {
+    fn default() -> Self {
+        Self {
+            waveform: true,
+            timer: true,
+            profile: true,
+            settings: true,
+            quit: true,
+            status: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Palette {
+    /// Speech preview and Settings window background.
+    pub well: String,
+    /// HUD bar, status tab and cards.
+    pub surface: String,
+    /// Small buttons.
+    pub chip: String,
+    pub text: String,
+    pub muted: String,
+    pub border: String,
+    pub accent: String,
+    pub accent_ink: String,
+    pub ok: String,
+    pub warn: String,
+    pub error: String,
+}
+
+impl Palette {
+    fn tokens(&self) -> [(&'static str, &str); 11] {
+        [
+            ("well", &self.well),
+            ("surface", &self.surface),
+            ("chip", &self.chip),
+            ("text", &self.text),
+            ("muted", &self.muted),
+            ("border", &self.border),
+            ("accent", &self.accent),
+            ("accent_ink", &self.accent_ink),
+            ("ok", &self.ok),
+            ("warn", &self.warn),
+            ("error", &self.error),
+        ]
+    }
+
+    /// Foreground, background and minimum WCAG contrast ratio.
+    fn contrast_rules(&self) -> [(&'static str, &str, &str, f64); 10] {
+        [
+            ("text on surface", &self.text, &self.surface, 4.5),
+            ("text on well", &self.text, &self.well, 4.5),
+            ("muted on surface", &self.muted, &self.surface, 4.5),
+            ("accent_ink on accent", &self.accent_ink, &self.accent, 4.5),
+            ("accent on chip", &self.accent, &self.chip, 3.0),
+            ("accent on surface", &self.accent, &self.surface, 3.0),
+            ("ok on surface", &self.ok, &self.surface, 4.5),
+            ("warn on surface", &self.warn, &self.surface, 4.5),
+            ("error on surface", &self.error, &self.surface, 4.5),
+            ("ok on well", &self.ok, &self.well, 4.5),
+        ]
+    }
+}
+
+pub fn rgb(hex: &str) -> Option<(f64, f64, f64)> {
+    let digits = hex.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |i: usize| {
+        u8::from_str_radix(&digits[i..i + 2], 16)
+            .ok()
+            .map(|v| f64::from(v) / 255.0)
+    };
+    Some((channel(0)?, channel(2)?, channel(4)?))
+}
+
+fn luminance((r, g, b): (f64, f64, f64)) -> f64 {
+    let lin = |c: f64| {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+pub fn contrast(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn css_font_list(list: &str) -> String {
+    list.split(',')
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(|f| match f {
+            "serif" | "sans-serif" | "monospace" | "cursive" => f.to_string(),
+            _ => format!("\"{f}\""),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl Theme {
+    pub fn palette(&self, mode: ThemeMode) -> &Palette {
+        match mode {
+            ThemeMode::Dark => &self.dark,
+            ThemeMode::Light => &self.light,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let theme: Self = toml::from_str(raw).map_err(|e| e.to_string())?;
+        let problems = theme.problems();
+        if problems.is_empty() {
+            Ok(theme)
+        } else {
+            Err(problems.join("\n"))
+        }
+    }
+
+    /// Everything that makes a theme unsafe or unreadable.
+    fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (mode, palette) in [("dark", &self.dark), ("light", &self.light)] {
+            for (token, value) in palette.tokens() {
+                if rgb(value).is_none() {
+                    out.push(format!("[{mode}] {token} = {value:?} is not #rrggbb"));
+                }
+            }
+            for (label, fg, bg, min) in palette.contrast_rules() {
+                if let (Some(fg), Some(bg)) = (rgb(fg), rgb(bg)) {
+                    let ratio = contrast(fg, bg);
+                    if ratio < min {
+                        out.push(format!(
+                            "[{mode}] {label}: contrast {ratio:.2} is below {min}"
+                        ));
+                    }
+                }
+            }
+        }
+        for (key, list) in [
+            ("ui", &self.fonts.ui),
+            ("mono", &self.fonts.mono),
+            ("preview", &self.fonts.preview),
+        ] {
+            let safe = |c: char| c.is_ascii_alphanumeric() || " ,-_".contains(c);
+            if list.trim().is_empty() || !list.chars().all(safe) {
+                out.push(format!(
+                    "[fonts] {key}: use comma-separated font family names only"
+                ));
+            }
+        }
+        let s = &self.shape;
+        if s.radius > 40 || s.border > 4 || s.padding_x > 32 || s.padding_y > 24 || s.gap > 24 {
+            out.push(
+                "[shape] limits: radius 40, border 4, padding_x 32, padding_y 24, gap 24"
+                    .to_string(),
+            );
+        }
+        if !(24..=320).contains(&self.waveform.width) || !(8..=64).contains(&self.waveform.height) {
+            out.push("[waveform] width must be 24-320 and height 8-64".to_string());
+        }
+        out
+    }
+
+    pub fn css(&self, mode: ThemeMode) -> String {
+        let s = &self.shape;
+        // With no gap the preview, bar and status share edges as one card.
+        let (top_radius, bottom_radius, seam) = if s.gap == 0 {
+            (
+                format!("{0}px {0}px 0 0", s.radius),
+                format!("0 0 {0}px {0}px", s.radius),
+                0,
+            )
+        } else {
+            (
+                format!("{}px", s.radius),
+                format!("{}px", s.radius),
+                s.border,
+            )
+        };
+        let (preview_top, preview_bottom, preview_radius, status_top, status_radius) =
+            if s.preview_below {
+                (seam, s.border, &bottom_radius, s.border, &top_radius)
+            } else {
+                (s.border, seam, &top_radius, seam, &bottom_radius)
+            };
+        let mut css = TEMPLATE.to_string();
+        for (key, value) in self.palette(mode).tokens() {
+            css = css.replace(&format!("@{key};"), &format!("{value};"));
+            css = css.replace(&format!("@{key} "), &format!("{value} "));
+        }
+        for (key, value) in [
+            ("$radius", format!("{}px", s.radius)),
+            ("$bar_radius", format!("{}px", s.radius)),
+            ("$border", format!("{}px", s.border)),
+            ("$pad", format!("{}px {}px", s.padding_y, s.padding_x)),
+            ("$preview_radius", preview_radius.clone()),
+            ("$preview_top", format!("{preview_top}px")),
+            ("$preview_bottom", format!("{preview_bottom}px")),
+            ("$status_radius", status_radius.clone()),
+            ("$status_top", format!("{status_top}px")),
+            ("$ui_font", css_font_list(&self.fonts.ui)),
+            ("$mono_font", css_font_list(&self.fonts.mono)),
+            ("$preview_font", css_font_list(&self.fonts.preview)),
+        ] {
+            css = css.replace(key, &value);
+        }
+        css
+    }
+}
+
+pub fn user_theme_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from(".config"))
+        .join("paratype/themes")
+}
+
+/// Theme ids (file stems): built-ins first, then the user's own.
+pub fn list_ids(user_dir: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = BUILTIN.iter().map(|(id, _)| (*id).to_string()).collect();
+    let mut extra: Vec<String> = fs::read_dir(user_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter_map(|p| p.file_stem()?.to_str().map(str::to_string))
+        .filter(|id| !ids.contains(id))
+        .collect();
+    extra.sort();
+    ids.extend(extra);
+    ids
+}
+
+/// A user file wins over the built-in of the same name.
+pub fn load(id: &str, user_dir: &Path) -> Result<Theme, String> {
+    if !id.is_empty() && !id.contains(['/', '\\', '.']) {
+        let file = user_dir.join(format!("{id}.toml"));
+        if file.is_file() {
+            let raw = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+            return Theme::parse(&raw).map_err(|e| format!("{}: {e}", file.display()));
+        }
+    }
+    let (_, raw) = BUILTIN
+        .iter()
+        .find(|(name, _)| *name == id)
+        .ok_or_else(|| format!("no theme named {id:?}"))?;
+    Theme::parse(raw)
+}
+
+pub fn builtin_default() -> Theme {
+    Theme::parse(BUILTIN[0].1).expect("built-in default theme is valid (covered by a test)")
+}
+
+const TEMPLATE: &str = r#"
+window.paratype-pill-window, .paratype-hud-stack { background-color: transparent; }
 
 .paratype-pill {
-    background-color: #211D19;
-    color: #F1ECE3;
-    border: 1px solid #423A33;
-    border-radius: 6px;
-    padding: 7px 12px;
+    background-color: @surface;
+    color: @text;
+    border: $border solid @border ;
+    border-radius: $bar_radius;
+    padding: $pad;
 }
-
-.paratype-pill.recording {
-    border-color: #E07856;
-}
-
-.paratype-pill.error {
-    border-color: #FB7185;
-}
+.paratype-pill.recording { border-color: @accent; }
+.paratype-pill.error { border-color: @error; }
 
 .paratype-preview {
-    background-color: #181512;
-    color: #F1ECE3;
-    border: 1px solid #423A33;
-    border-bottom-width: 0px;
-    border-radius: 6px 6px 0px 0px;
+    background-color: @well;
+    color: @text;
+    border-style: solid;
+    border-color: @border;
+    border-width: $preview_top $border $preview_bottom $border;
+    border-radius: $preview_radius;
     padding: 6px 12px;
 }
+.paratype-preview.live { border-color: @accent; }
 
-.paratype-preview.live {
-    border-color: #E07856;
+.paratype-preview-text { font-family: $preview_font; color: @text; }
+.paratype-preview-text.flair-editorial { font-family: "Georgia", "Times New Roman", serif; }
+.paratype-preview-text.flair-terminal { font-family: "JetBrains Mono", "Fira Code", monospace; color: @ok; }
+.paratype-preview-text.flair-typewriter { font-family: "JetBrains Mono", "Fira Code", monospace; color: @warn; letter-spacing: 0.4px; }
+.paratype-preview-text.flair-caption { font-family: "Inter", "Segoe UI", sans-serif; font-weight: 600; }
+.paratype-preview-text.size-compact { font-size: 13px; }
+.paratype-preview-text.size-standard { font-size: 15px; }
+.paratype-preview-text.size-large { font-size: 19px; }
+
+.paratype-status-tab {
+    background-color: @surface;
+    border-style: solid;
+    border-color: @border;
+    border-width: $status_top $border $border $border;
+    border-radius: $status_radius;
+    padding: 3px 12px;
+    min-height: 22px;
+    transition: opacity 180ms ease;
 }
+.paratype-status-tab.hidden { opacity: 0; }
+.paratype-status { font-family: $ui_font; font-size: 12px; font-weight: 600; color: @text; }
+.paratype-status.ready { color: @ok; }
+.paratype-status.listening { color: @warn; }
+.paratype-status.error { color: @error; }
+.paratype-mono { font-family: $mono_font; font-size: 12px; font-feature-settings: "tnum"; color: @muted; }
 
 .paratype-edit-entry {
-    background-color: #211D19;
-    color: #F1ECE3;
-    border: 1px solid #E07856;
-    border-radius: 4px;
+    background-color: @surface;
+    color: @text;
+    border: 1px solid @accent ;
+    border-radius: $radius;
     padding: 2px 8px;
     min-width: 240px;
     font-size: 13px;
 }
 
-button.paratype-mini-btn {
-    background-color: #2B2520;
-    color: #C4B8A8;
-    border: 1px solid #423A33;
-    border-radius: 4px;
-    min-width: 22px;
-    min-height: 20px;
-    padding: 1px 6px;
-    font-size: 11px;
+button.paratype-mini-btn, button.paratype-icon-btn, button.paratype-profile-btn {
+    background-image: none;
+    box-shadow: none;
+    background-color: @chip;
+    color: @text;
+    border: 1px solid @border ;
+    border-radius: $radius;
 }
+button.paratype-mini-btn { min-width: 22px; min-height: 20px; padding: 1px 6px; font-size: 11px; }
+button.paratype-icon-btn { min-width: 28px; min-height: 26px; padding: 2px 8px; font-size: 13px; }
+button.paratype-profile-btn { color: @accent; padding: 2px 7px; min-height: 24px; font-family: $mono_font; font-size: 11px; font-weight: 600; }
+button.paratype-mini-btn:hover, button.paratype-icon-btn:hover, button.paratype-profile-btn:hover { border-color: @accent; }
+button.paratype-icon-btn.recording { background-color: @accent; color: @accent_ink; border-color: @accent; }
+button.paratype-quit-btn:hover { border-color: @error; color: @error; }
 
-button.paratype-mini-btn:hover {
-    border-color: #E07856;
-    color: #F1ECE3;
-}
+window.paratype-settings { background-color: @well; color: @text; }
+.paratype-card { background-color: @surface; border: 1px solid @border ; border-radius: $radius; padding: 12px 14px; }
+.paratype-heading { font-family: $preview_font; font-size: 18px; font-weight: 700; color: @text; }
+.paratype-section { font-family: $preview_font; font-size: 14px; font-weight: 700; color: @accent; }
+button.paratype-primary { background-image: none; background-color: @accent; color: @accent_ink; border-radius: $radius; font-weight: 600; }
 
-.paratype-preview-text.flair-editorial {
-    font-family: Georgia, "Times New Roman", serif;
-    color: #F1ECE3;
-}
-
-.paratype-preview-text.flair-terminal {
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    color: #4ADE80;
-}
-
-.paratype-preview-text.flair-typewriter {
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    color: #FBBF24;
-    letter-spacing: 0.4px;
-}
-
-.paratype-preview-text.flair-caption {
-    font-family: "Inter", "Segoe UI", sans-serif;
-    font-weight: 600;
-    color: #F1ECE3;
-}
-
-.paratype-preview-text.size-compact {
-    font-size: 13px;
-}
-
-.paratype-preview-text.size-standard {
-    font-size: 15px;
-}
-
-.paratype-preview-text.size-large {
-    font-size: 19px;
-}
-
-.paratype-status-tab {
-    background-color: #211D19;
-    border: 1px solid #423A33;
-    border-top-width: 0px;
-    border-radius: 0px 0px 6px 6px;
-    padding: 3px 12px;
-    min-height: 22px;
-    transition: opacity 180ms ease;
-}
-
-.paratype-status-tab.hidden {
-    opacity: 0;
-}
-
-.paratype-status {
-    font-family: "Inter", "Segoe UI", sans-serif;
-    font-size: 12px;
-    font-weight: 600;
-    color: #F1ECE3;
-}
-
-.paratype-status.ready {
-    color: #4ADE80;
-}
-
-.paratype-status.listening {
-    color: #FBBF24;
-}
-
-.paratype-status.error {
-    color: #FB7185;
-}
-
-.paratype-mono {
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    font-size: 12px;
-    font-feature-settings: "tnum";
-    color: #C4B8A8;
-}
-
-window.paratype-settings {
-    background-color: #181512;
-    color: #F1ECE3;
-}
-
-.paratype-card {
-    background-color: #211D19;
-    border: 1px solid #423A33;
-    border-radius: 6px;
-    padding: 12px 14px;
-}
-
-.paratype-heading {
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 18px;
-    font-weight: 700;
-    color: #F1ECE3;
-}
-
-.paratype-section {
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 14px;
-    font-weight: 700;
-    color: #E07856;
-}
-
-button.paratype-primary {
-    background-color: #E07856;
-    color: #181310;
-    border-radius: 4px;
-    font-weight: 600;
-}
-
-button.paratype-icon-btn {
-    background-color: #2B2520;
-    color: #F1ECE3;
-    border: 1px solid #423A33;
-    border-radius: 4px;
-    min-width: 28px;
-    min-height: 26px;
-    padding: 2px 8px;
-    font-size: 13px;
-}
-
-button.paratype-icon-btn:hover {
-    border-color: #E07856;
-}
-
-button.paratype-icon-btn.recording {
-    background-color: #E07856;
-    color: #181310;
-    border-color: #E07856;
-}
-
-button.paratype-quit-btn:hover {
-    border-color: #FB7185;
-    color: #FB7185;
-}
-
-button.paratype-profile-btn {
-    background-color: #2B2520;
-    color: #E07856;
-    border: 1px solid #423A33;
-    border-radius: 4px;
-    padding: 2px 7px;
-    min-height: 24px;
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    font-size: 11px;
-    font-weight: 600;
-}
-
-button.paratype-profile-btn:hover {
-    border-color: #E07856;
-    color: #F1ECE3;
-}
-
-stackswitcher.paratype-tabs {
-    border-bottom: 1px solid #423A33;
-    padding-bottom: 0px;
-}
-
+stackswitcher.paratype-tabs { border-bottom: 1px solid @border ; padding-bottom: 0px; }
 stackswitcher.paratype-tabs button {
     background: transparent;
     background-image: none;
     box-shadow: none;
-    color: #C4B8A8;
+    color: @muted;
     border: 1px solid transparent;
     border-bottom: 2px solid transparent;
     border-radius: 4px 4px 0px 0px;
     padding: 6px 12px;
-    font-family: "Inter", "Segoe UI", sans-serif;
+    font-family: $ui_font;
     font-size: 13px;
     font-weight: 600;
 }
-
-stackswitcher.paratype-tabs button:hover {
-    color: #F1ECE3;
-    background-color: #211D19;
-}
-
-stackswitcher.paratype-tabs button:focus-visible {
-    outline: 2px solid #E07856;
-    outline-offset: -2px;
-}
-
-stackswitcher.paratype-tabs button:checked {
-    background-color: #211D19;
-    color: #F1ECE3;
-    border-color: #423A33;
-    border-bottom: 2px solid #E07856;
-}
-
-.paratype-settings-footer {
-    border-top: 1px solid #423A33;
-    padding-top: 10px;
-}
+stackswitcher.paratype-tabs button:hover { color: @text; background-color: @surface; }
+stackswitcher.paratype-tabs button:focus-visible { outline: 2px solid @accent ; outline-offset: -2px; }
+stackswitcher.paratype-tabs button:checked { background-color: @surface; color: @text; border-color: @border; border-bottom: 2px solid @accent ; }
+.paratype-settings-footer { border-top: 1px solid @border ; padding-top: 10px; }
 "#;
 
-const LIGHT_CSS: &str = r#"
-window.paratype-pill-window {
-    background-color: transparent;
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-.paratype-hud-stack {
-    background-color: transparent;
-}
+    #[test]
+    fn every_builtin_theme_is_valid_and_readable() {
+        for (id, raw) in BUILTIN {
+            let theme = Theme::parse(raw).unwrap_or_else(|e| panic!("{id}: {e}"));
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                let css = theme.css(mode);
+                assert!(!css.contains('$'), "{id}: unfilled shape token");
+                let leftover = css.split_whitespace().any(|w| w.starts_with('@'));
+                assert!(!leftover, "{id}: unfilled colour token");
+            }
+        }
+    }
 
-.paratype-pill {
-    background-color: #FDFBF7;
-    color: #1D1916;
-    border: 1px solid #D1C7B8;
-    border-radius: 6px;
-    padding: 7px 12px;
-}
+    #[test]
+    fn rejects_css_injection_unknown_keys_and_low_contrast() {
+        let base = BUILTIN[0].1;
+        let inject = base.replacen("#e07856", "red; } * { color: red", 1);
+        assert!(Theme::parse(&inject).unwrap_err().contains("not #rrggbb"));
+        let typo = format!("{base}\n[shapes]\nradius = 2\n");
+        assert!(Theme::parse(&typo).unwrap_err().contains("unknown field"));
+        let faint = base.replacen("text = \"#f1ece3\"", "text = \"#2a2521\"", 1);
+        assert!(Theme::parse(&faint).unwrap_err().contains("contrast"));
+    }
 
-.paratype-pill.recording {
-    border-color: #B84326;
+    #[test]
+    fn contrast_matches_wcag_extremes() {
+        let ratio = contrast((0.0, 0.0, 0.0), (1.0, 1.0, 1.0));
+        assert!((ratio - 21.0).abs() < 0.01);
+    }
 }
-
-.paratype-pill.error {
-    border-color: #B91C1C;
-}
-
-.paratype-preview {
-    background-color: #F6F2EA;
-    color: #1D1916;
-    border: 1px solid #D1C7B8;
-    border-bottom-width: 0px;
-    border-radius: 6px 6px 0px 0px;
-    padding: 6px 12px;
-}
-
-.paratype-preview.live {
-    border-color: #B84326;
-}
-
-.paratype-edit-entry {
-    background-color: #FDFBF7;
-    color: #1D1916;
-    border: 1px solid #B84326;
-    border-radius: 4px;
-    padding: 2px 8px;
-    min-width: 240px;
-    font-size: 13px;
-}
-
-button.paratype-mini-btn {
-    background-color: #EDE6D9;
-    color: #574F47;
-    border: 1px solid #D1C7B8;
-    border-radius: 4px;
-    min-width: 22px;
-    min-height: 20px;
-    padding: 1px 6px;
-    font-size: 11px;
-}
-
-button.paratype-mini-btn:hover {
-    border-color: #B84326;
-    color: #1D1916;
-}
-
-.paratype-preview-text.flair-editorial {
-    font-family: Georgia, "Times New Roman", serif;
-    color: #1D1916;
-}
-
-.paratype-preview-text.flair-terminal {
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    color: #1C7C47;
-}
-
-.paratype-preview-text.flair-typewriter {
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    color: #92400E;
-    letter-spacing: 0.4px;
-}
-
-.paratype-preview-text.flair-caption {
-    font-family: "Inter", "Segoe UI", sans-serif;
-    font-weight: 600;
-    color: #1D1916;
-}
-
-.paratype-preview-text.size-compact {
-    font-size: 13px;
-}
-
-.paratype-preview-text.size-standard {
-    font-size: 15px;
-}
-
-.paratype-preview-text.size-large {
-    font-size: 19px;
-}
-
-.paratype-status-tab {
-    background-color: #FDFBF7;
-    border: 1px solid #D1C7B8;
-    border-top-width: 0px;
-    border-radius: 0px 0px 6px 6px;
-    padding: 3px 12px;
-    min-height: 22px;
-    transition: opacity 180ms ease;
-}
-
-.paratype-status-tab.hidden {
-    opacity: 0;
-}
-
-.paratype-status {
-    font-family: "Inter", "Segoe UI", sans-serif;
-    font-size: 12px;
-    font-weight: 600;
-    color: #1D1916;
-}
-
-.paratype-status.ready {
-    color: #1C7C47;
-}
-
-.paratype-status.listening {
-    color: #B45309;
-}
-
-.paratype-status.error {
-    color: #B91C1C;
-}
-
-.paratype-mono {
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    font-size: 12px;
-    font-feature-settings: "tnum";
-    color: #574F47;
-}
-
-window.paratype-settings {
-    background-color: #F6F2EA;
-    color: #1D1916;
-}
-
-.paratype-card {
-    background-color: #FDFBF7;
-    border: 1px solid #D1C7B8;
-    border-radius: 6px;
-    padding: 12px 14px;
-}
-
-.paratype-heading {
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 18px;
-    font-weight: 700;
-    color: #1D1916;
-}
-
-.paratype-section {
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 14px;
-    font-weight: 700;
-    color: #B84326;
-}
-
-button.paratype-primary {
-    background-color: #B84326;
-    color: #FDFBF7;
-    border-radius: 4px;
-    font-weight: 600;
-}
-
-button.paratype-icon-btn {
-    background-color: #EDE6D9;
-    color: #1D1916;
-    border: 1px solid #D1C7B8;
-    border-radius: 4px;
-    min-width: 28px;
-    min-height: 26px;
-    padding: 2px 8px;
-    font-size: 13px;
-}
-
-button.paratype-icon-btn:hover {
-    border-color: #B84326;
-}
-
-button.paratype-icon-btn.recording {
-    background-color: #B84326;
-    color: #FDFBF7;
-    border-color: #B84326;
-}
-
-button.paratype-quit-btn:hover {
-    border-color: #B91C1C;
-    color: #B91C1C;
-}
-
-button.paratype-profile-btn {
-    background-color: #EDE6D9;
-    color: #B84326;
-    border: 1px solid #D1C7B8;
-    border-radius: 4px;
-    padding: 2px 7px;
-    min-height: 24px;
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    font-size: 11px;
-    font-weight: 600;
-}
-
-button.paratype-profile-btn:hover {
-    border-color: #B84326;
-    color: #1D1916;
-}
-
-stackswitcher.paratype-tabs {
-    border-bottom: 1px solid #D1C7B8;
-    padding-bottom: 0px;
-}
-
-stackswitcher.paratype-tabs button {
-    background: transparent;
-    background-image: none;
-    box-shadow: none;
-    color: #574F47;
-    border: 1px solid transparent;
-    border-bottom: 2px solid transparent;
-    border-radius: 4px 4px 0px 0px;
-    padding: 6px 12px;
-    font-family: "Inter", "Segoe UI", sans-serif;
-    font-size: 13px;
-    font-weight: 600;
-}
-
-stackswitcher.paratype-tabs button:hover {
-    color: #1D1916;
-    background-color: #FDFBF7;
-}
-
-stackswitcher.paratype-tabs button:focus-visible {
-    outline: 2px solid #B84326;
-    outline-offset: -2px;
-}
-
-stackswitcher.paratype-tabs button:checked {
-    background-color: #FDFBF7;
-    color: #1D1916;
-    border-color: #D1C7B8;
-    border-bottom: 2px solid #B84326;
-}
-
-.paratype-settings-footer {
-    border-top: 1px solid #D1C7B8;
-    padding-top: 10px;
-}
-"#;

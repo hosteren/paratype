@@ -1,0 +1,42 @@
+name = "High Contrast"
+description = "Black and white with thick borders, built for legibility."
+
+[shape]
+radius = 2
+border = 3
+padding_x = 14
+padding_y = 8
+
+[fonts]
+ui = "Atkinson Hyperlegible, Inter, sans-serif"
+preview = "Atkinson Hyperlegible, Inter, sans-serif"
+
+[waveform]
+width = 120
+height = 28
+
+[dark]
+well = "#000000"
+surface = "#000000"
+chip = "#000000"
+text = "#ffffff"
+muted = "#ffffff"
+border = "#ffffff"
+accent = "#ffff00"
+accent_ink = "#000000"
+ok = "#00ff66"
+warn = "#ffff00"
+error = "#ff7a7a"
+
+[light]
+well = "#ffffff"
+surface = "#ffffff"
+chip = "#ffffff"
+text = "#000000"
+muted = "#000000"
+border = "#000000"
+accent = "#0000b8"
+accent_ink = "#ffffff"
+ok = "#005c29"
+warn = "#6b3f00"
+error = "#a80000"

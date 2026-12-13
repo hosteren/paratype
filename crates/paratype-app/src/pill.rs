@@ -12,6 +12,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use paratype_audio::METER_BARS;
 
 use crate::config::{PillPosition, PreviewSize, PreviewStyle, ThemeMode};
+use crate::theme::{rgb, Theme, WaveStyle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PillPhase {
@@ -41,9 +42,67 @@ pub struct PillWidgets {
     record_btn: Button,
     waveform: DrawingArea,
     bars: Rc<RefCell<[f32; METER_BARS]>>,
-    theme: Rc<RefCell<ThemeMode>>,
+    wave: Rc<Cell<WaveLook>>,
+    stack: GtkBox,
+    settings_btn: Button,
+    quit_btn: Button,
     phase: Cell<PillPhase>,
     status_shown_at: RefCell<Option<Instant>>,
+}
+
+#[derive(Clone, Copy)]
+struct WaveLook {
+    style: WaveStyle,
+    color: (f64, f64, f64),
+}
+
+fn draw_wave(cr: &gtk4::cairo::Context, width: f64, height: f64, data: &[f32], look: WaveLook) {
+    let (r, g, b) = look.color;
+    cr.set_source_rgb(r, g, b);
+    let count = data.len() as f64;
+    let level = |v: f32| f64::from(v.clamp(0.08, 1.0));
+    match look.style {
+        WaveStyle::Bars => {
+            let gap = 2.0;
+            let bar_w = (width - gap * (count - 1.0)) / count;
+            for (i, &val) in data.iter().enumerate() {
+                let h = (height * level(val)).max(2.0);
+                let x = i as f64 * (bar_w + gap);
+                cr.rectangle(x, (height - h) * 0.5, bar_w.max(1.5), h);
+            }
+            let _ = cr.fill();
+        }
+        WaveStyle::Line => {
+            cr.set_line_width(1.5);
+            let step = width / (count - 1.0);
+            for (i, &val) in data.iter().enumerate() {
+                let swing = if i % 2 == 0 { -0.5 } else { 0.5 };
+                let y = height * 0.5 + swing * (height - 2.0) * level(val);
+                if i == 0 {
+                    cr.move_to(0.0, y);
+                } else {
+                    cr.line_to(i as f64 * step, y);
+                }
+            }
+            let _ = cr.stroke();
+        }
+        WaveStyle::Dots => {
+            // Every other sample, so the dots are large enough to read.
+            let step = width / (count / 2.0).ceil();
+            for (i, &val) in data.iter().step_by(2).enumerate() {
+                let radius = (step * 0.5 * (0.35 + 0.65 * level(val))).min(height * 0.5);
+                cr.new_sub_path();
+                cr.arc(
+                    (i as f64 + 0.5) * step,
+                    height * 0.5,
+                    radius,
+                    0.0,
+                    std::f64::consts::TAU,
+                );
+            }
+            let _ = cr.fill();
+        }
+    }
 }
 
 impl PillWidgets {
@@ -272,7 +331,10 @@ impl PillWidgets {
         record_btn.connect_clicked(move |_| on_toggle_record());
 
         let bars = Rc::new(RefCell::new([0.08f32; METER_BARS]));
-        let theme = Rc::new(RefCell::new(ThemeMode::Dark));
+        let wave = Rc::new(Cell::new(WaveLook {
+            style: WaveStyle::Bars,
+            color: (0.5, 0.5, 0.5),
+        }));
 
         let waveform = DrawingArea::builder()
             .content_width(92)
@@ -280,26 +342,15 @@ impl PillWidgets {
             .build();
         {
             let bars_draw = Rc::clone(&bars);
-            let theme_draw = Rc::clone(&theme);
+            let wave_draw = Rc::clone(&wave);
             waveform.set_draw_func(move |_area, cr, width, height| {
-                let data = bars_draw.borrow();
-                let is_dark = *theme_draw.borrow() == ThemeMode::Dark;
-                let (r, g, b) = if is_dark {
-                    (0.878, 0.471, 0.337) // #E07856
-                } else {
-                    (0.722, 0.263, 0.149) // #B84326
-                };
-                let count = METER_BARS as f64;
-                let gap = 2.0;
-                let bar_w = ((width as f64) - gap * (count - 1.0)) / count;
-                cr.set_source_rgb(r, g, b);
-                for (i, &val) in data.iter().enumerate() {
-                    let h = (height as f64 * val.clamp(0.08, 1.0) as f64).max(2.0);
-                    let x = i as f64 * (bar_w + gap);
-                    let y = (height as f64 - h) * 0.5;
-                    cr.rectangle(x, y, bar_w.max(1.5), h);
-                }
-                let _ = cr.fill();
+                draw_wave(
+                    cr,
+                    f64::from(width),
+                    f64::from(height),
+                    &bars_draw.borrow()[..],
+                    wave_draw.get(),
+                );
             });
         }
 
@@ -310,6 +361,15 @@ impl PillWidgets {
         profile_btn.set_tooltip_text(Some("Click to switch speech model profile"));
         profile_btn.add_css_class("paratype-profile-btn");
         profile_btn.connect_clicked(move |_| on_cycle_profile());
+
+        // Always available, so themes may hide the buttons.
+        {
+            let open = Rc::clone(&on_open_settings);
+            let right_click = GestureClick::new();
+            right_click.set_button(3);
+            right_click.connect_pressed(move |_, _, _, _| open());
+            root_box.add_controller(right_click);
+        }
 
         let settings_btn = Button::with_label("⚙");
         settings_btn.set_tooltip_text(Some("Paratype Settings"));
@@ -374,14 +434,41 @@ impl PillWidgets {
             record_btn,
             waveform,
             bars,
-            theme,
+            wave,
+            stack,
+            settings_btn,
+            quit_btn,
             phase: Cell::new(PillPhase::Ready),
             status_shown_at: RefCell::new(Some(Instant::now())),
         }
     }
 
-    pub fn set_theme(&self, mode: ThemeMode) {
-        *self.theme.borrow_mut() = mode;
+    /// Applies the parts of a theme CSS cannot express.
+    pub fn apply_theme(&self, theme: &Theme, mode: ThemeMode) {
+        let color = rgb(&theme.palette(mode).accent).unwrap_or((0.5, 0.5, 0.5));
+        self.wave.set(WaveLook {
+            style: theme.waveform.style,
+            color,
+        });
+        self.waveform
+            .set_content_width(i32::from(theme.waveform.width));
+        self.waveform
+            .set_content_height(i32::from(theme.waveform.height));
+        self.waveform.set_visible(theme.show.waveform);
+        self.telemetry_label.set_visible(theme.show.timer);
+        self.profile_btn.set_visible(theme.show.profile);
+        self.settings_btn.set_visible(theme.show.settings);
+        self.quit_btn.set_visible(theme.show.quit);
+        self.status_tab.set_visible(theme.show.status);
+        self.stack.set_spacing(i32::from(theme.shape.gap));
+        let (first, last): (&GtkBox, &GtkBox) = if theme.shape.preview_below {
+            (&self.status_tab, &self.preview_box)
+        } else {
+            (&self.preview_box, &self.status_tab)
+        };
+        self.stack.reorder_child_after(first, None::<&GtkBox>);
+        self.stack.reorder_child_after(&self.root_box, Some(first));
+        self.stack.reorder_child_after(last, Some(&self.root_box));
         self.waveform.queue_draw();
     }
 
@@ -412,6 +499,7 @@ impl PillWidgets {
         }
 
         match style {
+            PreviewStyle::Theme => {}
             PreviewStyle::Editorial => self.preview_label.add_css_class("flair-editorial"),
             PreviewStyle::Terminal => self.preview_label.add_css_class("flair-terminal"),
             PreviewStyle::Typewriter => self.preview_label.add_css_class("flair-typewriter"),

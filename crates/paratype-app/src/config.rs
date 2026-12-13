@@ -29,7 +29,9 @@ pub enum PillPosition {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreviewStyle {
+    /// The HUD theme's own preview font.
     #[default]
+    Theme,
     Editorial,
     Terminal,
     Typewriter,
@@ -87,6 +89,8 @@ pub struct AppConfig {
     pub min_audio_secs: f32,
     pub min_peak_rms: f32,
     pub theme: ThemeMode,
+    /// HUD theme id: a file stem under `themes/`.
+    pub hud_theme: String,
     pub pill_position: PillPosition,
     pub live_preview: bool,
     pub preview_style: PreviewStyle,
@@ -148,9 +152,10 @@ impl Default for AppConfig {
             min_audio_secs: 0.25,
             min_peak_rms: 0.004,
             theme: ThemeMode::Dark,
+            hud_theme: crate::theme::DEFAULT_THEME.to_string(),
             pill_position: PillPosition::Bottom,
             live_preview: true,
-            preview_style: PreviewStyle::Editorial,
+            preview_style: PreviewStyle::Theme,
             preview_size: PreviewSize::Standard,
             preview_prefix: String::new(),
             status_timeout_secs: default_status_timeout_secs(),
