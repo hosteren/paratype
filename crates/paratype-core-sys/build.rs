@@ -19,13 +19,12 @@ fn main() {
         "cargo:rerun-if-changed={}",
         core_dir.join("include/paratype_core.h").display()
     );
-    println!(
-        "cargo:rerun-if-changed={}",
-        core_dir.join("src/paratype_core.cpp").display()
-    );
+    for dir in ["src", "parakeet", "bonsai", "whisper"] {
+        println!("cargo:rerun-if-changed={}", core_dir.join(dir).display());
+    }
 
-    let lib_so = build_dir.join("libparatype_core.so");
-    if !lib_so.exists() {
+    // Configure once; always run the (incremental) build so C++ edits are never stale.
+    if !build_dir.join("CMakeCache.txt").exists() {
         let cfg_status = Command::new("cmake")
             .args([
                 "-S",
@@ -39,17 +38,16 @@ fn main() {
             .status()
             .expect("failed to invoke cmake; install cmake and ninja-build");
         assert!(cfg_status.success(), "cmake configure failed");
-
-        let build_status = Command::new("cmake")
-            .args([
-                "--build",
-                build_dir.to_str().expect("utf-8 build path"),
-                "--parallel",
-            ])
-            .status()
-            .expect("failed to invoke cmake --build");
-        assert!(build_status.success(), "cmake build failed");
     }
+    let build_status = Command::new("cmake")
+        .args([
+            "--build",
+            build_dir.to_str().expect("utf-8 build path"),
+            "--parallel",
+        ])
+        .status()
+        .expect("failed to invoke cmake --build");
+    assert!(build_status.success(), "cmake build failed");
 
     println!("cargo:rustc-link-search=native={}", build_dir.display());
     println!("cargo:rustc-link-lib=dylib=paratype_core");

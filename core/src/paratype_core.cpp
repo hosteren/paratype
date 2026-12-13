@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -96,6 +97,31 @@ std::string wrap_single_nbest_json(const std::string& text, int beam_size) {
     return std::string("{\"beam_size\":") + std::to_string(beam_size) +
            ",\"hypotheses\":[{\"text\":\"" + json_escape(text) +
            "\",\"score\":0.0,\"normalized_score\":0.0}]}";
+}
+
+// Parakeet (FastConformer + TDT) can decode a whole utterance as blank when the
+// lead-in is (near) digital silence, which noise-suppressed and Bluetooth mics
+// produce. A fixed-seed TPDF dither of ~1e-4 RMS (-80 dBFS) gives the mel
+// front end a noise floor without audibly changing speech.
+void dither_pcm(float* samples, int n_samples) {
+    constexpr float kAmplitude = 2.45e-4f;
+    uint32_t state = 0x9E3779B9u;
+    auto uniform = [&state]() {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return static_cast<float>(state >> 8) * (1.0f / 16777216.0f);
+    };
+    for (int i = 0; i < n_samples; ++i) {
+        const float a = uniform();
+        samples[i] += (a - uniform()) * kAmplitude;
+    }
+}
+
+std::vector<float> dithered_copy(const float* samples, int n_samples) {
+    std::vector<float> out(samples, samples + n_samples);
+    dither_pcm(out.data(), n_samples);
+    return out;
 }
 
 std::string trim_ascii(std::string s) {
@@ -198,6 +224,12 @@ bool transcribe_whisper_16k(struct whisper_context* wctx,
 }
 
 } // namespace
+
+void paratype_core_dither_pcm(float* samples, int n_samples) {
+    if (samples && n_samples > 0) {
+        dither_pcm(samples, n_samples);
+    }
+}
 
 const char* paratype_core_version(void) {
     return "0.1.0-ggml";
@@ -355,6 +387,8 @@ paratype_result_t paratype_core_transcribe_pcm_prompt(paratype_engine_t* engine,
         return res;
     }
 
+    const std::vector<float> pcm = dithered_copy(samples, n_samples);
+    samples = pcm.data();
     char* text = parakeet_capi_transcribe_pcm_lang(
         engine->ctx, samples, n_samples, sample_rate, 0, lang);
     if (!text && lang && lang[0] != '\0') {
@@ -422,6 +456,8 @@ paratype_result_t paratype_core_transcribe_pcm_nbest_prompt_json(paratype_engine
         return res;
     }
 
+    const std::vector<float> pcm = dithered_copy(samples, n_samples);
+    samples = pcm.data();
     char* json = parakeet_capi_transcribe_pcm_nbest_json(
         engine->ctx, samples, n_samples, sample_rate, beam_size, nbest, 1, lang);
     if (!json && lang && lang[0] != '\0') {
@@ -483,51 +519,17 @@ paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
         return res;
     }
 
-    auto t0 = std::chrono::steady_clock::now();
-    if (engine->backend == AsrBackend::Whisper) {
-        pk::Audio audio;
-        if (!pk::load_audio_16k_mono(wav_path, audio)) {
-            res.transcribe_ms = elapsed_ms(t0);
-            res.error = dup_cstr("failed to load WAV file");
-            res.code = 2;
-            return res;
-        }
-        std::string text;
-        std::string err;
-        if (!transcribe_whisper_16k(
-                engine->wctx,
-                audio.samples.data(),
-                static_cast<int>(audio.samples.size()),
-                audio.sample_rate,
-                lang,
-                nullptr,
-                text,
-                err)) {
-            res.transcribe_ms = elapsed_ms(t0);
-            res.error = dup_cstr(err.c_str());
-            res.code = 2;
-            return res;
-        }
-        res.transcribe_ms = elapsed_ms(t0);
-        res.text = dup_cstr(text.c_str());
-        res.code = 0;
-        return res;
-    }
-
-    char* text = parakeet_capi_transcribe_path_lang(
-        engine->ctx, wav_path, 0, lang);
-    res.transcribe_ms = elapsed_ms(t0);
-
-    if (!text) {
-        const char* err = parakeet_capi_last_error(engine->ctx);
-        res.error = dup_cstr((err && err[0]) ? err : "transcription failed");
+    pk::Audio audio;
+    if (!pk::load_audio_16k_mono(wav_path, audio)) {
+        res.error = dup_cstr("failed to load WAV file");
         res.code = 2;
         return res;
     }
-
-    res.text = text;
-    res.code = 0;
-    return res;
+    return paratype_core_transcribe_pcm(engine,
+                                        audio.samples.data(),
+                                        static_cast<int>(audio.samples.size()),
+                                        audio.sample_rate,
+                                        lang);
 }
 
 void paratype_core_free_string(char* s) {

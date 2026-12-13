@@ -32,6 +32,7 @@ struct ParatypeResultRaw {
 
 extern "C" {
     fn paratype_core_version() -> *const c_char;
+    fn paratype_core_dither_pcm(samples: *mut c_float, n_samples: c_int);
     fn paratype_core_engine_backend(engine: *const ParatypeEngineOpaque) -> *const c_char;
     fn paratype_core_set_whisper_params(beam_size: c_int, temperature_inc: c_float);
     fn paratype_core_open(
@@ -165,6 +166,12 @@ pub fn version() -> &'static str {
         return "unknown";
     }
     unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("unknown")
+}
+
+/// Adds the same fixed-seed noise floor the core applies to Parakeet input.
+pub fn dither_pcm(samples: &mut [f32]) {
+    let n = c_int::try_from(samples.len()).unwrap_or(c_int::MAX);
+    unsafe { paratype_core_dither_pcm(samples.as_mut_ptr(), n) };
 }
 
 pub fn set_whisper_params(beam_size: u8, temperature_inc: f32) {
@@ -603,6 +610,19 @@ mod tests {
         set_whisper_params(1, 0.0);
         set_whisper_params(5, 0.2);
         set_whisper_params(1, 0.0);
+    }
+
+    #[test]
+    fn dither_lifts_digital_silence_without_audible_change() {
+        let mut silence = vec![0.0f32; 16_000];
+        dither_pcm(&mut silence);
+        let rms = (silence.iter().map(|s| s * s).sum::<f32>() / 16_000.0).sqrt();
+        assert!((5e-5..2e-4).contains(&rms), "rms={rms}");
+        assert!(silence.iter().all(|s| s.abs() < 3e-4));
+
+        let mut again = vec![0.0f32; 16_000];
+        dither_pcm(&mut again);
+        assert_eq!(silence, again, "dither must be deterministic");
     }
 
     #[test]

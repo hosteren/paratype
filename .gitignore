@@ -23,3 +23,7 @@ secrets/
 *.key
 *.pem
 config.local.toml
+
+# Local code-graph output (graphify)
+/graphify-out/
+__pycache__/

@@ -17,6 +17,10 @@ typedef struct paratype_result {
 /* Human-readable version and build info. Static string; do not free. */
 const char* paratype_core_version(void);
 
+/* Add a fixed-seed ~-80 dBFS noise floor in place. Applied internally to all
+   Parakeet input; exposed for tests. */
+void paratype_core_dither_pcm(float* samples, int n_samples);
+
 /* Load a GGUF Parakeet model into an opaque engine handle. Returns NULL on error. */
 paratype_engine_t* paratype_core_open(const char* gguf_path,
                                       double* out_load_ms,
