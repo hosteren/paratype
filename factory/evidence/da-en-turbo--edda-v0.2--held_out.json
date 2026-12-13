@@ -1,0 +1,55 @@
+{
+  "clips": 1577,
+  "date": "2026-12-13",
+  "failed": 0,
+  "inputs": {
+    "data": {
+      "dataset": "google/fleurs",
+      "held_out": "test",
+      "limit": 0,
+      "locales": {
+        "da": "da_dk",
+        "en": "en_us"
+      },
+      "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+      "split": "held_out",
+      "tune": "dev"
+    },
+    "engine": "405806607d94cea2a7051ef82fc58389d625ac31b3c0e81919ba586621a0c4e8",
+    "merge_script": "eda34664ae07ebcf613cf972b793bc563da13e375edaae5b9954302210eba1e5",
+    "parents": [
+      "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+      "5a2b2ccf98e3bd45b70b7aa46457d910f5788fcb2bc2f0ef643487cc5ce629d9"
+    ],
+    "quantisation": "q5_0",
+    "variant": {
+      "method": "parent",
+      "parent": {
+        "name": "edda-v0.2",
+        "sha256": "5a2b2ccf98e3bd45b70b7aa46457d910f5788fcb2bc2f0ef643487cc5ce629d9",
+        "url": "https://huggingface.co/emillykkegrann/edda-v0.2-GGML/resolve/a0b269db8f95e94a483a913e36ae1420e58d6819/ggml-edda-v0.2-f16.bin"
+      }
+    }
+  },
+  "loops": 10,
+  "model_sha256": "75bd9abd0d328872cacb0f36e9444775cc46d9976bf64f69443e74265ac0add1",
+  "name": "edda-v0.2",
+  "split": "held_out",
+  "wer": {
+    "all": {
+      "errors": 10129,
+      "wer": 29.26695368256812,
+      "words": 34609
+    },
+    "da": {
+      "errors": 1511,
+      "wer": 7.506209637357179,
+      "words": 20130
+    },
+    "en": {
+      "errors": 8618,
+      "wer": 59.52068513018855,
+      "words": 14479
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "clips": 1577,
+  "date": "2026-12-13",
+  "failed": 0,
+  "inputs": {
+    "data": {
+      "dataset": "google/fleurs",
+      "held_out": "test",
+      "limit": 0,
+      "locales": {
+        "da": "da_dk",
+        "en": "en_us"
+      },
+      "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+      "split": "held_out",
+      "tune": "dev"
+    },
+    "engine": "405806607d94cea2a7051ef82fc58389d625ac31b3c0e81919ba586621a0c4e8",
+    "merge_script": "eda34664ae07ebcf613cf972b793bc563da13e375edaae5b9954302210eba1e5",
+    "parents": [
+      "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+      "5a2b2ccf98e3bd45b70b7aa46457d910f5788fcb2bc2f0ef643487cc5ce629d9"
+    ],
+    "quantisation": "q5_0",
+    "variant": {
+      "decoder_alpha": 0.15,
+      "density": 0.6,
+      "encoder_alpha": 0.6,
+      "method": "slerp",
+      "seed": 42
+    }
+  },
+  "loops": 0,
+  "model_sha256": "4703febffa1152c86a07b66f40e9624a8ff0f0d14948778d71973058eda9c132",
+  "name": "slerp-enc60-dec15",
+  "split": "held_out",
+  "wer": {
+    "all": {
+      "errors": 2633,
+      "wer": 7.607847669681297,
+      "words": 34609
+    },
+    "da": {
+      "errors": 1667,
+      "wer": 8.281172379533036,
+      "words": 20130
+    },
+    "en": {
+      "errors": 966,
+      "wer": 6.671731473168037,
+      "words": 14479
+    }
+  }
+}

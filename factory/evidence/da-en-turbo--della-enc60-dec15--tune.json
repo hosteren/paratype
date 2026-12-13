@@ -1,0 +1,54 @@
+{
+  "clips": 789,
+  "date": "2026-12-13",
+  "failed": 0,
+  "inputs": {
+    "data": {
+      "dataset": "google/fleurs",
+      "held_out": "test",
+      "limit": 0,
+      "locales": {
+        "da": "da_dk",
+        "en": "en_us"
+      },
+      "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+      "split": "tune",
+      "tune": "dev"
+    },
+    "engine": "405806607d94cea2a7051ef82fc58389d625ac31b3c0e81919ba586621a0c4e8",
+    "merge_script": "eda34664ae07ebcf613cf972b793bc563da13e375edaae5b9954302210eba1e5",
+    "parents": [
+      "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+      "5a2b2ccf98e3bd45b70b7aa46457d910f5788fcb2bc2f0ef643487cc5ce629d9"
+    ],
+    "quantisation": "q5_0",
+    "variant": {
+      "decoder_alpha": 0.15,
+      "density": 0.6,
+      "encoder_alpha": 0.6,
+      "method": "della",
+      "seed": 42
+    }
+  },
+  "loops": 0,
+  "model_sha256": "23f701d58e68e69b0b25a6368599252fe4537f9d06392029dca8d199e7ded2c1",
+  "name": "della-enc60-dec15",
+  "split": "tune",
+  "wer": {
+    "all": {
+      "errors": 1272,
+      "wer": 7.821916123478047,
+      "words": 16262
+    },
+    "da": {
+      "errors": 671,
+      "wer": 8.368670491394363,
+      "words": 8018
+    },
+    "en": {
+      "errors": 601,
+      "wer": 7.290150412421155,
+      "words": 8244
+    }
+  }
+}
