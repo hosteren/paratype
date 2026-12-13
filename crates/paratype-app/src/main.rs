@@ -847,7 +847,9 @@ fn run_pipeline(
             let pack =
                 build_flow_prompt_pack_for_text(cfg.flow.mode, &cfg.preferred_languages, &hyp_refs);
             let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
-            match flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, 256) {
+            let raw_words = alias_fallback.split_whitespace().count();
+            let max_tokens = (raw_words * 3 + 24).clamp(24, 256) as i32;
+            match flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, max_tokens) {
                 Ok(out) => {
                     let decision = verify_llm_output(&hyp_refs, &out.text, cfg.flow.mode);
                     eprintln!(

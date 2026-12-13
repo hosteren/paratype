@@ -13,10 +13,12 @@ Downloads local GGML/GGUF ASR and Flow models into ~/.cache/paratype/models/:
   --edda-q5        danish-foundation-models/edda-v0.2 Q5_0 GGML (~574 MB, #1 Danish Whisper turbo)
   --edda-q8        danish-foundation-models/edda-v0.2 Q8_0 GGML (~874 MB, near-lossless Danish)
   --ekko           RyeAI/ekko-v1-tiny Q5_0 GGUF (~135 MB, ultra-fast Danish RNN-T)
-  --whisper-turbo  whisper-large-v3-turbo Q5_0 GGML (~574 MB, 99 languages)
-  --bonsai         prism-ml/Ternary-Bonsai-2-2B Q2_0 GGUF (~521 MiB, ultra-fast Flow)
-  --bonsai-8b-q1   prism-ml/Bonsai-8B Q1_0 GGUF (~1.1 GiB, 1-bit Flow winner)
-  --munin-9b       mradermacher/munin-qwen3.5-9B Q4_K_M (~5.4 GiB, 100% EN+DA Flow)
+  --whisper-turbo  whisper-large-v3-turbo Q5_0 GGML (~574 MB, 99 languages, 6.67% E2E WER w/ Qwen3.5-9B)
+  --qwen35-9b      unsloth/Qwen3.5-9B Q4_K_M GGUF (~5.4 GiB, #1 EN+DA E2E quality: 6.18% WER)
+  --qwen35-4b      unsloth/Qwen3.5-4B Q4_K_M GGUF (~2.6 GiB, #1 fast / 4 GiB VRAM Flow: 7.17–7.42% E2E WER)
+  --bonsai         prism-ml/Ternary-Bonsai-2-2B Q2_0 GGUF (~521 MiB, ultra-lightweight ternary Flow)
+  --bonsai-8b-q1   prism-ml/Bonsai-8B Q1_0 GGUF (~1.1 GiB, 1-bit Flow)
+  --munin-9b       mradermacher/munin-qwen3.5-9B Q4_K_M (~5.5 GiB, Nordic-tuned)
   --all-danish     Fetch both --edda-q5 and --ekko
   -h, --help       Show this help
 EOF
@@ -58,6 +60,12 @@ while [[ $# -gt 0 ]]; do
       ;;
     --whisper-turbo)
       fetch_model "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin" "ggml-large-v3-turbo-q5_0.bin"
+      ;;
+    --qwen35-9b)
+      fetch_model "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf" "Qwen3.5-9B-Q4_K_M.gguf"
+      ;;
+    --qwen35-4b)
+      fetch_model "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf" "Qwen3.5-4B-Q4_K_M.gguf"
       ;;
     --bonsai)
       fetch_model "https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-Q2_0.gguf" "Ternary-Bonsai-2-2B-Q2_0.gguf"

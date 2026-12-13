@@ -6,12 +6,21 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
 namespace bonsai {
 
 namespace {
+
+std::once_flag g_ggml_backends_once;
+
+bool read_bool_kv(const struct gguf_context* gguf, const char* key, bool fallback) {
+    const int64_t k = gguf_find_key(gguf, key);
+    if (k < 0 || gguf_get_kv_type(gguf, k) != GGUF_TYPE_BOOL) return fallback;
+    return gguf_get_val_bool(gguf, k);
+}
 
 std::string read_str_kv(const struct gguf_context* gguf, const char* key, const char* fallback) {
     const int64_t k = gguf_find_key(gguf, key);
@@ -126,7 +135,7 @@ bool Model::load(const char* gguf_path, std::string& err) {
         return false;
     }
 
-    ggml_backend_load_all();
+    std::call_once(g_ggml_backends_once, ggml_backend_load_all);
     if (!init_backend(*this, err)) {
         return false;
     }
@@ -199,6 +208,18 @@ bool Model::load(const char* gguf_path, std::string& err) {
     hp.has_hadamard = (sign_key >= 0);
     if (hp.has_hadamard) {
         hp.hadamard_block_size = read_i32_kv(gguf, "prism.hadamard.block_size", 512);
+        hp.gdn_v_grouped = read_bool_kv(gguf, "prism.hadamard.gdn_v_grouped", false);
+        const int64_t wnames_key = gguf_find_key(gguf, "prism.hadamard.weight_names");
+        if (wnames_key >= 0 && gguf_get_arr_type(gguf, wnames_key) == GGUF_TYPE_STRING) {
+            const size_t nwn = gguf_get_arr_n(gguf, wnames_key);
+            for (size_t wi = 0; wi < nwn; ++wi) {
+                const char* wn = gguf_get_arr_str(gguf, wnames_key, wi);
+                if (wn) hadamard_weights.emplace(wn);
+            }
+        }
+        if (read_bool_kv(gguf, "prism.hadamard.tied_output", false)) {
+            hadamard_weights.emplace("token_embd.weight");
+        }
         const int64_t widths_key = gguf_find_key(gguf, "prism.hadamard.sign_widths");
         if (widths_key >= 0 && gguf_get_arr_n(gguf, widths_key) > 0) {
             const size_t nw = gguf_get_arr_n(gguf, widths_key);
@@ -361,6 +382,13 @@ bool Model::load(const char* gguf_path, std::string& err) {
     }
 
     return true;
+}
+
+bool Model::is_hadamard_weight(const struct ggml_tensor* t) const {
+    if (!hp.has_hadamard || !t) return false;
+    if (hadamard_weights.empty()) return true;
+    const char* name = ggml_get_name(t);
+    return name && hadamard_weights.find(name) != hadamard_weights.end();
 }
 
 } // namespace bonsai

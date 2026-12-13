@@ -95,7 +95,7 @@ std::vector<std::string> pretokenize(const std::string& text) {
         } else if (is_ascii_digit(c)) {
             // Qwen3.5 splits numbers into single digits (matching \p{N} style or short runs).
             ++i;
-            chunks.push_back(text.substr(start, 1));
+            chunks.push_back(text.substr(start, i - start));
         } else {
             ++i;
             while (i < n) {
@@ -379,19 +379,7 @@ std::string Tokenizer::decode_token(int32_t id) const {
                 return std::string(1, static_cast<char>(byte_val));
             }
         }
-        static constexpr const char kSpmSpace[] = "\xE2\x96\x81";
-        std::string out;
-        out.reserve(piece.size());
-        for (size_t i = 0; i < piece.size();) {
-            if (i + 3 <= piece.size() && std::memcmp(&piece[i], kSpmSpace, 3) == 0) {
-                out.push_back(' ');
-                i += 3;
-            } else {
-                out.push_back(piece[i]);
-                ++i;
-            }
-        }
-        return out;
+        return piece;
     }
     std::string raw_bytes;
     for (const auto& ch : split_utf8_chars(vocab_[id])) {
@@ -406,11 +394,26 @@ std::string Tokenizer::decode_token(int32_t id) const {
 }
 
 std::string Tokenizer::decode_tokens(const std::vector<int32_t>& ids) const {
-    std::string out;
+    std::string raw;
     for (int32_t id : ids) {
-        out.append(decode_token(id));
+        raw.append(decode_token(id));
     }
-    if (kind_ == TokenizerKind::SentencePiece && !out.empty() && out[0] == ' ') {
+    if (kind_ != TokenizerKind::SentencePiece) {
+        return raw;
+    }
+    static constexpr const char kSpmSpace[] = "\xE2\x96\x81";
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size();) {
+        if (i + 3 <= raw.size() && std::memcmp(&raw[i], kSpmSpace, 3) == 0) {
+            out.push_back(' ');
+            i += 3;
+        } else {
+            out.push_back(raw[i]);
+            ++i;
+        }
+    }
+    if (!out.empty() && out[0] == ' ') {
         out.erase(out.begin());
     }
     return out;

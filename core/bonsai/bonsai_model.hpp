@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace bonsai {
@@ -23,6 +24,7 @@ enum class Arch {
 struct HParams {
     Arch arch = Arch::Qwen35;
     bool has_hadamard = false;
+    bool gdn_v_grouped = false;
 
     int n_layers = 24;
     int n_embd = 2048;
@@ -97,11 +99,13 @@ struct Model {
     struct ggml_tensor* output_weight = nullptr;
     struct ggml_tensor* hadamard_blk = nullptr; // [block_size, block_size]
     std::unordered_map<int, struct ggml_tensor*> signs_by_width;
+    std::unordered_set<std::string> hadamard_weights;
 
     std::vector<LayerWeights> layers;
 
     ~Model();
     bool load(const char* gguf_path, std::string& err);
+    bool is_hadamard_weight(const struct ggml_tensor* t) const;
 };
 
 } // namespace bonsai

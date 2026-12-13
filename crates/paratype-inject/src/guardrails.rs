@@ -344,7 +344,7 @@ fn max_word_overlap_ratio(raw_hypotheses: &[&str], cleaned_words: &[String]) -> 
 pub fn verify_llm_output(
     raw_hypotheses: &[&str],
     llm_raw_out: &str,
-    _mode: CleanupMode,
+    mode: CleanupMode,
 ) -> GuardrailDecision {
     let fallback = raw_hypotheses
         .first()
@@ -381,6 +381,8 @@ pub fn verify_llm_output(
         "here's the cleaned",
         "sure, here",
         "certainly,",
+        "her er en vittighed",
+        "jeg kan ikke",
     ] {
         if cleaned_lower.starts_with(bad) && !raw_lower.starts_with(bad) {
             return GuardrailDecision {
@@ -451,7 +453,23 @@ pub fn verify_llm_output(
         };
     }
 
-    if raw_words.len() >= 4 && cleaned_words.len() >= 4 && overlap < min_overlap {
+    if mode != CleanupMode::Code
+        && fallback.ends_with('?')
+        && !cleaned.ends_with('?')
+        && !has_self_correction_cue(&fallback)
+    {
+        return GuardrailDecision {
+            text: fallback,
+            accepted_llm: false,
+            reason: "question_answered",
+        };
+    }
+
+    if mode != CleanupMode::Code
+        && raw_words.len() >= 4
+        && cleaned_words.len() >= 4
+        && overlap < min_overlap
+    {
         return GuardrailDecision {
             text: fallback,
             accepted_llm: false,
@@ -638,6 +656,21 @@ mod tests {
             CleanupMode::Clean,
         );
         assert!(d_ok_da.accepted_llm);
+
+        let d_q = verify_llm_output(
+            &["Hvad er hovedstaden i Frankrig?"],
+            "Hovedstaden i Frankrig er Paris.",
+            CleanupMode::Clean,
+        );
+        assert!(!d_q.accepted_llm);
+        assert_eq!(d_q.reason, "question_answered");
+
+        let d_code = verify_llm_output(
+            &["docker compose dash f docker dash compose dot yml up dash d"],
+            "docker-compose -f docker-compose.yml up -d",
+            CleanupMode::Code,
+        );
+        assert!(d_code.accepted_llm);
     }
 
     #[test]

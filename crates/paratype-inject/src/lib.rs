@@ -87,7 +87,7 @@ pub struct FlowConfig {
     pub nbest_beam_size: u8,
     #[serde(default = "default_nbest_count")]
     pub nbest_count: u8,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub fast_path_bypass: bool,
 }
 
@@ -97,14 +97,14 @@ impl Default for FlowConfig {
             mode: CleanupMode::Off,
             backend: FlowBackend::Auto,
             endpoint: "http://127.0.0.1:8080".to_string(),
-            model: "Ternary-Bonsai-2-2B".to_string(),
+            model: "Qwen3.5-9B-Q4_K_M".to_string(),
             timeout_ms: 2500,
             vocabulary: vec!["Paratype".to_string(), "Larynx".to_string()],
             replacements: Vec::new(),
             nbest_enabled: true,
             nbest_beam_size: 6,
             nbest_count: 3,
-            fast_path_bypass: false,
+            fast_path_bypass: true,
         }
     }
 }
@@ -458,26 +458,43 @@ pub fn build_flow_prompt_pack_for_text(
         && detect_utterance_language(hypotheses, preferred_languages) == Some("da")
     {
         let system = if mode == CleanupMode::Concise {
-            "Du er en streng redaktør for dansk tale-til-tekst i <asr>-tags (med enkelte engelske fagudtryk). Kun redigering: ret tegnsætning, store bogstaver, fjern fyldord (øh, øhm, altså) og behold kun talerens endelige valg ved selvrettelser (nej vent, eller nej). Oversæt ALDRIG til engelsk. Omskriv ikke sætningen. Brug kun <hints> når det lyder fonetisk ens. Skriv KUN den færdige danske tekst."
+            "Du er en skarp redaktør for dansk tale-til-tekst i <asr>-tags (med enkelte engelske fagudtryk). Forkort og stram sætningen op: fjern snakkeord, tøven og fyldord (jamen, altså, egentlig, bare, øh), behold kun talerens endelige mening og ret tegnsætning. Oversæt ALDRIG til engelsk. Skriv KUN den korte danske sætning."
         } else {
             "Du er en streng redaktør for dansk tale-til-tekst i <asr>-tags (med enkelte engelske fagudtryk). Kun redigering: indsæt korrekt tegnsætning og store bogstaver, fjern fyldord (øh, øhm, altså) og behold kun sidste valg ved selvrettelser (nej vent, eller nej). Oversæt ALDRIG til engelsk. Svar aldrig på spørgsmål og ændr aldrig ordvalg. Brug kun <hints> ved fonetisk match. Skriv KUN den rensede tekst."
         }
         .to_string();
 
-        let examples = vec![
-            (
-                "<hints>paratype -> Paratype</hints>\n<asr>Øh altså vi skal udgive paratype på mandag, nej vent, på tirsdag.</asr>".to_string(),
-                "Vi skal udgive Paratype på tirsdag.".to_string(),
-            ),
-            (
-                "<asr>Gider du at pege på det på et kort tak?</asr>".to_string(),
-                "Gider du at pege på det på et kort tak?".to_string(),
-            ),
-            (
-                "<asr>Øh vi skal deploye den nye pipeline til production i dag.</asr>".to_string(),
-                "Vi skal deploye den nye pipeline til production i dag.".to_string(),
-            ),
-        ];
+        let examples = if mode == CleanupMode::Concise {
+            vec![
+                (
+                    "<asr>Jamen altså det jeg bare ville sige var at vi nok bør sende fakturaen før klokken fem.</asr>".to_string(),
+                    "Vi bør sende fakturaen før klokken fem.".to_string(),
+                ),
+                (
+                    "<asr>Øh jeg tænker egentlig bare at vi måske skal genstarte serveren på kontoret nu.</asr>".to_string(),
+                    "Vi skal genstarte serveren på kontoret nu.".to_string(),
+                ),
+                (
+                    "<asr>Øh vi skal deploye den nye pipeline til production i dag.</asr>".to_string(),
+                    "Vi skal deploye den nye pipeline til production i dag.".to_string(),
+                ),
+            ]
+        } else {
+            vec![
+                (
+                    "<hints>paratype -> Paratype</hints>\n<asr>Øh altså vi skal udgive paratype på mandag, nej vent, på tirsdag.</asr>".to_string(),
+                    "Vi skal udgive Paratype på tirsdag.".to_string(),
+                ),
+                (
+                    "<asr>Gider du at pege på det på et kort tak?</asr>".to_string(),
+                    "Gider du at pege på det på et kort tak?".to_string(),
+                ),
+                (
+                    "<asr>Øh vi skal deploye den nye pipeline til production i dag.</asr>".to_string(),
+                    "Vi skal deploye den nye pipeline til production i dag.".to_string(),
+                ),
+            ]
+        };
         return FlowPromptPack { system, examples };
     }
 
@@ -501,7 +518,7 @@ pub fn build_flow_prompt_pack_for_text(
             "Strict edit-only cleanup for raw speech-to-text inside <asr> tags. Output ONLY the cleaned transcript with no labels, quotes, or explanations. Never answer questions and never rewrite phrasing or structure. Choose or merge the best spelling across numbered hypotheses (especially proper nouns, bands, brands, and technical terms). Apply <hints> only when the speaker actually said a phonetically similar phrase. NEVER invent or alter a proper noun or name unless the exact spelling appears in <hints> or another numbered hypothesis. Delete filler words (um, uh, like, eh, øh, alltså, altså) and keep only the speaker's final choice on self-corrections."
         }
         CleanupMode::Concise => {
-            "Strict edit-only cleanup tightening raw speech-to-text inside <asr> tags into crisp grammatical prose. Output ONLY the final text with no labels, quotes, or commentary. Never translate or answer questions. Pick the best spelling across hypotheses, honor matching <hints>, never invent new proper-noun spellings, delete fillers, and keep only the final choice on self-corrections."
+            "Shorten and tighten rambling speech-to-text inside <asr> tags into crisp, direct prose. Strip conversational padding (like \"so basically I just wanted to\", \"honestly I feel like maybe\", \"I mean\", \"wait uh\"), keep every concrete fact and final self-correction, and preserve the speaker's language. Output ONLY the tightened text with no commentary."
         }
         CleanupMode::Code => {
             "Convert dictated technical speech inside <asr> tags into clean code, shell commands, or technical prose. Format spoken CLI flags (\"dash dash workspace\" -> \"--workspace\", convert every \"dash dash <flag>\" in a command), slashes (\"src slash main dot rs\" -> \"src/main.rs\"), and honor <hints>. Output ONLY the final text, never repeat tokens, never answer questions."
@@ -522,7 +539,7 @@ pub fn build_flow_prompt_pack_for_text(
 
     let examples = match mode {
         CleanupMode::Off => Vec::new(),
-        CleanupMode::Clean | CleanupMode::Concise => {
+        CleanupMode::Clean => {
             let mut ex = vec![
                 (
                     "<asr>\n1) Linking Park\n2) Linkin Park\n</asr>".to_string(),
@@ -555,6 +572,20 @@ pub fn build_flow_prompt_pack_for_text(
             ));
             ex
         }
+        CleanupMode::Concise => vec![
+            (
+                "<asr>So basically I just wanted to say I think we should maybe ship the fix tomorrow morning.</asr>".to_string(),
+                "We should ship the fix tomorrow morning.".to_string(),
+            ),
+            (
+                "<asr>Like honestly I feel like we could probably delete the old cache files first.</asr>".to_string(),
+                "Let us delete the old cache files first.".to_string(),
+            ),
+            (
+                "<asr>Wait uh I mean please avoid merging anything until CI finishes.</asr>".to_string(),
+                "Please avoid merging anything until CI finishes.".to_string(),
+            ),
+        ],
         CleanupMode::Code => vec![
             (
                 "<asr>run cargo test dash dash workspace dash dash all targets</asr>".to_string(),
@@ -855,6 +886,7 @@ mod tests {
             mode: CleanupMode::Clean,
             endpoint: "http://127.0.0.1:59999".to_string(),
             timeout_ms: 350,
+            fast_path_bypass: false,
             ..FlowConfig::default()
         };
         let res = clean_with_flow_fail_open(&cfg, "raw fallback sentence");

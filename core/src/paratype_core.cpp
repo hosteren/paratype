@@ -124,11 +124,34 @@ bool transcribe_whisper_16k(struct whisper_context* wctx,
         pcm_len = static_cast<int>(buf.size());
     }
 
-    whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
-    wp.beam_search.beam_size = 5;
+    int beam_size = 1;
+    if (const char* b_env = std::getenv("PARATYPE_WHISPER_BEAM_SIZE")) {
+        const int parsed = std::atoi(b_env);
+        if (parsed >= 1 && parsed <= 10) {
+            beam_size = parsed;
+        }
+    }
+    whisper_full_params wp = whisper_full_default_params(
+        (beam_size <= 1) ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
+    if (beam_size <= 1) {
+        wp.greedy.best_of = 1;
+    } else {
+        wp.beam_search.beam_size = beam_size;
+    }
+    wp.temperature_inc = 0.0f;
+    if (const char* ti_env = std::getenv("PARATYPE_WHISPER_TEMP_INC")) {
+        wp.temperature_inc = std::strtof(ti_env, nullptr);
+    }
+    if (const char* ns_env = std::getenv("PARATYPE_WHISPER_NO_SPEECH_THOLD")) {
+        wp.no_speech_thold = std::strtof(ns_env, nullptr);
+    }
+    if (const char* et_env = std::getenv("PARATYPE_WHISPER_ENTROPY_THOLD")) {
+        wp.entropy_thold = std::strtof(et_env, nullptr);
+    }
     wp.no_timestamps = true;
     wp.no_context = true;
-    wp.single_segment = false;
+    const char* ss_env = std::getenv("PARATYPE_WHISPER_SINGLE_SEGMENT");
+    wp.single_segment = (ss_env && std::strcmp(ss_env, "1") == 0);
     wp.print_progress = false;
     wp.print_realtime = false;
     wp.print_special = false;

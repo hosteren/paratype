@@ -94,9 +94,9 @@ struct StateCache {
         for (int i = 0; i < hp.n_layers; ++i) {
             if (m.layers[i].is_full_attn) {
                 layers[i].k_cache = ggml_new_tensor_3d(
-                    ctx, GGML_TYPE_F32, hp.head_k_dim, hp.n_head_kv, kMaxSeqLen);
+                    ctx, GGML_TYPE_F16, hp.head_k_dim, hp.n_head_kv, kMaxSeqLen);
                 layers[i].v_cache = ggml_new_tensor_3d(
-                    ctx, GGML_TYPE_F32, hp.head_v_dim, hp.n_head_kv, kMaxSeqLen);
+                    ctx, GGML_TYPE_F16, hp.head_v_dim, hp.n_head_kv, kMaxSeqLen);
             } else {
                 layers[i].conv_state = ggml_new_tensor_2d(
                     ctx, GGML_TYPE_F32, conv_keep, inner_qkv);
@@ -136,10 +136,11 @@ struct StateCache {
 
 struct ggml_tensor* hadamard_fwd(struct ggml_context* ctx,
                                   const bonsai::Model& m,
+                                  const struct ggml_tensor* w,
                                   struct ggml_tensor* x,
                                   int width,
                                   int n_tokens) {
-    if (!m.hp.has_hadamard) return x;
+    if (!m.is_hadamard_weight(w)) return x;
     auto it = m.signs_by_width.find(width);
     if (it == m.signs_by_width.end()) return x;
     struct ggml_tensor* scaled = ggml_mul(ctx, x, it->second);
@@ -207,7 +208,6 @@ bool eval_step(const bonsai::Model& m,
         auto& ls = cache.layers[il];
 
         struct ggml_tensor* norm = ggml_mul(ctx, ggml_rms_norm(ctx, cur, eps), lw.attn_norm);
-        struct ggml_tensor* norm_rot = hadamard_fwd(ctx, m, norm, hp.n_embd, n_tokens);
 
         if (!lw.is_full_attn) {
             const int S = hp.ssm_state_size;
@@ -218,8 +218,12 @@ bool eval_step(const bonsai::Model& m,
             const int inner3 = 2 * qk_dim + v_dim;
             const int conv_keep = hp.ssm_conv_kernel - 1;
 
-            struct ggml_tensor* qkv = ggml_mul_mat(ctx, lw.attn_qkv, norm_rot);
-            struct ggml_tensor* gate = ggml_mul_mat(ctx, lw.attn_gate, norm_rot);
+            struct ggml_tensor* qkv_in = hadamard_fwd(ctx, m, lw.attn_qkv, norm, hp.n_embd, n_tokens);
+            struct ggml_tensor* gate_in = m.is_hadamard_weight(lw.attn_qkv) == m.is_hadamard_weight(lw.attn_gate)
+                ? qkv_in
+                : hadamard_fwd(ctx, m, lw.attn_gate, norm, hp.n_embd, n_tokens);
+            struct ggml_tensor* qkv = ggml_mul_mat(ctx, lw.attn_qkv, qkv_in);
+            struct ggml_tensor* gate = ggml_mul_mat(ctx, lw.attn_gate, gate_in);
             struct ggml_tensor* alpha = ggml_mul_mat(ctx, lw.ssm_alpha, norm);
             struct ggml_tensor* beta = ggml_sigmoid(ctx, ggml_mul_mat(ctx, lw.ssm_beta, norm));
             struct ggml_tensor* g = ggml_mul(
@@ -267,10 +271,15 @@ bool eval_step(const bonsai::Model& m,
 
             attn_out = ggml_mul(ctx, ggml_rms_norm(ctx, attn_out, eps), lw.ssm_norm);
             struct ggml_tensor* gate3 = ggml_silu(ctx, ggml_reshape_3d(ctx, gate, S, H_v, n_tokens));
-            attn_out = ggml_reshape_2d(ctx, ggml_cont(ctx, ggml_mul(ctx, attn_out, gate3)),
-                                       v_dim, n_tokens);
+            struct ggml_tensor* gated = ggml_cont(ctx, ggml_mul(ctx, attn_out, gate3));
+            if (hp.gdn_v_grouped && H_v > H_qk && m.is_hadamard_weight(lw.ssm_out)) {
+                const int rep = H_v / H_qk;
+                struct ggml_tensor* x4 = ggml_reshape_4d(ctx, gated, S, H_qk, rep, n_tokens);
+                gated = ggml_cont(ctx, ggml_permute(ctx, x4, 0, 2, 1, 3));
+            }
+            attn_out = ggml_reshape_2d(ctx, gated, v_dim, n_tokens);
             struct ggml_tensor* out_proj = ggml_mul_mat(
-                ctx, lw.ssm_out, hadamard_fwd(ctx, m, attn_out, v_dim, n_tokens));
+                ctx, lw.ssm_out, hadamard_fwd(ctx, m, lw.ssm_out, attn_out, v_dim, n_tokens));
             cur = ggml_add(ctx, cur, out_proj);
         } else {
             const int D = hp.head_k_dim;
@@ -281,6 +290,7 @@ bool eval_step(const bonsai::Model& m,
                 ? GGML_ROPE_TYPE_NORMAL
                 : GGML_ROPE_TYPE_NEOX;
 
+            struct ggml_tensor* norm_rot = hadamard_fwd(ctx, m, lw.attn_q, norm, hp.n_embd, n_tokens);
             struct ggml_tensor* q = nullptr;
             struct ggml_tensor* q_gate = nullptr;
             if (hp.arch == bonsai::Arch::Qwen35) {
@@ -297,11 +307,17 @@ bool eval_step(const bonsai::Model& m,
                 q = ggml_reshape_3d(ctx, qp, D, H, n_tokens);
             }
 
-            struct ggml_tensor* kp = ggml_mul_mat(ctx, lw.attn_k, norm_rot);
+            struct ggml_tensor* k_in = m.is_hadamard_weight(lw.attn_k) == m.is_hadamard_weight(lw.attn_q)
+                ? norm_rot
+                : hadamard_fwd(ctx, m, lw.attn_k, norm, hp.n_embd, n_tokens);
+            struct ggml_tensor* kp = ggml_mul_mat(ctx, lw.attn_k, k_in);
             if (lw.attn_k_bias) kp = ggml_add(ctx, kp, lw.attn_k_bias);
             struct ggml_tensor* k = ggml_reshape_3d(ctx, kp, D, Hkv, n_tokens);
 
-            struct ggml_tensor* vp = ggml_mul_mat(ctx, lw.attn_v, norm_rot);
+            struct ggml_tensor* v_in = m.is_hadamard_weight(lw.attn_v) == m.is_hadamard_weight(lw.attn_q)
+                ? norm_rot
+                : hadamard_fwd(ctx, m, lw.attn_v, norm, hp.n_embd, n_tokens);
+            struct ggml_tensor* vp = ggml_mul_mat(ctx, lw.attn_v, v_in);
             if (lw.attn_v_bias) vp = ggml_add(ctx, vp, lw.attn_v_bias);
             struct ggml_tensor* v = ggml_reshape_3d(ctx, vp, D, Hkv, n_tokens);
 
@@ -348,27 +364,28 @@ bool eval_step(const bonsai::Model& m,
             }
             attn_out = ggml_reshape_2d(ctx, ggml_cont(ctx, attn_out), attn_dim, n_tokens);
             struct ggml_tensor* out_proj = ggml_mul_mat(
-                ctx, lw.attn_output, hadamard_fwd(ctx, m, attn_out, attn_dim, n_tokens));
+                ctx, lw.attn_output, hadamard_fwd(ctx, m, lw.attn_output, attn_out, attn_dim, n_tokens));
             cur = ggml_add(ctx, cur, out_proj);
         }
 
         // SwiGLU FFN
         struct ggml_tensor* ffn_norm = ggml_mul(ctx, ggml_rms_norm(ctx, cur, eps), lw.post_attn_norm);
-        struct ggml_tensor* ffn_rot = hadamard_fwd(ctx, m, ffn_norm, hp.n_embd, n_tokens);
+        struct ggml_tensor* ffn_rot = hadamard_fwd(ctx, m, lw.ffn_gate, ffn_norm, hp.n_embd, n_tokens);
+        struct ggml_tensor* ffn_up_in = (m.is_hadamard_weight(lw.ffn_gate) == m.is_hadamard_weight(lw.ffn_up))
+            ? ffn_rot
+            : hadamard_fwd(ctx, m, lw.ffn_up, ffn_norm, hp.n_embd, n_tokens);
         struct ggml_tensor* ffn_g = ggml_silu(ctx, ggml_mul_mat(ctx, lw.ffn_gate, ffn_rot));
-        struct ggml_tensor* ffn_u = ggml_mul_mat(ctx, lw.ffn_up, ffn_rot);
+        struct ggml_tensor* ffn_u = ggml_mul_mat(ctx, lw.ffn_up, ffn_up_in);
         struct ggml_tensor* ffn_h = ggml_mul(ctx, ffn_g, ffn_u);
         struct ggml_tensor* ffn_out = ggml_mul_mat(
-            ctx, lw.ffn_down, hadamard_fwd(ctx, m, ffn_h, hp.n_ff, n_tokens));
+            ctx, lw.ffn_down, hadamard_fwd(ctx, m, lw.ffn_down, ffn_h, hp.n_ff, n_tokens));
         cur = ggml_add(ctx, cur, ffn_out);
     }
 
     struct ggml_tensor* last = ggml_view_1d(
         ctx, cur, hp.n_embd, static_cast<size_t>((n_tokens - 1) * hp.n_embd) * sizeof(float));
     struct ggml_tensor* out_norm = ggml_mul(ctx, ggml_rms_norm(ctx, last, eps), m.output_norm);
-    struct ggml_tensor* logits_in = (m.hp.has_hadamard && m.output_weight == m.token_embd)
-        ? hadamard_fwd(ctx, m, out_norm, hp.n_embd, 1)
-        : out_norm;
+    struct ggml_tensor* logits_in = hadamard_fwd(ctx, m, m.output_weight, out_norm, hp.n_embd, 1);
     struct ggml_tensor* logits = ggml_mul_mat(ctx, m.output_weight, logits_in);
     ggml_set_output(logits);
     ggml_build_forward_expand(gf, logits);
@@ -461,10 +478,12 @@ struct PrefixSlot {
     bool valid = false;
 };
 
+constexpr size_t kNumPrefixSlots = 4;
+
 struct bonsai_ctx {
     std::unique_ptr<bonsai::Model> model;
     std::unique_ptr<StateCache> cache;
-    PrefixSlot prefix_slots[2];
+    PrefixSlot prefix_slots[kNumPrefixSlots];
     uint64_t tick = 0;
     int prefix_n_past = 0;
     ggml_gallocr_t cpu_galloc = nullptr;
@@ -504,13 +523,18 @@ static bool ensure_prefix_cache(bonsai_ctx* ctx,
     }
 
     size_t target = 0;
-    if (!ctx->prefix_slots[0].valid) {
-        target = 0;
-    } else if (!ctx->prefix_slots[1].valid) {
-        target = 1;
-    } else {
-        target = (ctx->prefix_slots[0].last_used <= ctx->prefix_slots[1].last_used) ? 0 : 1;
+    bool found_empty = false;
+    for (size_t i = 0; i < kNumPrefixSlots; ++i) {
+        if (!ctx->prefix_slots[i].valid) {
+            target = i;
+            found_empty = true;
+            break;
+        }
+        if (ctx->prefix_slots[i].last_used < ctx->prefix_slots[target].last_used) {
+            target = i;
+        }
     }
+    (void) found_empty;
     ctx->prefix_slots[target].cache->copy_from(*ctx->cache);
     ctx->prefix_slots[target].hash = h;
     ctx->prefix_slots[target].n_past = static_cast<int>(prefix_tokens.size());
@@ -530,9 +554,7 @@ bonsai_ctx* bonsai_load(const char* gguf_path, char** out_error) {
     }
 
     auto cache = std::make_unique<StateCache>();
-    auto slot0 = std::make_unique<StateCache>();
-    auto slot1 = std::make_unique<StateCache>();
-    if (!cache->init(*model) || !slot0->init(*model) || !slot1->init(*model)) {
+    if (!cache->init(*model)) {
         if (out_error) *out_error = dup_cstr("failed to allocate inference state cache");
         return nullptr;
     }
@@ -547,8 +569,14 @@ bonsai_ctx* bonsai_load(const char* gguf_path, char** out_error) {
     }
     ctx->model = std::move(model);
     ctx->cache = std::move(cache);
-    ctx->prefix_slots[0].cache = std::move(slot0);
-    ctx->prefix_slots[1].cache = std::move(slot1);
+    for (size_t i = 0; i < kNumPrefixSlots; ++i) {
+        ctx->prefix_slots[i].cache = std::make_unique<StateCache>();
+        if (!ctx->prefix_slots[i].cache->init(*ctx->model)) {
+            if (out_error) *out_error = dup_cstr("failed to allocate prefix state cache");
+            delete ctx;
+            return nullptr;
+        }
+    }
     return ctx;
 }
 
@@ -572,7 +600,7 @@ char* bonsai_generate_chat_fewshot(bonsai_ctx* ctx,
     if (out_decode_ms) *out_decode_ms = 0.0;
     if (out_tokens) *out_tokens = 0;
 
-    if (!ctx || !ctx->model || !ctx->cache || !ctx->prefix_slots[0].cache || !ctx->prefix_slots[1].cache) {
+    if (!ctx || !ctx->model || !ctx->cache || !ctx->prefix_slots[0].cache) {
         if (out_error) *out_error = dup_cstr("bonsai_ctx is null");
         return nullptr;
     }
@@ -657,7 +685,7 @@ int bonsai_warmup(bonsai_ctx* ctx,
                   int n_examples,
                   char** out_error) {
     if (out_error) *out_error = nullptr;
-    if (!ctx || !ctx->model || !ctx->cache || !ctx->prefix_slots[0].cache || !ctx->prefix_slots[1].cache) {
+    if (!ctx || !ctx->model || !ctx->cache || !ctx->prefix_slots[0].cache) {
         if (out_error) *out_error = dup_cstr("bonsai_ctx is null");
         return 1;
     }
