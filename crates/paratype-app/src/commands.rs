@@ -10,7 +10,7 @@ use gtk4::gio;
 use gtk4::gio::prelude::*;
 use paratype_core_sys::Engine;
 use paratype_hotkey::diagnose_input_permissions;
-use paratype_inject::{collapse_loop, diagnose_inject, transcribe_via_api, SttProvider};
+use paratype_inject::{diagnose_inject, SttProvider};
 use serde_json::{json, Value};
 
 use crate::config::{config_path, load, save, AppConfig};
@@ -20,7 +20,7 @@ pub const APP_ID: &str = "tech.trolle.Paratype";
 
 const NOT_RUNNING: i32 = 3;
 
-fn loaded_config() -> AppConfig {
+pub(crate) fn loaded_config() -> AppConfig {
     let (mut cfg, warning) = load(&config_path());
     if let Some(warning) = warning {
         eprintln!("{warning}");
@@ -30,17 +30,17 @@ fn loaded_config() -> AppConfig {
 }
 
 /// Splits `--flag` style switches from the other arguments.
-fn split<'a>(args: &'a [String], flag: &str) -> (bool, Vec<&'a str>) {
+pub(crate) fn split<'a>(args: &'a [String], flag: &str) -> (bool, Vec<&'a str>) {
     let found = args.iter().any(|a| a == flag);
     let rest = args.iter().map(String::as_str).filter(|a| *a != flag);
     (found, rest.collect())
 }
 
-fn print_json(value: &Value) {
+pub(crate) fn print_json(value: &Value) {
     println!("{value:#}");
 }
 
-fn usage(text: &str) -> i32 {
+pub(crate) fn usage(text: &str) -> i32 {
     eprintln!("usage: paratype {text}");
     2
 }
@@ -117,6 +117,7 @@ pub fn doctor(args: &[String]) -> i32 {
         "speech_provider": if cfg.stt.provider == SttProvider::Api { "api" } else { "local" },
         "model_path": cfg.model_path,
         "model_found": model_found,
+        "audio_sent_to": (cfg.stt.provider == SttProvider::Api).then_some(&cfg.stt.url),
         "display_server": format!("{:?}", inject.display_server),
         "paste_tools": tools.iter().filter(|t| t.1).map(|t| t.0).collect::<Vec<_>>(),
         "keyboards_readable": keys.readable_keyboards,
@@ -143,10 +144,11 @@ pub fn doctor(args: &[String]) -> i32 {
 }
 
 /// The model for local recognition; none when speech goes to a server.
-fn open_engine(cfg: &AppConfig) -> Result<Option<Engine>, i32> {
+pub(crate) fn open_engine(cfg: &AppConfig) -> Result<Option<Engine>, i32> {
     if cfg.stt.provider == SttProvider::Api {
         return Ok(None);
     }
+    paratype_core_sys::set_whisper_params(cfg.whisper_beam_size, cfg.whisper_temp_inc);
     Engine::open(&cfg.model_path).map(Some).map_err(|err| {
         eprintln!("cannot load {}: {err}", cfg.model_path);
         1
@@ -158,20 +160,6 @@ fn heard(cfg: &AppConfig, engine: Option<&Engine>, wav: &Path) -> Result<String,
     let (samples, rate) = recordings::load_wav(wav)?;
     let (hypotheses, _) = recognise(cfg, engine, &samples, rate)?;
     Ok(hypotheses.into_iter().next().unwrap_or_default())
-}
-
-/// The engine's output before any repetition loop is cut out, so a model that
-/// loops cannot hide it from the score.
-fn raw_heard(cfg: &AppConfig, engine: Option<&Engine>, wav: &Path) -> Result<String, String> {
-    let (samples, rate) = recordings::load_wav(wav)?;
-    let lang = cfg.effective_asr_language();
-    match engine {
-        Some(engine) => engine
-            .transcribe_pcm(&samples, rate, lang)
-            .map(|out| out.text)
-            .map_err(|e| e.to_string()),
-        None => transcribe_via_api(&cfg.stt, &samples, rate, lang).map_err(|e| e.to_string()),
-    }
 }
 
 /// Transcribes audio files and prints the text. Nothing is typed or stored.
@@ -218,108 +206,6 @@ pub fn transcribe(args: &[String]) -> i32 {
         print_json(&Value::Array(results));
     }
     i32::from(failed)
-}
-
-#[derive(serde::Deserialize)]
-struct Clip {
-    wav: PathBuf,
-    text: String,
-    #[serde(default)]
-    lang: String,
-}
-
-/// Word error rates for a model over a list of clips with known text. Uses the
-/// configured provider and language, and no personal vocabulary, so results
-/// compare models and nothing else.
-pub fn score(args: &[String]) -> i32 {
-    const USAGE: &str = "score <clips.jsonl> [--model <path>]";
-    let (_, rest) = split(args, "--json");
-    let loaded = loaded_config();
-    let mut cfg = AppConfig {
-        model_path: loaded.model_path,
-        stt: loaded.stt,
-        ..AppConfig::default()
-    };
-    let mut manifest = None;
-    let mut words = rest.iter();
-    while let Some(word) = words.next() {
-        match *word {
-            "--model" => match words.next() {
-                Some(model) => cfg.model_path = (*model).to_string(),
-                None => return usage(USAGE),
-            },
-            path => manifest = Some(PathBuf::from(path)),
-        }
-    }
-    let Some(manifest) = manifest else {
-        return usage(USAGE);
-    };
-    let clips: Result<Vec<Clip>, String> = fs::read_to_string(&manifest)
-        .map_err(|e| e.to_string())
-        .and_then(|raw| {
-            raw.lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| serde_json::from_str(l).map_err(|e| e.to_string()))
-                .collect()
-        });
-    let clips = match clips {
-        Ok(clips) if !clips.is_empty() => clips,
-        Ok(_) => {
-            eprintln!("{}: no clips", manifest.display());
-            return 1;
-        }
-        Err(err) => {
-            eprintln!("{}: {err}", manifest.display());
-            return 1;
-        }
-    };
-    let engine = match open_engine(&cfg) {
-        Ok(engine) => engine,
-        Err(code) => return code,
-    };
-    let mut totals: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
-    let mut failed = 0;
-    let mut loops = 0;
-    for clip in &clips {
-        let mut text = match raw_heard(&cfg, engine.as_ref(), &clip.wav) {
-            Ok(text) => text,
-            Err(err) => {
-                eprintln!("{}: {err}", clip.wav.display());
-                failed += 1;
-                continue;
-            }
-        };
-        if let Some(collapsed) = collapse_loop(&text) {
-            loops += 1;
-            text = collapsed;
-        }
-        let (errors, words) = recordings::word_errors(&clip.text, &text);
-        for group in ["all", clip.lang.as_str()] {
-            if !group.is_empty() {
-                let entry = totals.entry(group.to_string()).or_default();
-                entry.0 += errors;
-                entry.1 += words;
-            }
-        }
-    }
-    let groups: serde_json::Map<String, Value> = totals
-        .into_iter()
-        .map(|(name, (errors, words))| {
-            let wer = 100.0 * errors as f64 / words.max(1) as f64;
-            (
-                name,
-                json!({ "errors": errors, "words": words, "wer": wer }),
-            )
-        })
-        .collect();
-    print_json(&json!({
-        "model": cfg.model_path,
-        "clips": clips.len(),
-        "failed": failed,
-        "loops": loops,
-        "wer": groups,
-    }));
-    i32::from(failed > 0)
 }
 
 /// Keys whose value decides where audio or text is sent.
@@ -426,7 +312,8 @@ pub fn config(args: &[String]) -> i32 {
                     return 1;
                 }
             };
-            let remote = SENDS_DATA.contains(key) && !matches!(*raw, "local" | "in_process");
+            let stays = matches!(*raw, "local" | "in_process" | "in-process");
+            let remote = SENDS_DATA.contains(key) && !stays;
             if remote && !allow_remote {
                 eprintln!(
                     "{key} decides where your audio or text is sent. Nothing changed; add \

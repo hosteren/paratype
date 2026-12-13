@@ -141,33 +141,10 @@ pub fn load_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
     Err(bad())
 }
 
-fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Word edits needed to turn `heard` into `said`, and the words in `said`.
-pub fn word_errors(said: &str, heard: &str) -> (usize, usize) {
-    let (reference, got) = (words(said), words(heard));
-    let mut row: Vec<usize> = (0..=got.len()).collect();
-    for (i, want) in reference.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, have) in got.iter().enumerate() {
-            let cost = diagonal + usize::from(want != have);
-            diagonal = row[j + 1];
-            row[j + 1] = cost.min(row[j] + 1).min(row[j + 1] + 1);
-        }
-    }
-    (row[got.len()], reference.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn reads_float_wav_as_mono() {
@@ -184,7 +161,6 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(read.unwrap(), (vec![0.125], 16_000));
     }
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn stores_privately_reads_back_and_prunes() {
@@ -204,14 +180,5 @@ mod tests {
         prune(&dir, 0);
         assert!(list(&dir).is_empty() && !wav.with_extension("json").exists());
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn counts_word_errors_ignoring_case_and_punctuation() {
-        assert_eq!(word_errors("Hej, med dig!", "hej med dig"), (0, 3));
-        assert_eq!(
-            word_errors("send the invoice", "send a invoice now"),
-            (2, 3)
-        );
     }
 }

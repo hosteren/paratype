@@ -6,6 +6,12 @@ Rust + C++17/GGML + GTK4. Speech is recognised on your machine by default; a rem
 
 ![Six built-in HUD themes](docs/img/themes.png)
 
+**Installing with an AI agent?** Give it this line:
+
+> Install Paratype from https://github.com/hosteren/paratype by following INSTALL.md, and ask me before anything it says to ask about.
+
+What it touches on your machine: [docs/TRUST.md](docs/TRUST.md).
+
 ## Features
 
 - **Local speech recognition:** Parakeet and Whisper GGML engines in-process, no Python. The default model covers 25 European languages and runs on the CPU.
@@ -128,6 +134,19 @@ scripts/bt-check.sh   # records you twice, transcribes and plays back
 ```
 
 If CVSD wins, choose it in **Settings → General → Bluetooth codec** (shown when the microphone is a Bluetooth one). The choice only applies while **Keep the Bluetooth mic open between dictations** is on. Paratype only switches the headset to call mode when you press the hotkey, and back after a minute of silence.
+
+### A popup each time the headset switches
+
+On KDE Plasma, call mode replaces the headset's speaker device, and Plasma
+announces the new default output. Paratype cannot suppress that while it switches
+profiles. Either dictate with another microphone (the headset then never
+switches), or turn the announcement off for all devices:
+
+```bash
+kwriteconfig6 --file plasmaparc --group General --key DefaultOutputDeviceOsd false
+```
+
+If it still appears, log out and in. Set it back with `true`.
 
 ## Debugging with your own voice
 

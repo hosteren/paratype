@@ -132,7 +132,7 @@ pub fn replay(model: Option<&str>) -> i32 {
                 }
                 if !note.said.is_empty() {
                     println!("  said: {}", note.said);
-                    let (e, n) = recordings::word_errors(&note.said, &heard);
+                    let (e, n) = crate::score::word_errors(&note.said, &heard);
                     errors += e;
                     total += n;
                 }

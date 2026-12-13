@@ -3,6 +3,7 @@ mod commands;
 mod config;
 mod pill;
 mod recordings;
+mod score;
 mod theme;
 
 use std::cell::{Cell, RefCell};
@@ -115,7 +116,7 @@ fn main() {
         Some("status") => std::process::exit(commands::status(&args[2..])),
         Some(verb @ ("toggle" | "start" | "stop")) => std::process::exit(commands::control(verb)),
         Some("transcribe") => std::process::exit(commands::transcribe(&args[2..])),
-        Some("score") => std::process::exit(commands::score(&args[2..])),
+        Some("score") => std::process::exit(score::score(&args[2..])),
         Some("config") => std::process::exit(commands::config(&args[2..])),
         Some("models") => std::process::exit(commands::models(&args[2..])),
         Some("recordings") => std::process::exit(commands::recordings_command(&args[2..])),
@@ -573,9 +574,15 @@ fn build_ui(app: &Application) {
                                 );
                                 continue;
                             }
+                            // Say so whenever the audio leaves this machine.
+                            let status = if cfg_snap.stt.provider == SttProvider::Api {
+                                "● Sending to server…"
+                            } else {
+                                "● Transcribing…"
+                            };
                             pill_tick.set_state(
                                 PillPhase::Transcribing,
-                                "● Transcribing…",
+                                status,
                                 &format!("{:.1} s", audio.duration_secs),
                             );
                             let tx = work_tx.clone();

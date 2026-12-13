@@ -1,0 +1,17 @@
+# Paratype
+
+> Local-first voice dictation for Linux (Wayland/X11): hold a key or run `paratype toggle`, speak, and the text is typed where your cursor is. Nothing leaves the machine unless you configure a server. MIT licensed.
+
+## For agents
+
+- [INSTALL.md](INSTALL.md): install steps, and what to ask the user before doing
+- [docs/CLI.md](docs/CLI.md): commands, JSON output, exit codes
+- [skills/paratype/SKILL.md](skills/paratype/SKILL.md): how to use it for a user
+- [AGENTS.md](AGENTS.md): rules for agents changing this repository
+
+## For people
+
+- [README.md](README.md): features and quick start
+- [docs/TRUST.md](docs/TRUST.md): what it reads, writes and connects to
+- [docs/FACTORY.md](docs/FACTORY.md): how the speech models are built and tested
+- [docs/THEMES.md](docs/THEMES.md): designing your own HUD
