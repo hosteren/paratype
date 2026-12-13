@@ -34,6 +34,7 @@ jobs:
             build-essential \
             ca-certificates \
             curl \
+            python3 \
             rustup \
             cmake \
             ninja-build \
@@ -54,3 +55,6 @@ jobs:
           cargo fmt --all --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+
+      - name: The model factory's gate still refuses bad results
+        run: python3 -m unittest discover -s factory

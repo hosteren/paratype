@@ -1,0 +1,46 @@
+# Danish + English on one Whisper Large v3 Turbo.
+# Every input is pinned: change a byte and the recorded evidence goes stale.
+
+name = "da-en-turbo"
+quantisation = "q5_0"
+languages = ["da", "en"]
+
+# base + finetune are merged; both also stand as the parents the gate compares with.
+[base]
+name = "large-v3-turbo"
+url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin"
+sha256 = "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"
+
+[finetune]
+name = "edda-v0.2"
+url = "https://huggingface.co/emillykkegrann/edda-v0.2-GGML/resolve/a0b269db8f95e94a483a913e36ae1420e58d6819/ggml-edda-v0.2-f16.bin"
+sha256 = "5a2b2ccf98e3bd45b70b7aa46457d910f5788fcb2bc2f0ef643487cc5ce629d9"
+
+# Public speech with known text (CC BY 4.0). "tune" picks the recipe,
+# "held_out" is only used to check the few that were picked.
+[data]
+dataset = "google/fleurs"
+revision = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
+locales = { da = "da_dk", en = "en_us" }
+tune = "dev"
+held_out = "test"
+
+# A grid over how much of the fine-tune goes into each half of the model.
+[grid]
+method = "dare_ties"
+density = 0.6
+seed = 42
+encoder_alpha = [0.50, 0.60, 0.70]
+decoder_alpha = [0.15, 0.25, 0.35]
+
+# Other merge methods, tried on the best grid point.
+[then]
+methods = ["della", "slerp"]
+
+# A recipe known to hurt English. The run fails unless the gate refuses it.
+[known_bad]
+method = "dare_ties"
+encoder_alpha = 0.75
+decoder_alpha = 0.45
+density = 0.6
+seed = 42
