@@ -163,7 +163,7 @@ Write what you really said into a clip's `.json` (`"said"`), or correct it in th
 ## Known limits
 
 - **GNOME Wayland has no layer-shell.** The HUD is an ordinary window there and can take focus.
-- The default model scores 9.8% word error rate on 40 FLEURS Danish and English clips; see [benchmarks](docs/BENCHMARKS.md). Ekko is experimental and currently unreliable.
+- The default model (Parakeet v3) gets 13.3% of words wrong on 1,577 held-out FLEURS clips: 5.9% in English, 18.6% in Danish. For Danish a Whisper model does much better; see [benchmarks](docs/BENCHMARKS.md). Ekko is experimental and currently unreliable.
 - Logs hold timings and lengths, not your words. Set `PARATYPE_LOG_TRANSCRIPTS=1` to include text while debugging.
 
 ## Development

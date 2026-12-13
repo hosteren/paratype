@@ -6,6 +6,28 @@
 
 ---
 
+## Held-out results (start here)
+
+1,577 clips from the FLEURS `test` split (930 recordings in Danish, 647 in
+English) that no recipe or setting was chosen on. Scored with `paratype score`:
+the shipped Rust engine, shipped defaults, no vocabulary and no cleanup.
+December 2026, RTX 4060 Ti. Word error rate, lower is better.
+
+| Model | All | Danish | English |
+|---|---:|---:|---:|
+| Edda-turbo merge, `dare_ties` 60/15 | 7.67 | 8.55 | 6.43 |
+| Edda-turbo merge, `dare_ties` 60/25 (the recipe in [MERGING.md](MERGING.md)) | 7.93 | 8.21 | 7.55 |
+| `ggml-large-v3-turbo-q5_0` | 10.51 | 14.37 | 5.15 |
+| `parakeet-tdt-0.6b-v3-Q8_0` (CPU, the default download) | 13.30 | 18.64 | 5.87 |
+| `ggml-edda-v0.2-q5_0` (Danish only) | 29.27 | 7.51 | 59.52 |
+
+No merge passes the [factory's gate](FACTORY.md): all of them give up more
+than 1 point of English against plain large-v3-turbo.
+
+Everything below is from 40 clips used for tuning, and reads better than this.
+
+---
+
 ## 1. Benchmark Architecture & Methodology
 
 Two complementary benchmarks eliminate prompt-to-test leakage and synthetic bias:
@@ -56,7 +78,7 @@ Sweeps all candidate ASR models and light-decoder `dare_ties` merges (`ggml-larg
 
 Parakeet rows were measured after December 2026, when blank transcripts on quiet lead-ins were fixed; before the fix Redux scored 66.25%.
 
-**Key takeaway:** Heavy decoder blending (`dec=0.45`) Danishized English (`22.70%` EN WER). Keeping `decoder_alpha` at `0.18–0.25` with `encoder_alpha=0.50–0.60` recovers English accuracy while cutting Danish WER roughly in half relative to stock `large-v3-turbo`, achieving **7.05% combined WER** at greedy `beam=1, temp_inc=0.0`.
+**Key takeaway:** Heavy decoder blending (`dec=0.45`) Danishized English (`22.70%` EN WER). Keeping `decoder_alpha` at `0.18–0.25` with `encoder_alpha=0.50–0.60` recovers most English accuracy while cutting Danish errors against stock `large-v3-turbo`. On the 40 tuning clips that gave 7.05% combined; on the [held-out clips](#held-out-results-start-here) the same model scores 7.93%, with Danish errors 43% lower and English errors higher than stock.
 
 ---
 

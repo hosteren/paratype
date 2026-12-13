@@ -8,6 +8,10 @@ Paratype includes zero-dependency tools to merge architecturally identical Whisp
 - `danish-foundation-models/edda-v0.2` (`809M`, Apache-2.0) is fine-tuned on 2,600 hours of Danish speech on top of the exact same `whisper-large-v3-turbo` architecture (32 encoder layers, 4 decoder layers).
 - Weight-space merging blends Edda's Danish acoustic/lexical adaptation back with Whisper Turbo's general English fluency into a single bilingual `ggml-edda-turbo-en-da` model that works cleanly in `--lang auto` mode.
 
+On held-out speech the merge cuts Danish errors sharply but is worse at English
+than plain large-v3-turbo, so it does not pass the [factory's
+gate](FACTORY.md). Numbers: [BENCHMARKS.md](BENCHMARKS.md#held-out-results-start-here).
+
 ## Reproducible workflow
 
 1. **Build `paratype-whisper-quantize`:**

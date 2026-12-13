@@ -14,7 +14,7 @@ Paratype runs its post-ASR Flow cleanup LLM **in-process on Vulkan0** (`core/bon
 
 ## Benchmark Summary (RTX 4060 Ti Vulkan0)
 
-Tuning-set results. These are measured combinations, not the shipped defaults: out of the box Flow is off and speech recognition uses Parakeet. The Edda merge is not yet published.
+Tuning-set results on 40 clips: they read better than the [held-out results](BENCHMARKS.md#held-out-results-start-here). These are measured combinations, not the shipped defaults: out of the box Flow is off and speech recognition uses Parakeet. The Edda merge is not yet published.
 
 Full methodology and sweep tables (40 unseen zero-leakage Flow v2 cases + 40 real `google/fleurs` DA+EN clips) live in [BENCHMARKS.md](BENCHMARKS.md).
 

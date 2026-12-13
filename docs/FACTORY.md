@@ -46,6 +46,37 @@ A merged model passes only if, on held-out speech:
 - neither language is more than 1 point behind the best parent in that language;
 - no clip comes out as a repetition loop, and none fails.
 
+## The first run: nothing passed
+
+Large-v3-turbo (good at English) and Edda v0.2 (good at Danish), nine weight
+combinations on `dare_ties`, then `della` and `slerp` on the best one.
+Held-out results:
+
+| Model | All | Danish (limit 8.51) | English (limit 6.15) |
+|---|---:|---:|---:|
+| large-v3-turbo | 10.51 | 14.37 | 5.15 |
+| Edda v0.2 | 29.27 | 7.51 | 59.52 |
+| `dare_ties` 60/15 | 7.67 | 8.55 | 6.43 |
+| `della` 60/15 | 7.62 | 8.40 | 6.55 |
+| `slerp` 60/15 | 7.61 | 8.28 | 6.67 |
+| known bad, `dare_ties` 75/45 | 12.95 | 7.49 | 20.54 |
+
+What it taught us:
+
+- Every finalist beats both parents overall by almost 3 points, and every one
+  loses more than 1 point of English. A single average would have said "ship it".
+- The merge method barely mattered: the three are within 0.06 points. How much
+  fine-tune goes into the decoder mattered far more for English.
+- The old 40-clip numbers were optimistic: 7.05% there is 7.93% here, for the
+  same model.
+
+The limit was set before any numbers were seen, so it stays. A next round could
+put less of the fine-tune into the decoder. Those held-out clips have now been
+looked at, so each further round makes them weaker evidence.
+
+The full report is in
+[`factory/evidence/`](../factory/evidence/da-en-turbo--REPORT.md).
+
 ## Run it
 
 ```bash
@@ -53,7 +84,7 @@ cargo build --release
 cmake -S core -B core/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build core/build
 pip install numpy            # or your distribution's package
 factory/run.py sweep --limit 5   # rehearsal
-factory/run.py sweep             # the real thing: a few hours, resumable
+factory/run.py sweep             # the real thing: about 90 minutes on a 4060 Ti, resumable
 ```
 
 It needs about 15 GB in `~/.cache/paratype/factory`. A GPU build of Paratype
