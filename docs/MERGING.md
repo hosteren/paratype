@@ -85,7 +85,7 @@ All sweeps used `--encoder-alpha 0.75 --decoder-alpha 0.45` over `ggml-large-v3-
 ## Notes for TTS & Bluetooth Headsets
 
 - **TTS weight merging:** The same task-vector recipes (`dare_ties`, `della`, `ties`) transfer directly to same-architecture TTS backbones (for example, blending multilingual acoustic clarity with Danish/English voice checkpoints when tensor names and shapes match).
-- **Bluetooth headsets (Shokz OpenRun):** PipeWire Bluetooth sources can drop/re-negotiate when rapidly opening/closing `pw-record` on each hotkey press. Keep `bluetooth_keep_warm = true` in Settings -> Audio so Paratype holds the BT source warm in `media.role=Communication` mode between dictations and uses graceful `SIGTERM` teardown.
+- **Bluetooth headsets (Shokz OpenRun):** PipeWire Bluetooth sources can drop/re-negotiate when rapidly opening/closing `pw-record` on each hotkey press. Keep `bluetooth_keep_warm = true` in Settings -> General so Paratype holds the BT source warm in `media.role=Communication` mode between dictations and uses graceful `SIGTERM` teardown.
 
 ## License & Attribution
 

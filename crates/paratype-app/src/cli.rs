@@ -141,11 +141,9 @@ fn preview(theme: Theme, opts: PreviewOptions) -> Result<(), String> {
             Rc::new(|| {}),
             Rc::new(|| {}),
             Rc::new(|_| {}),
-            Rc::new(|| {}),
         );
         pill.apply_theme(&theme, mode);
         pill.set_flair(PreviewStyle::Theme, PreviewSize::Standard);
-        pill.set_profile_label("EU·Parakeet", true);
         let (status, telemetry) = match phase {
             PillPhase::Ready => ("✓ Ready · Hold Alt+Super", "132 ms"),
             PillPhase::Error => ("✕ Mic error: no input device", "audio err"),

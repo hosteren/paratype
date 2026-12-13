@@ -10,7 +10,7 @@ Paratype runs its post-ASR Flow cleanup LLM **in-process on Vulkan0** (`core/bon
 - **Danish-routed `routed_3shot` prompts + dedicated `Concise` pack (`crates/paratype-inject`):** `detect_utterance_language()` routes Danish text to Danish Edit-Only instructions and few-shot turns; `CleanupMode::Concise` carries dedicated compression examples.
 - **Dynamic token cap + fast-path bypass (`crates/paratype-app`):** Bounds Flow output to `(raw_words * 3 + 24).clamp(24, 256)` and skips clean 1–4 word bursts with zero fillers or `<hints>` in `0.0 ms`.
 - **Deterministic guardrails (`verify_llm_output`):** Blocks `language_flip`, `question_answered`, `word_overlap_collapse` (skipped in `Code` mode), `topic_divergence`, `continuation_bloat`, `repetition_loop`, and assistant wrappers/refusals, failing open to raw aliased ASR.
-- **In-app discovery:** Settings -> **Models** auto-discovers Flow `.gguf` files in `~/.cache/paratype/models/` and reloads `FlowEngine` asynchronously.
+- **In-app discovery:** Settings -> **Cleanup** lists Flow `.gguf` files in `~/.cache/paratype/models/` and reloads `FlowEngine` asynchronously.
 
 ## Benchmark Summary (RTX 4060 Ti Vulkan0)
 

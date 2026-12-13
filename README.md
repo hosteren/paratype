@@ -72,7 +72,7 @@ systemctl --user enable --now ydotool.service   # unit name varies by distributi
 
 ## Voice API instead of a local model
 
-In **Settings → Voice API**, or in `~/.config/paratype/config.toml`:
+In **Settings → Speech**, or in `~/.config/paratype/config.toml`:
 
 ```toml
 [stt]
@@ -115,7 +115,7 @@ Some adapter and headset pairs produce noise with mSBC, the wideband call codec.
 scripts/bt-check.sh   # records you twice, transcribes and plays back
 ```
 
-If CVSD wins, choose it in **Settings → Audio → Bluetooth codec**. The choice only applies while **Keep Bluetooth mic warm** is on.
+If CVSD wins, choose it in **Settings → General → Bluetooth codec** (shown when the microphone is a Bluetooth one). The choice only applies while **Keep Bluetooth mic warm** is on.
 
 ## Known limits
 

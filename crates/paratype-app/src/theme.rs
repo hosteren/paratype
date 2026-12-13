@@ -122,7 +122,6 @@ impl Default for Waveform {
 pub struct Show {
     pub waveform: bool,
     pub timer: bool,
-    pub profile: bool,
     pub settings: bool,
     pub quit: bool,
     pub status: bool,
@@ -133,7 +132,6 @@ impl Default for Show {
         Self {
             waveform: true,
             timer: true,
-            profile: true,
             settings: true,
             quit: true,
             status: true,
@@ -448,7 +446,7 @@ window.paratype-pill-window, .paratype-hud-stack { background-color: transparent
     font-size: 13px;
 }
 
-button.paratype-mini-btn, button.paratype-icon-btn, button.paratype-profile-btn {
+button.paratype-mini-btn, button.paratype-icon-btn {
     background-image: none;
     box-shadow: none;
     background-color: @chip;
@@ -458,8 +456,7 @@ button.paratype-mini-btn, button.paratype-icon-btn, button.paratype-profile-btn 
 }
 button.paratype-mini-btn { min-width: 22px; min-height: 20px; padding: 1px 6px; font-size: 11px; }
 button.paratype-icon-btn { min-width: 28px; min-height: 26px; padding: 2px 8px; font-size: 13px; }
-button.paratype-profile-btn { color: @accent; padding: 2px 7px; min-height: 24px; font-family: $mono_font; font-size: 11px; font-weight: 600; }
-button.paratype-mini-btn:hover, button.paratype-icon-btn:hover, button.paratype-profile-btn:hover { border-color: @accent; }
+button.paratype-mini-btn:hover, button.paratype-icon-btn:hover { border-color: @accent; }
 button.paratype-icon-btn.recording { background-color: @accent; color: @accent_ink; border-color: @accent; }
 button.paratype-quit-btn:hover { border-color: @error; color: @error; }
 

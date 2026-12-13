@@ -207,7 +207,11 @@ impl AppConfig {
             let p = models_dir.join(filename);
             if p.exists() {
                 let p_str = p.to_string_lossy().into_owned();
-                if !self.asr_profiles.iter().any(|x| x.model_path == p_str) {
+                if let Some(existing) = self.asr_profiles.iter_mut().find(|x| x.model_path == p_str)
+                {
+                    // Keeps names unique when a release renames a model.
+                    existing.name = name.to_string();
+                } else {
                     self.asr_profiles.push(AsrProfile {
                         name: name.to_string(),
                         model_path: p_str,

@@ -16,9 +16,6 @@ preview = "Atkinson Hyperlegible, Inter, sans-serif"
 width = 180
 height = 16
 
-[show]
-profile = false
-
 [dark]
 well = "#000000"
 surface = "#141414"

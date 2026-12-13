@@ -19,7 +19,7 @@ AI agent) can write one without touching Rust or CSS.
    paratype theme preview <id> --state error --png /tmp/<id>-error.png
    ```
    `preview` opens a window for under a second and needs a desktop session.
-5. Ask the person to select it in **Settings → HUD → HUD theme**, or set
+5. Ask the person to select it in **Settings → Look → Theme**, or set
    `hud_theme = "<id>"` in `~/.config/paratype/config.toml` and restart.
 
 A file in your theme folder overrides the built-in of the same name.
@@ -53,7 +53,6 @@ height = 20        # 8-64
 [show]             # right-click on the bar always opens Settings
 waveform = true
 timer = true
-profile = true
 settings = true
 quit = true
 status = true

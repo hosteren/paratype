@@ -38,7 +38,6 @@ pub struct PillWidgets {
     status_tab: GtkBox,
     status_label: Label,
     telemetry_label: Label,
-    profile_btn: Button,
     record_btn: Button,
     waveform: DrawingArea,
     bars: Rc<RefCell<[f32; METER_BARS]>>,
@@ -113,7 +112,6 @@ impl PillWidgets {
         on_open_settings: Rc<dyn Fn()>,
         on_quit: Rc<dyn Fn()>,
         on_correct_speech: Rc<dyn Fn(String)>,
-        on_cycle_profile: Rc<dyn Fn()>,
     ) -> Self {
         let window = Window::builder()
             .application(app)
@@ -357,11 +355,6 @@ impl PillWidgets {
         let telemetry_label = Label::new(Some("ready"));
         telemetry_label.add_css_class("paratype-mono");
 
-        let profile_btn = Button::with_label("ASR");
-        profile_btn.set_tooltip_text(Some("Click to switch speech model profile"));
-        profile_btn.add_css_class("paratype-profile-btn");
-        profile_btn.connect_clicked(move |_| on_cycle_profile());
-
         // Always available, so themes may hide the buttons.
         {
             let open = Rc::clone(&on_open_settings);
@@ -385,7 +378,6 @@ impl PillWidgets {
         root_box.append(&record_btn);
         root_box.append(&waveform);
         root_box.append(&telemetry_label);
-        root_box.append(&profile_btn);
         root_box.append(&settings_btn);
         root_box.append(&quit_btn);
 
@@ -430,7 +422,6 @@ impl PillWidgets {
             status_tab,
             status_label,
             telemetry_label,
-            profile_btn,
             record_btn,
             waveform,
             bars,
@@ -456,7 +447,6 @@ impl PillWidgets {
             .set_content_height(i32::from(theme.waveform.height));
         self.waveform.set_visible(theme.show.waveform);
         self.telemetry_label.set_visible(theme.show.timer);
-        self.profile_btn.set_visible(theme.show.profile);
         self.settings_btn.set_visible(theme.show.settings);
         self.quit_btn.set_visible(theme.show.quit);
         self.status_tab.set_visible(theme.show.status);
@@ -470,19 +460,6 @@ impl PillWidgets {
         self.stack.reorder_child_after(&self.root_box, Some(first));
         self.stack.reorder_child_after(last, Some(&self.root_box));
         self.waveform.queue_draw();
-    }
-
-    pub fn set_profile_label(&self, label: &str, switchable: bool) {
-        self.profile_btn.set_label(label);
-        if switchable {
-            self.profile_btn
-                .set_tooltip_text(Some("Click to switch ASR model profile"));
-            self.profile_btn.set_sensitive(true);
-        } else {
-            self.profile_btn
-                .set_tooltip_text(Some("Active ASR model (add more models in Settings)"));
-            self.profile_btn.set_sensitive(false);
-        }
     }
 
     pub fn set_flair(&self, style: PreviewStyle, size: PreviewSize) {
