@@ -28,7 +28,7 @@ from gate import judge, wer
 FACTORY = Path(__file__).resolve().parent
 ROOT = FACTORY.parent
 EVIDENCE = FACTORY / "evidence"
-CACHE = Path(os.environ.get("PARATYPE_FACTORY_CACHE", Path.home() / ".cache/paratype/factory"))
+CACHE = Path.home() / ".cache/paratype/factory"
 PARATYPE = ROOT / "target/release/paratype"
 QUANTIZE = ROOT / "core/build/paratype-whisper-quantize"
 MERGE = ROOT / "scripts/merge-whisper-ggml.py"
