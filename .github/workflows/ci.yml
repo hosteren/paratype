@@ -18,6 +18,8 @@ jobs:
   build-and-test:
     name: Build C++ core and Rust workspace
     runs-on: ubuntu-latest
+    # gtk4-layer-shell is not packaged for the 24.04 runner image.
+    container: ubuntu:26.04
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -27,8 +29,11 @@ jobs:
 
       - name: Install native build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            curl \
             cmake \
             ninja-build \
             pkg-config \
@@ -43,7 +48,9 @@ jobs:
 
       - name: Verify Rust formatting, lint, and tests
         run: |
-          rustup component add clippy rustfmt
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal -c clippy,rustfmt
+          . "$HOME/.cargo/env"
           cargo fmt --all --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace

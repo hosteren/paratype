@@ -1,6 +1,8 @@
 name: security-gate
 
 on:
+  push:
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -38,6 +40,10 @@ jobs:
           printf '%s  %s\n' "$BETTERLEAKS_SHA256" "$tmp/betterleaks.tar.gz" | sha256sum -c -
           tar -xzf "$tmp/betterleaks.tar.gz" -C "$tmp" betterleaks
           "$tmp/betterleaks" git --no-banner --redact=100 .
+          sudo install -m 755 "$tmp/betterleaks" /usr/local/bin/betterleaks
+
+      - name: Public release preflight
+        run: scripts/public-release-preflight.sh
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2

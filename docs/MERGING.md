@@ -31,8 +31,10 @@ Paratype includes zero-dependency tools to merge architecturally identical Whisp
      --base ~/.cache/paratype/merge-src/ggml-large-v3-turbo.bin \
      --finetune ~/.cache/paratype/merge-src/ggml-edda-v0.2-f16.bin \
      --output ~/.cache/paratype/merge-src/ggml-edda-turbo-en-da-f16.bin \
-     --method dare_ties --encoder-alpha 0.75 --decoder-alpha 0.45 --density 0.60
+     --method dare_ties --encoder-alpha 0.60 --decoder-alpha 0.25 --density 0.60
    ```
+   After step 4, this recipe reproduces `ggml-edda-turbo-en-da-q5_0.bin` bit for bit
+   (SHA-256 `266b3114ccf13f328015ff55f7ca56d694da7360fbb7bbe58d597f44ef2e07f5`).
    Supported MergeKit-style methods:
    - Pairwise interpolation: `slerp`, `nuslerp`, `linear`
    - Single or multi-model task-vector merging (repeatable `--finetune PATH[:WEIGHT]`): `task_arithmetic`, `ties`, `dare_linear`, `dare_ties`, `della`, `della_linear`, `breadcrumbs`
@@ -52,7 +54,9 @@ Paratype includes zero-dependency tools to merge architecturally identical Whisp
    python3 scripts/bench-asr.py --lang auto --no-prompt clip_da.wav clip_en.wav
    ```
 
-## Vulkan0 Benchmarks (RTX 4060 Ti, `--lang auto --no-prompt`)
+## Vulkan0 speed benchmarks (RTX 4060 Ti, `--lang auto --no-prompt`)
+
+These compare speed across methods and quantisations on two clips. They predate the recipe above: heavy decoder blending hurt English badly on a larger set (see [BENCHMARKS.md](BENCHMARKS.md)).
 
 All sweeps used `--encoder-alpha 0.75 --decoder-alpha 0.45` over `ggml-large-v3-turbo.bin` + `ggml-edda-v0.2-f16.bin` on `/tmp/paratype-last.wav` (3.60s DA) and `/tmp/paratype-en-jfk.wav` (11.00s EN).
 
@@ -85,15 +89,12 @@ All sweeps used `--encoder-alpha 0.75 --decoder-alpha 0.45` over `ggml-large-v3-
 
 ## License & Attribution
 
-- Base weights: `openai/whisper-large-v3-turbo` (MIT License)
-- Fine-tune weights: `danish-foundation-models/edda-v0.2` by Alexandra Institute (Apache License 2.0)
-- Resulting merged derivatives carry **Apache License 2.0** and must retain both upstream notices in the model card (`LICENSE` / `NOTICE`).
+- Base weights: `openai/whisper-large-v3-turbo` (MIT)
+- Fine-tune weights: `danish-foundation-models/edda-v0.2` (Apache-2.0 on its card), trained on CoRal-v3 (OpenRAIL-D) and FTSpeech
+- A merged model is a derivative of both. CoRal's use restrictions carry over to it, so publish it as `license: other` with the Apache-2.0, MIT and CoRal licence texts and a `NOTICE`, after checking the FTSpeech terms yourself
 
-## Publishing to HuggingFace (`trollek`)
+## Before publishing a merged model
 
-```bash
-hf repo create trollek/edda-turbo-en-da-ggml --type model
-hf upload trollek/edda-turbo-en-da-ggml \
-  ~/.cache/paratype/models/ggml-edda-turbo-en-da-q5_0.bin \
-  ggml-edda-turbo-en-da-q5_0.bin
-```
+1. Evaluate on held-out data (full FLEURS test split, CoRal test) with the Rust pipeline, against both parents.
+2. Model card: `base_model` with both parents, `base_model_relation: merge`, `language: [da, en]`, this recipe, the seed, script commit, source file hashes and limitations.
+3. Upload to Hugging Face (never to git) and pin revision and SHA-256 in `scripts/setup-models.sh`.

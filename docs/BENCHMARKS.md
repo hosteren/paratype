@@ -2,6 +2,8 @@
 
 **Testbench:** NVIDIA GeForce RTX 4060 Ti (16 GB VRAM) on CachyOS/Wayland via GGML `Vulkan0` (FP16 KV cache, 4-slot LRU Flow prefix cache, Parakeet Forced CPU when tested via GGML Vulkan workaround).
 
+**Read these numbers as tuning-set results.** The merge weights, decoding settings and model ranking were chosen on the same clips they are reported on, so expect worse on your own speech. The scripts re-implement the prompts and guardrails in Python; equivalence with the shipped Rust code has not been verified.
+
 ---
 
 ## 1. Benchmark Architecture & Methodology
@@ -48,8 +50,11 @@ Sweeps all candidate ASR models and light-decoder `dare_ties` merges (`ggml-larg
 | Old `edda-turbo` (`enc=0.75 / dec=0.45`) | `beam=1, ti=0.0, auto` | 15.45% | 7.51% | 22.70% | 8.76% | 269.6 ms | 325.2 ms | - | - |
 | Old `edda-turbo` (`enc=0.75 / dec=0.45`) | `beam=5, ti=0.2, auto` | 15.57% | 7.25% | 23.17% | - | 306.6 ms | 420.8 ms | - | - |
 | `ggml-edda-v0.2-q5_0.bin` | `beam=5, ti=0.2, auto` | 33.00% | **3.89%** | 59.57% | - | 350.5 ms | - | - | - |
-| `parakeet-redux-Q8_0.gguf` | default (`auto`) | 66.25% | 50.00% | 81.09% | - | - | - | - | - |
-| `ekko-v1-tiny-q5_0.gguf` | default (`lang=da` only) | - | 112.18% | - | - | - | - | - | - |
+| `parakeet-redux-Q8_0.gguf` (CPU, dithered) | default (`auto`) | 9.02% | 11.66% | 6.62% | 5.02% | ~550 ms | - | - | 0 |
+| `parakeet-tdt-0.6b-v3-Q8_0.gguf` (CPU, dithered; default) | default (`auto`) | 9.77% | 12.95% | 6.86% | 4.96% | 549.1 ms | 994.6 ms | 0.061x | 0 |
+| `ekko-v1-tiny-q5_0.gguf` | default (`lang=da` only) | - | 109.84% | - | - | - | - | - | - |
+
+Parakeet rows were measured after December 2026, when blank transcripts on quiet lead-ins were fixed; before the fix Redux scored 66.25%.
 
 **Key takeaway:** Heavy decoder blending (`dec=0.45`) Danishized English (`22.70%` EN WER). Keeping `decoder_alpha` at `0.18–0.25` with `encoder_alpha=0.50–0.60` recovers English accuracy while cutting Danish WER roughly in half relative to stock `large-v3-turbo`, achieving **7.05% combined WER** at greedy `beam=1, temp_inc=0.0`.
 

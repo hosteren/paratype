@@ -1,105 +1,146 @@
 # Paratype
 
-Local-first, ultra-fast voice dictation for Linux Wayland and X11 — built in **Rust + C++17 / GGML + GTK4**.
+Local-first voice dictation for Linux, Wayland and X11. Hold **Alt+Super**, speak, release: the text lands in the window you were already in.
 
-> Hold **Alt+Super**, speak naturally, release. Paratype captures audio, transcribes locally on CPU/GPU via `parakeet.cpp` (`parakeet-redux`), optionally polishes grammar and punctuation locally via 1-bit/ternary `Ternary-Bonsai-2-2B`, and pastes straight into your active window without ever stealing keyboard focus.
+Rust + C++17/GGML + GTK4. Speech is recognised on your machine by default; a remote voice API is an explicit opt-in.
 
----
+![Six built-in HUD themes](docs/img/themes.png)
 
-## Why Paratype?
+## Features
 
-- **Zero focus stealing on Wayland:** Uses `gtk4-layer-shell` with `KeyboardInteractivity::None` so your terminal, editor, or browser keeps focus the entire time.
-- **Native speed, tiny footprint:** In-process `libparatype_core` (C++17 + GGML) transcribes speech with zero Python interpreter startup and no torch bloat.
-- **Hold-to-Talk & Toggle hotkeys:** Direct `evdev` global listener defaulting to Hold `Alt + Super` (`KEY_LEFTALT + KEY_LEFTMETA`), configurable in `config.toml` or Settings.
-- **Local "Wispr Flow" cleanup:** Optional loopback `llama-server` pass (`http://127.0.0.1:8080`) using `Ternary-Bonsai-2-2B` (~550 MB) with `<think>` stripping, personal vocabulary hints, and fail-open fallback to raw transcription.
-- **Multilingual & Larynx remote ready:** Supports multilingual models (`--lang auto|en|sv|de|...`) and an optional remote Larynx HTTP STT backend.
-- **Nordic Paper & Ink UI:** High-contrast Dark and Light themes, crisp `1px` borders, live RMS waveform bars, tabular mono millisecond telemetry, and `prefers-reduced-motion` support.
+- **Local speech recognition:** Parakeet and Whisper GGML engines in-process, no Python. The default model covers 25 European languages and runs on the CPU.
+- **Or your own voice API:** any OpenAI-compatible `/v1/audio/transcriptions` endpoint, with URL and key.
+- **Optional "Flow" cleanup:** a local LLM (or OpenAI-compatible chat endpoint) fixes punctuation and self-corrections. Off by default; if it fails you get the raw transcript.
+- **Keeps your focus:** the floating HUD never takes keyboard focus on compositors with layer-shell.
+- **Themes:** six built in, and [a one-file format](docs/THEMES.md) your AI agent can write for you.
 
-## Architecture
+## Quick start
 
-```text
-core/                        C++17 + GGML Parakeet engine (libparatype_core + paratype-bench)
-crates/
-  paratype-core-sys/         Safe Rust FFI wrapper + build.rs around libparatype_core
-  paratype-audio/            cpal audio capture, live RMS waveform meter, noise-floor gate
-  paratype-hotkey/           Configurable evdev Hold / Toggle listener + /dev/input doctor
-  paratype-inject/           Wayland/X11 clipboard-preserving injector + FlowClient + Larynx HTTP
-  paratype-app/              GTK4 + gtk4-layer-shell floating pill, Settings, Doctor UI
-```
+### 1. Dependencies
 
-## Quick Start (Ubuntu / Debian Wayland or X11)
-
-### 1. Install System Dependencies
+Ubuntu 26.04 / Debian 13 (Ubuntu 24.04 does not package `gtk4-layer-shell`):
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y \
-  build-essential cmake ninja-build pkg-config \
+sudo apt-get install -y build-essential cmake ninja-build pkg-config curl \
   libasound2-dev libgtk-4-dev libgtk4-layer-shell-dev \
-  wl-clipboard wtype xsel xdotool
-
-# Allow non-root global hotkey detection via /dev/input (log out & back in afterwards)
-sudo usermod -aG input "$USER"
+  wl-clipboard wtype ydotool xsel xdotool
 ```
 
-Install Rust if you do not have `cargo` yet:
+Arch / CachyOS:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+sudo pacman -S --needed base-devel cmake ninja pkgconf alsa-lib gtk4 \
+  gtk4-layer-shell rust wl-clipboard wtype ydotool
 ```
 
-### Arch Linux / CachyOS
+Rust 1.88 or newer is required. If your distribution's is older, use [rustup](https://rustup.rs).
+
+### 2. Build, install, download a model
 
 ```bash
-sudo pacman -S --needed \
-  base-devel cmake ninja pkgconf \
-  alsa-lib gtk4 gtk4-layer-shell rust \
-  wl-clipboard ydotool vulkan-headers shaderc
+git clone https://github.com/hosteren/paratype && cd paratype
+scripts/install.sh                  # installs to ~/.local
+scripts/setup-models.sh --starter   # ~740 MB, checksum verified
+```
 
-# Allow non-root global hotkey detection via /dev/input and ydotool (/dev/uinput):
-sudo usermod -aG input "$USER"
+### 3. Allow the hotkey
+
+Paratype reads the hotkey from `/dev/input`, which needs the `input` group:
+
+```bash
+sudo usermod -aG input "$USER"      # then log out and back in
+```
+
+> **Know what this grants:** every program running as your user can then read all keystrokes, including passwords. That is the cost of a global hotkey without compositor support.
+
+### 4. Run
+
+```bash
+paratype --doctor   # checks microphone, hotkey and paste tools
+paratype
+```
+
+On KDE Plasma and GNOME Wayland, pasting goes through `ydotool`, which needs `/dev/uinput` access and its daemon:
+
+```bash
 echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
   | sudo tee /etc/udev/rules.d/80-uinput.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
-
-# Log out and back in once, then enable ydotoold on KDE Plasma / GNOME Wayland:
-systemctl --user enable --now ydotool.service
+systemctl --user enable --now ydotool.service   # unit name varies by distribution
 ```
 
-To enable GPU acceleration with Vulkan (`AMD` / `Intel` / `NVIDIA`), configure CMake with `-DPARATYPE_VULKAN=ON` below.
+## Voice API instead of a local model
 
-### 2. Build the C++ Speech Core & Run the Rust Workspace
+In **Settings → Voice API**, or in `~/.config/paratype/config.toml`:
+
+```toml
+[stt]
+provider = "api"                    # "local" (default) or "api"
+url = "https://api.openai.com/v1"   # with or without /v1
+model = "whisper-1"
+api_key_env = "OPENAI_API_KEY"      # or api_key = "..." (the file is mode 0600)
+```
+
+Your audio is then sent to that URL. There is no silent fallback between local and remote. Use `https://` for anything that is not on your own machine.
+
+## Flow cleanup
+
+Choose a mode (Clean, Concise or Code) in Settings. Run a local model in-process:
+
+```bash
+scripts/setup-models.sh --qwen35-4b
+```
+
+or point `[flow]` at an OpenAI-compatible server, which receives your transcript text:
+
+```toml
+[flow]
+mode = "clean"
+backend = "http"
+endpoint = "http://127.0.0.1:8080"  # e.g. llama-server, bound to loopback
+model = "Qwen3.5-4B-Q4_K_M"
+api_key_env = ""
+```
+
+## GPU
+
+`scripts/install.sh --vulkan` builds with Vulkan (install your distribution's Vulkan headers and `glslc`/`shaderc`). Whisper and Flow models use the GPU. Parakeet stays on the CPU by default because its Vulkan output is wrong on this engine.
+
+## Known limits
+
+- **GNOME Wayland has no layer-shell.** The HUD is an ordinary window there and can take focus.
+- The default model scores 9.8% word error rate on 40 FLEURS Danish and English clips; see [benchmarks](docs/BENCHMARKS.md). Ekko is experimental and currently unreliable.
+- Logs hold timings and lengths, not your words. Set `PARATYPE_LOG_TRANSCRIPTS=1` to include text while debugging.
+
+## Development
 
 ```bash
 cmake -S core -B core/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build core/build --parallel
-
-# Benchmark the C++ core directly on a 16 kHz WAV file:
-./core/build/paratype-bench /path/to/parakeet-redux-Q8_0.gguf /path/to/sample.wav
-
-# Run tests and launch the floating pill app:
-cargo test --workspace
-cargo run --release -p paratype-app
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-### 3. Optional Local Flow Cleanup (`Ternary-Bonsai-2-2B`)
-
-Run a loopback-only `llama-server` (`127.0.0.1:8080`) with `Ternary-Bonsai-2-2B-Q2_0.gguf`:
-
-```bash
-llama-server -m /path/to/Ternary-Bonsai-2-2B-Q2_0.gguf \
-  --host 127.0.0.1 --port 8080 -c 4096 --min-p 0
+```text
+core/                  C++17 + GGML engines (libparatype_core, paratype-bench)
+crates/
+  paratype-core-sys/   FFI wrapper and build script
+  paratype-audio/      capture, level meter, noise gate
+  paratype-hotkey/     evdev hold/toggle listener
+  paratype-inject/     paste, voice API, Flow cleanup
+  paratype-app/        GTK4 HUD, Settings, themes, CLI
+themes/                built-in HUD themes
 ```
 
-Paratype formats requests with `enable_thinking: false` and strips any residual `<think>...</think>` blocks automatically. If the Flow server is offline or slow, Paratype fails open and injects the raw Parakeet transcript immediately.
+See [SECURITY.md](SECURITY.md) to report a vulnerability.
 
-## Licenses & Attributions
+## Licences
 
-MIT License — see [`LICENSE`](LICENSE) and [`docs/NOTICES.md`](docs/NOTICES.md).
+MIT, see [`LICENSE`](LICENSE). Vendored code and downloadable models keep their own licences: [`docs/NOTICES.md`](docs/NOTICES.md).
 
 ## Support / Tip Crypto
 
-If Paratype saves you time, you can tip crypto via our offline QR page in [`docs/tip.html`](docs/tip.html) or directly to any of these Trezor Safe 3 receive addresses:
+If Paratype saves you time, you can tip crypto to any of these Trezor Safe 3 receive addresses ([`docs/tip.html`](docs/tip.html) has QR codes: download it and open it in a browser):
 
 - **Base / Arbitrum / Optimism / Ethereum:** `0x3E1d4AD28baad018bBe919546ddb262B96dEEFAD`
 - **Solana:** `CNSRZ3UegtmHySsduJPQ4uNTTzA5Ut4N5J4Cau3kBG78`

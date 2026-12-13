@@ -10,7 +10,7 @@
   - C++ core: `cmake -S core -B core/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build core/build --parallel`
   - Workspace: `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 - **Wayland, Vulkan & Diagnostics Invariants:**
-  - `paratype_core_open` defaults `GGML_VK_DISABLE_COOPMAT2=1` and `PARAKEET_DEVICE=cpu` (on Vulkan-only builds without CUDA, via `setenv(..., 0)`) because GGML Vulkan drops real-world FastConformer speech transcripts to blank while CPU runs in ~150-370 ms with 0 MB VRAM and `Ternary-Bonsai` remains on `Vulkan0` (~150 tok/s).
+  - `paratype_core_open` defaults `GGML_VK_DISABLE_COOPMAT2=1` and `PARAKEET_DEVICE=cpu` (on Vulkan-only builds without CUDA, via `setenv(..., 0)`) because GGML Vulkan returns wrong FastConformer transcripts (rechecked December 2026, after dithering fixed the separate blank-output bug on quiet lead-ins) while CPU is correct with 0 MB VRAM; Flow models stay on `Vulkan0`.
   - Keep `LayerShell` `KeyboardMode::None` on overlay pills so Wayland focus stays with the active app, **without** setting `focusable(false)` / `can_focus(false)` on the GTK window/buttons (which blocks pointer clicks on KWin).
   - Emit concise `[paratype]` structured stderr telemetry for startup, audio capture duration/RMS, noise-gate drops, STT latency, Flow mode/latency, and injection backend.
 - **Documentation:** Update `README.md` and `docs/NOTICES.md` whenever changing model licenses, hotkey defaults, or supported backends.
