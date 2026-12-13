@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use paratype_audio::BluetoothHfpProfile;
 use paratype_hotkey::HotkeyBinding;
 use paratype_inject::{FlowConfig, LarynxConfig};
 use serde::{Deserialize, Serialize};
@@ -69,8 +70,14 @@ pub struct AppConfig {
     pub audio_device: String,
     #[serde(default = "default_true")]
     pub bluetooth_keep_warm: bool,
+    #[serde(default)]
+    pub bluetooth_hfp_profile: BluetoothHfpProfile,
     #[serde(default = "default_bt_idle_secs")]
     pub bluetooth_idle_secs: u64,
+    #[serde(default = "default_whisper_beam_size")]
+    pub whisper_beam_size: u8,
+    #[serde(default = "default_whisper_temp_inc")]
+    pub whisper_temp_inc: f32,
     pub preserve_clipboard: bool,
     pub min_audio_secs: f32,
     pub min_peak_rms: f32,
@@ -102,6 +109,14 @@ fn default_bt_idle_secs() -> u64 {
     60
 }
 
+fn default_whisper_beam_size() -> u8 {
+    1
+}
+
+fn default_whisper_temp_inc() -> f32 {
+    0.0
+}
+
 fn default_status_timeout_secs() -> u64 {
     10
 }
@@ -113,7 +128,7 @@ fn default_preferred_languages() -> Vec<String> {
 fn default_flow_model_path() -> String {
     dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from(".cache"))
-        .join("paratype/models/Ternary-Bonsai-2-2B-Q2_0.gguf")
+        .join("paratype/models/Qwen3.5-4B-Q4_K_M.gguf")
         .to_string_lossy()
         .into_owned()
 }
@@ -122,7 +137,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         let model_default = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from(".cache"))
-            .join("paratype/models/parakeet-redux-Q8_0.gguf");
+            .join("paratype/models/ggml-edda-turbo-en-da-q5_0.bin");
         Self {
             model_path: model_default.to_string_lossy().into_owned(),
             asr_profiles: Vec::new(),
@@ -132,7 +147,10 @@ impl Default for AppConfig {
             preferred_languages: default_preferred_languages(),
             audio_device: String::new(),
             bluetooth_keep_warm: true,
+            bluetooth_hfp_profile: BluetoothHfpProfile::default(),
             bluetooth_idle_secs: default_bt_idle_secs(),
+            whisper_beam_size: default_whisper_beam_size(),
+            whisper_temp_inc: default_whisper_temp_inc(),
             preserve_clipboard: true,
             min_audio_secs: 0.25,
             min_peak_rms: 0.004,
@@ -385,5 +403,31 @@ mod tests {
         assert_eq!(parsed.status_timeout_secs, 6);
         assert!(parsed.append_trailing_space);
         assert_eq!(parsed.language, "sv");
+    }
+
+    #[test]
+    fn roundtrips_bluetooth_and_hyperparams_with_backwards_compat() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.bluetooth_hfp_profile, BluetoothHfpProfile::Auto);
+        assert_eq!(cfg.whisper_beam_size, 1);
+        assert!((cfg.whisper_temp_inc - 0.0).abs() < 1e-6);
+        assert_eq!(cfg.flow.max_tokens, 256);
+        assert!(cfg.flow.dynamic_max_tokens);
+        assert_eq!(cfg.flow.fast_path_max_words, 4);
+
+        cfg.bluetooth_hfp_profile = BluetoothHfpProfile::Msbc;
+        cfg.whisper_beam_size = 5;
+        cfg.whisper_temp_inc = 0.2;
+        cfg.flow.max_tokens = 192;
+        cfg.flow.dynamic_max_tokens = false;
+        cfg.flow.fast_path_max_words = 6;
+        let toml_text = toml::to_string_pretty(&cfg).expect("serialize");
+        let back: AppConfig = toml::from_str(&toml_text).expect("deserialize");
+        assert_eq!(back.bluetooth_hfp_profile, BluetoothHfpProfile::Msbc);
+        assert_eq!(back.whisper_beam_size, 5);
+        assert!((back.whisper_temp_inc - 0.2).abs() < 1e-6);
+        assert_eq!(back.flow.max_tokens, 192);
+        assert!(!back.flow.dynamic_max_tokens);
+        assert_eq!(back.flow.fast_path_max_words, 6);
     }
 }

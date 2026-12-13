@@ -17,17 +17,17 @@ use gtk4::{
     STYLE_PROVIDER_PRIORITY_APPLICATION, STYLE_PROVIDER_PRIORITY_USER,
 };
 use paratype_audio::{
-    is_bluetooth_source, list_input_devices, passes_noise_gate, AudioRecorder, WarmBluetoothMic,
-    METER_BARS,
+    is_bluetooth_source, list_input_devices, passes_noise_gate, resolve_default_source_id,
+    AudioRecorder, BluetoothHfpProfile, WarmBluetoothMic, METER_BARS,
 };
 use paratype_core_sys::{Engine, FlowEngine};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
     apply_exact_aliases, build_flow_prompt_pack, build_flow_prompt_pack_for_text,
-    build_whisper_initial_prompt, clean_hypotheses_with_http_fail_open, copy_to_clipboard,
-    diagnose_inject, encode_wav_pcm16, format_flow_user_prompt, inject_text, learn_correction,
-    retrieve_phonetic_hints, should_skip_llm_fast_path, transcribe_via_larynx, verify_llm_output,
-    CleanupMode, FlowBackend,
+    build_whisper_initial_prompt, clean_hypotheses_with_http_fail_open, compute_flow_max_tokens,
+    copy_to_clipboard, diagnose_inject, encode_wav_pcm16, format_flow_user_prompt, inject_text,
+    learn_correction, retrieve_phonetic_hints, should_skip_llm_fast_path_with_limit,
+    transcribe_via_larynx, verify_llm_output, CleanupMode, FlowBackend,
 };
 
 use crate::config::{
@@ -56,6 +56,10 @@ enum WorkerMsg {
         model_path: String,
         result: Result<Arc<FlowEngine>, String>,
     },
+    BluetoothMicReady {
+        device_id: String,
+        result: Result<WarmBluetoothMic, String>,
+    },
     EmptyOrQuiet,
     Failed(String),
 }
@@ -64,12 +68,37 @@ struct RuntimeState {
     cfg: AppConfig,
     recorder: Option<AudioRecorder>,
     warm_bt: Option<WarmBluetoothMic>,
+    bt_warming: bool,
+    bt_pending_capture: bool,
     engine: Option<Arc<Engine>>,
     flow_engine: Option<Arc<FlowEngine>>,
     recording: bool,
     last_preview_poll: Instant,
     last_raw_asr: String,
     last_final_text: String,
+}
+
+fn effective_bt_device_id(audio_device: &str) -> Option<String> {
+    let trimmed = audio_device.trim();
+    if !trimmed.is_empty() {
+        if is_bluetooth_source(trimmed) {
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
+    } else {
+        resolve_default_source_id().filter(|id| is_bluetooth_source(id))
+    }
+}
+
+fn spawn_bt_warm(tx: mpsc::Sender<WorkerMsg>, device_id: String, hfp_profile: BluetoothHfpProfile) {
+    thread::spawn(move || {
+        let res = WarmBluetoothMic::open(&device_id, hfp_profile).map_err(|e| e.to_string());
+        let _ = tx.send(WorkerMsg::BluetoothMicReady {
+            device_id,
+            result: res,
+        });
+    });
 }
 
 fn main() {
@@ -125,6 +154,7 @@ fn print_doctor() {
 fn build_ui(app: &Application) {
     let mut cfg = load_or_default(&config_path());
     cfg.ensure_discovered_profiles();
+    paratype_core_sys::set_whisper_params(cfg.whisper_beam_size, cfg.whisper_temp_inc);
     let provider = CssProvider::new();
     provider.load_from_string(theme::build_css(cfg.theme));
     if let Some(display) = Display::default() {
@@ -152,6 +182,8 @@ fn build_ui(app: &Application) {
         cfg: cfg.clone(),
         recorder: None,
         warm_bt: None,
+        bt_warming: false,
+        bt_pending_capture: false,
         engine: None,
         flow_engine: None,
         recording: false,
@@ -182,6 +214,12 @@ fn build_ui(app: &Application) {
     }
 
     let (work_tx, work_rx) = mpsc::channel::<WorkerMsg>();
+    if cfg.bluetooth_keep_warm {
+        if let Some(bt_dev) = effective_bt_device_id(&cfg.audio_device) {
+            state.borrow_mut().bt_warming = true;
+            spawn_bt_warm(work_tx.clone(), bt_dev, cfg.bluetooth_hfp_profile);
+        }
+    }
     let app_for_settings = app.clone();
     let state_for_settings = Rc::clone(&state);
     let provider_for_settings = provider.clone();
@@ -393,53 +431,57 @@ fn build_ui(app: &Application) {
                     } else {
                         Some(st.cfg.audio_device.clone())
                     };
-                    let use_warm_bt = st.cfg.bluetooth_keep_warm
-                        && preferred.as_deref().is_some_and(is_bluetooth_source);
-                    let start_res: Result<String, paratype_audio::AudioError> = if use_warm_bt {
-                        let dev_id = preferred.as_deref().unwrap_or_default();
-                        let reuse = st
-                            .warm_bt
-                            .as_mut()
-                            .is_some_and(|bt| bt.device_id() == dev_id && bt.is_alive());
-                        if !reuse {
+                    if let Some(bt_dev) = effective_bt_device_id(&st.cfg.audio_device) {
+                        let hfp_profile = st.cfg.bluetooth_hfp_profile;
+                        let reuse = st.warm_bt.as_mut().is_some_and(|bt| {
+                            bt.device_id() == bt_dev
+                                && bt.hfp_profile() == hfp_profile
+                                && bt.is_alive()
+                        });
+                        if reuse {
+                            if let Some(bt) = st.warm_bt.as_mut() {
+                                bt.begin_capture();
+                            }
+                            eprintln!("[paratype] recording started (device={bt_dev})");
+                            let style = st.cfg.preview_style;
+                            let prefix = st.cfg.preview_prefix.clone();
+                            st.recording = true;
+                            st.bt_pending_capture = false;
+                            st.last_preview_poll = Instant::now();
+                            pill_tick.set_preview(style, &prefix, None, true);
+                            pill_tick.set_state(PillPhase::Recording, "● Listening…", "0.0 s");
+                        } else {
                             if let Some(old) = st.warm_bt.take() {
                                 old.shutdown();
                             }
-                            match WarmBluetoothMic::open(dev_id) {
-                                Ok(bt) => st.warm_bt = Some(bt),
-                                Err(err) => {
-                                    eprintln!("[paratype] mic error: {err}");
-                                    pill_tick.set_state(
-                                        PillPhase::Error,
-                                        &format!("✕ Mic error: {err}"),
-                                        "audio err",
-                                    );
-                                    continue;
-                                }
+                            st.recording = true;
+                            st.bt_pending_capture = true;
+                            st.last_preview_poll = Instant::now();
+                            if !st.bt_warming {
+                                st.bt_warming = true;
+                                spawn_bt_warm(work_tx.clone(), bt_dev, hfp_profile);
                             }
+                            pill_tick.set_state(
+                                PillPhase::Recording,
+                                "● Switching BT mic…",
+                                "bt sync",
+                            );
                         }
-                        if let Some(bt) = st.warm_bt.as_mut() {
-                            bt.begin_capture();
-                            Ok(bt.device_id().to_string())
-                        } else {
-                            unreachable!()
-                        }
-                    } else {
-                        if let Some(old) = st.warm_bt.take() {
-                            old.shutdown();
-                        }
-                        AudioRecorder::start(preferred.as_deref()).map(|rec| {
+                        continue;
+                    }
+
+                    if let Some(old) = st.warm_bt.take() {
+                        old.shutdown();
+                    }
+                    match AudioRecorder::start(preferred.as_deref()) {
+                        Ok(rec) => {
                             let label = rec.device_label().to_string();
                             st.recorder = Some(rec);
-                            label
-                        })
-                    };
-                    match start_res {
-                        Ok(label) => {
                             eprintln!("[paratype] recording started (device={label})");
                             let style = st.cfg.preview_style;
                             let prefix = st.cfg.preview_prefix.clone();
                             st.recording = true;
+                            st.bt_pending_capture = false;
                             st.last_preview_poll = Instant::now();
                             pill_tick.set_preview(style, &prefix, None, true);
                             pill_tick.set_state(PillPhase::Recording, "● Listening…", "0.0 s");
@@ -460,6 +502,19 @@ fn build_ui(app: &Application) {
                         continue;
                     }
                     st.recording = false;
+                    if st.bt_pending_capture {
+                        st.bt_pending_capture = false;
+                        let hk_label = format_hotkey(&st.cfg.hotkey);
+                        let prof_label = st.cfg.active_profile_label();
+                        drop(st);
+                        pill_tick.update_bars([0.08; METER_BARS]);
+                        pill_tick.set_state(
+                            PillPhase::Ready,
+                            &format!("✓ Ready ({prof_label}) · {hk_label}"),
+                            "cancelled",
+                        );
+                        continue;
+                    }
                     let cfg_snap = st.cfg.clone();
                     let engine_snap = st.engine.clone();
                     let flow_snap = st.flow_engine.clone();
@@ -604,7 +659,7 @@ fn build_ui(app: &Application) {
                         preview_busy.store(false, Ordering::Release);
                     }
                 }
-            } else {
+            } else if st.cfg.bluetooth_idle_secs > 0 {
                 let idle_limit = Duration::from_secs(st.cfg.bluetooth_idle_secs.max(10));
                 let expired = st
                     .warm_bt
@@ -717,6 +772,63 @@ fn build_ui(app: &Application) {
                             &format!("✕ Flow load: {err}"),
                             "err",
                         );
+                    }
+                },
+                WorkerMsg::BluetoothMicReady { device_id, result } => match result {
+                    Ok(mut bt) => {
+                        let mut start_now = false;
+                        let mut style = PreviewStyle::Editorial;
+                        let mut prefix = String::new();
+                        {
+                            let mut st_mut = state_tick.borrow_mut();
+                            st_mut.bt_warming = false;
+                            let matches_cfg = effective_bt_device_id(&st_mut.cfg.audio_device)
+                                .as_deref()
+                                == Some(device_id.as_str())
+                                && bt.hfp_profile() == st_mut.cfg.bluetooth_hfp_profile;
+                            if matches_cfg && (st_mut.cfg.bluetooth_keep_warm || st_mut.recording) {
+                                if st_mut.recording && st_mut.bt_pending_capture {
+                                    bt.begin_capture();
+                                    st_mut.bt_pending_capture = false;
+                                    st_mut.last_preview_poll = Instant::now();
+                                    start_now = true;
+                                    style = st_mut.cfg.preview_style;
+                                    prefix = st_mut.cfg.preview_prefix.clone();
+                                }
+                                if let Some(old) = st_mut.warm_bt.replace(bt) {
+                                    drop(st_mut);
+                                    old.shutdown();
+                                }
+                            } else {
+                                drop(st_mut);
+                                bt.shutdown();
+                            }
+                        }
+                        if start_now {
+                            eprintln!("[paratype] recording started (device={device_id})");
+                            pill_tick.set_preview(style, &prefix, None, true);
+                            pill_tick.set_state(PillPhase::Recording, "● Listening…", "0.0 s");
+                        }
+                    }
+                    Err(err) => {
+                        let mut was_pending = false;
+                        {
+                            let mut st_mut = state_tick.borrow_mut();
+                            st_mut.bt_warming = false;
+                            if st_mut.bt_pending_capture {
+                                st_mut.bt_pending_capture = false;
+                                st_mut.recording = false;
+                                was_pending = true;
+                            }
+                        }
+                        eprintln!("[paratype] bluetooth warm error ({device_id}): {err}");
+                        if was_pending {
+                            pill_tick.set_state(
+                                PillPhase::Error,
+                                &format!("✕ BT mic: {err}"),
+                                "audio err",
+                            );
+                        }
                     }
                 },
                 WorkerMsg::EmptyOrQuiet => {
@@ -838,7 +950,13 @@ fn run_pipeline(
         (alias_fallback, 0.0)
     } else {
         let hints = retrieve_phonetic_hints(&hyp_refs, &cfg.flow.vocabulary, 5);
-        if cfg.flow.fast_path_bypass && should_skip_llm_fast_path(cfg.flow.mode, &hyp_refs, &hints)
+        if cfg.flow.fast_path_bypass
+            && should_skip_llm_fast_path_with_limit(
+                cfg.flow.mode,
+                &hyp_refs,
+                &hints,
+                cfg.flow.fast_path_max_words as usize,
+            )
         {
             eprintln!("[paratype] flow=fast_path_bypass text={:?}", alias_fallback);
             (alias_fallback, 0.0)
@@ -847,8 +965,7 @@ fn run_pipeline(
             let pack =
                 build_flow_prompt_pack_for_text(cfg.flow.mode, &cfg.preferred_languages, &hyp_refs);
             let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
-            let raw_words = alias_fallback.split_whitespace().count();
-            let max_tokens = (raw_words * 3 + 24).clamp(24, 256) as i32;
+            let max_tokens = compute_flow_max_tokens(&cfg.flow, &alias_fallback) as i32;
             match flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, max_tokens) {
                 Ok(out) => {
                     let decision = verify_llm_output(&hyp_refs, &out.text, cfg.flow.mode);
@@ -1050,6 +1167,26 @@ fn show_settings_window(
         "Keep Bluetooth mic warm (prevents Shokz A2DP/HFP drops)",
         cfg.bluetooth_keep_warm,
     );
+    let bt_row = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(10)
+        .homogeneous(true)
+        .build();
+    let bt_codec_dropdown = DropDown::from_strings(&[
+        "Auto (CVSD -> mSBC)",
+        "mSBC (16 kHz wideband)",
+        "CVSD (8 kHz compatible)",
+    ]);
+    bt_codec_dropdown.set_selected(match cfg.bluetooth_hfp_profile {
+        BluetoothHfpProfile::Auto => 0,
+        BluetoothHfpProfile::Msbc => 1,
+        BluetoothHfpProfile::Cvsd => 2,
+    });
+    labeled_col(&bt_row, "Bluetooth HFP codec", &bt_codec_dropdown);
+    let bt_idle_entry = Entry::new();
+    bt_idle_entry.set_text(&cfg.bluetooth_idle_secs.to_string());
+    labeled_col(&bt_row, "BT warm idle (s, 0=stay)", &bt_idle_entry);
+    audio_card.append(&bt_row);
     stack.add_titled(&audio_card, Some("audio"), "Audio");
 
     // --- Tab 2: Hotkey ---
@@ -1208,6 +1345,27 @@ fn show_settings_window(
         });
     }
 
+    let whisper_row = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(10)
+        .homogeneous(true)
+        .build();
+    let beam_entry = Entry::new();
+    beam_entry.set_text(&cfg.whisper_beam_size.to_string());
+    labeled_col(
+        &whisper_row,
+        "Whisper beam size (1=greedy, 5=beam)",
+        &beam_entry,
+    );
+    let temp_inc_entry = Entry::new();
+    temp_inc_entry.set_text(&format!("{:.2}", cfg.whisper_temp_inc));
+    labeled_col(
+        &whisper_row,
+        "Whisper temp fallback (0.0–0.4)",
+        &temp_inc_entry,
+    );
+    models_card.append(&whisper_row);
+
     let flow_backend_dropdown = DropDown::from_strings(&[
         "Auto (In-Process Bonsai if loaded, else HTTP)",
         "In-Process (Ternary-Bonsai GGUF)",
@@ -1280,9 +1438,34 @@ fn show_settings_window(
     );
     let fast_path_switch = labeled_switch(
         &flow_card,
-        "Skip LLM on short clean bursts (1-4 words, no fillers/hints)",
+        "Skip LLM on short clean bursts (no fillers/hints)",
         cfg.flow.fast_path_bypass,
     );
+    let dyn_tokens_switch = labeled_switch(
+        &flow_card,
+        "Dynamic max tokens cap (scales with utterance length)",
+        cfg.flow.dynamic_max_tokens,
+    );
+    let flow_tuning_row = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(10)
+        .homogeneous(true)
+        .build();
+    let flow_max_tok_entry = Entry::new();
+    flow_max_tok_entry.set_text(&cfg.flow.max_tokens.to_string());
+    labeled_col(
+        &flow_tuning_row,
+        "Max output tokens (24–512)",
+        &flow_max_tok_entry,
+    );
+    let fast_path_words_entry = Entry::new();
+    fast_path_words_entry.set_text(&cfg.flow.fast_path_max_words.to_string());
+    labeled_col(
+        &flow_tuning_row,
+        "Fast-path max words (1–12)",
+        &fast_path_words_entry,
+    );
+    flow_card.append(&flow_tuning_row);
 
     let vocab_entry = labeled_entry(
         &flow_card,
@@ -1357,8 +1540,21 @@ fn show_settings_window(
         if let Ok(v) = min_secs_entry.text().trim().parse::<f32>() {
             next.min_audio_secs = v.clamp(0.05, 5.0);
         }
+        let prev_audio_device = state.borrow().cfg.audio_device.clone();
+        let prev_hfp_profile = state.borrow().cfg.bluetooth_hfp_profile;
         next.bluetooth_keep_warm = bt_warm_switch.is_active();
-        if !next.bluetooth_keep_warm || next.audio_device != state.borrow().cfg.audio_device {
+        next.bluetooth_hfp_profile = match bt_codec_dropdown.selected() {
+            1 => BluetoothHfpProfile::Msbc,
+            2 => BluetoothHfpProfile::Cvsd,
+            _ => BluetoothHfpProfile::Auto,
+        };
+        if let Ok(v) = bt_idle_entry.text().trim().parse::<u64>() {
+            next.bluetooth_idle_secs = v.min(3600);
+        }
+        if !next.bluetooth_keep_warm
+            || next.audio_device != prev_audio_device
+            || next.bluetooth_hfp_profile != prev_hfp_profile
+        {
             if let Some(bt) = state.borrow_mut().warm_bt.take() {
                 bt.shutdown();
             }
@@ -1406,6 +1602,15 @@ fn show_settings_window(
         }
 
         next.model_path = model_entry.text().trim().to_string();
+        if let Ok(v) = beam_entry.text().trim().parse::<u8>() {
+            next.whisper_beam_size = v.clamp(1, 10);
+        }
+        if let Ok(v) = temp_inc_entry.text().trim().parse::<f32>() {
+            if v.is_finite() {
+                next.whisper_temp_inc = v.clamp(0.0, 1.0);
+            }
+        }
+        paratype_core_sys::set_whisper_params(next.whisper_beam_size, next.whisper_temp_inc);
         next.ensure_discovered_profiles();
         next.flow.mode = match flow_mode_dropdown.selected() {
             1 => CleanupMode::Clean,
@@ -1434,6 +1639,13 @@ fn show_settings_window(
             .collect();
         next.flow.nbest_enabled = nbest_switch.is_active();
         next.flow.fast_path_bypass = fast_path_switch.is_active();
+        next.flow.dynamic_max_tokens = dyn_tokens_switch.is_active();
+        if let Ok(v) = flow_max_tok_entry.text().trim().parse::<u16>() {
+            next.flow.max_tokens = v.clamp(24, 512);
+        }
+        if let Ok(v) = fast_path_words_entry.text().trim().parse::<u8>() {
+            next.flow.fast_path_max_words = v.clamp(1, 12);
+        }
 
         provider_c.load_from_string(theme::build_css(next.theme));
         if let Some(pill) = pill_holder.borrow().as_ref() {
@@ -1489,6 +1701,22 @@ fn show_settings_window(
         {
             if let Some(arc) = state.borrow().flow_engine.clone() {
                 spawn_flow_warmup(arc, next.flow.mode, next.preferred_languages.clone());
+            }
+        }
+        if next.bluetooth_keep_warm {
+            if let Some(bt_dev) = effective_bt_device_id(&next.audio_device) {
+                let needs_warm = {
+                    let st_ref = state.borrow();
+                    !st_ref.bt_warming
+                        && !st_ref.warm_bt.as_ref().is_some_and(|bt| {
+                            bt.device_id() == bt_dev
+                                && bt.hfp_profile() == next.bluetooth_hfp_profile
+                        })
+                };
+                if needs_warm {
+                    state.borrow_mut().bt_warming = true;
+                    spawn_bt_warm(tx_flow.clone(), bt_dev, next.bluetooth_hfp_profile);
+                }
             }
         }
         state.borrow_mut().cfg = next;

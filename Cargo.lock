@@ -1368,6 +1368,7 @@ name = "paratype-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "serde",
  "thiserror 2.0.21",
 ]
 

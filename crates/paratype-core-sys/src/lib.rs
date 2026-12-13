@@ -33,6 +33,7 @@ struct ParatypeResultRaw {
 extern "C" {
     fn paratype_core_version() -> *const c_char;
     fn paratype_core_engine_backend(engine: *const ParatypeEngineOpaque) -> *const c_char;
+    fn paratype_core_set_whisper_params(beam_size: c_int, temperature_inc: c_float);
     fn paratype_core_open(
         gguf_path: *const c_char,
         out_load_ms: *mut c_double,
@@ -164,6 +165,16 @@ pub fn version() -> &'static str {
         return "unknown";
     }
     unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("unknown")
+}
+
+pub fn set_whisper_params(beam_size: u8, temperature_inc: f32) {
+    let clamped_beam = c_int::from(beam_size.clamp(1, 10));
+    let clamped_ti = if temperature_inc.is_finite() {
+        temperature_inc.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    unsafe { paratype_core_set_whisper_params(clamped_beam, clamped_ti) };
 }
 
 impl Engine {
@@ -589,6 +600,9 @@ mod tests {
         let v = version();
         assert!(!v.is_empty());
         assert!(v.contains("ggml"));
+        set_whisper_params(1, 0.0);
+        set_whisper_params(5, 0.2);
+        set_whisper_params(1, 0.0);
     }
 
     #[test]

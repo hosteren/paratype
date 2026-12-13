@@ -5,6 +5,7 @@
 #include "whisper.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +28,9 @@ struct paratype_engine {
 };
 
 namespace {
+
+std::atomic<int> g_whisper_beam_size{1};
+std::atomic<float> g_whisper_temp_inc{0.0f};
 
 char* dup_cstr(const char* s) {
     if (!s) {
@@ -124,7 +128,7 @@ bool transcribe_whisper_16k(struct whisper_context* wctx,
         pcm_len = static_cast<int>(buf.size());
     }
 
-    int beam_size = 1;
+    int beam_size = std::clamp(g_whisper_beam_size.load(std::memory_order_relaxed), 1, 10);
     if (const char* b_env = std::getenv("PARATYPE_WHISPER_BEAM_SIZE")) {
         const int parsed = std::atoi(b_env);
         if (parsed >= 1 && parsed <= 10) {
@@ -138,7 +142,7 @@ bool transcribe_whisper_16k(struct whisper_context* wctx,
     } else {
         wp.beam_search.beam_size = beam_size;
     }
-    wp.temperature_inc = 0.0f;
+    wp.temperature_inc = std::max(0.0f, g_whisper_temp_inc.load(std::memory_order_relaxed));
     if (const char* ti_env = std::getenv("PARATYPE_WHISPER_TEMP_INC")) {
         wp.temperature_inc = std::strtof(ti_env, nullptr);
     }
@@ -204,6 +208,11 @@ const char* paratype_core_engine_backend(const paratype_engine_t* engine) {
         return "unknown";
     }
     return (engine->backend == AsrBackend::Whisper) ? "whisper" : "parakeet";
+}
+
+void paratype_core_set_whisper_params(int beam_size, float temperature_inc) {
+    g_whisper_beam_size.store(std::clamp(beam_size, 1, 10), std::memory_order_relaxed);
+    g_whisper_temp_inc.store(std::clamp(temperature_inc, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 paratype_engine_t* paratype_core_open(const char* gguf_path,

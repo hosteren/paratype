@@ -14,8 +14,8 @@ pub mod guardrails;
 pub mod phonetic;
 
 pub use guardrails::{
-    apply_exact_aliases, learn_correction, should_skip_llm_fast_path, verify_llm_output,
-    GuardrailDecision, LearnedCorrection,
+    apply_exact_aliases, learn_correction, should_skip_llm_fast_path,
+    should_skip_llm_fast_path_with_limit, verify_llm_output, GuardrailDecision, LearnedCorrection,
 };
 pub use phonetic::{double_metaphone, retrieve_phonetic_hints, PhoneticHint};
 
@@ -70,6 +70,14 @@ fn default_nbest_count() -> u8 {
     3
 }
 
+fn default_flow_max_tokens() -> u16 {
+    256
+}
+
+fn default_fast_path_max_words() -> u8 {
+    4
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowConfig {
     pub mode: CleanupMode,
@@ -89,6 +97,12 @@ pub struct FlowConfig {
     pub nbest_count: u8,
     #[serde(default = "default_true")]
     pub fast_path_bypass: bool,
+    #[serde(default = "default_fast_path_max_words")]
+    pub fast_path_max_words: u8,
+    #[serde(default = "default_flow_max_tokens")]
+    pub max_tokens: u16,
+    #[serde(default = "default_true")]
+    pub dynamic_max_tokens: bool,
 }
 
 impl Default for FlowConfig {
@@ -97,7 +111,7 @@ impl Default for FlowConfig {
             mode: CleanupMode::Off,
             backend: FlowBackend::Auto,
             endpoint: "http://127.0.0.1:8080".to_string(),
-            model: "Qwen3.5-9B-Q4_K_M".to_string(),
+            model: "Qwen3.5-4B-Q4_K_M".to_string(),
             timeout_ms: 2500,
             vocabulary: vec!["Paratype".to_string(), "Larynx".to_string()],
             replacements: Vec::new(),
@@ -105,7 +119,20 @@ impl Default for FlowConfig {
             nbest_beam_size: 6,
             nbest_count: 3,
             fast_path_bypass: true,
+            fast_path_max_words: default_fast_path_max_words(),
+            max_tokens: default_flow_max_tokens(),
+            dynamic_max_tokens: true,
         }
+    }
+}
+
+pub fn compute_flow_max_tokens(cfg: &FlowConfig, raw_text: &str) -> usize {
+    let cap = (cfg.max_tokens as usize).clamp(24, 512);
+    if cfg.dynamic_max_tokens {
+        let raw_words = raw_text.split_whitespace().count();
+        (raw_words * 3 + 24).clamp(24, cap)
+    } else {
+        cap
     }
 }
 
@@ -713,7 +740,14 @@ pub fn clean_hypotheses_with_http_fail_open(
     }
 
     let hints = retrieve_phonetic_hints(&hyp_refs, &cfg.vocabulary, 5);
-    if cfg.fast_path_bypass && should_skip_llm_fast_path(cfg.mode, &hyp_refs, &hints) {
+    if cfg.fast_path_bypass
+        && should_skip_llm_fast_path_with_limit(
+            cfg.mode,
+            &hyp_refs,
+            &hints,
+            cfg.fast_path_max_words as usize,
+        )
+    {
         return FlowOutcome {
             text: fallback,
             cleaned: false,
@@ -724,9 +758,10 @@ pub fn clean_hypotheses_with_http_fail_open(
 
     let pack = build_flow_prompt_pack_for_text(cfg.mode, preferred_languages, &hyp_refs);
     let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
+    let max_tokens = compute_flow_max_tokens(cfg, &fallback);
 
     let t0 = Instant::now();
-    match call_flow_endpoint(cfg, &pack, &user_prompt) {
+    match call_flow_endpoint(cfg, &pack, &user_prompt, max_tokens) {
         Ok(raw_llm) => {
             let decision = verify_llm_output(&hyp_refs, &raw_llm, cfg.mode);
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -754,6 +789,7 @@ fn call_flow_endpoint(
     cfg: &FlowConfig,
     pack: &FlowPromptPack,
     user_prompt: &str,
+    max_tokens: usize,
 ) -> Result<String, InjectError> {
     let url = format!("{}/v1/chat/completions", cfg.endpoint.trim_end_matches('/'));
     let client = Client::builder()
@@ -772,7 +808,7 @@ fn call_flow_endpoint(
         "model": cfg.model,
         "temperature": 0.0,
         "min_p": 0.0,
-        "max_tokens": 256,
+        "max_tokens": max_tokens,
         "chat_template_kwargs": { "enable_thinking": false },
         "messages": messages,
     });
@@ -967,5 +1003,23 @@ mod tests {
             &["Ove Sproy => Ove Sprogøe".into()],
         );
         assert_eq!(w_prompt, "Paratype, Olsen-banden, Ove Sprogøe");
+
+        let mut fcfg = FlowConfig::default();
+        assert_eq!(compute_flow_max_tokens(&fcfg, "hello world"), 30);
+        fcfg.dynamic_max_tokens = false;
+        fcfg.max_tokens = 192;
+        assert_eq!(compute_flow_max_tokens(&fcfg, "hello world"), 192);
+        assert!(should_skip_llm_fast_path_with_limit(
+            CleanupMode::Clean,
+            &["five words right here now"],
+            &[],
+            5
+        ));
+        assert!(!should_skip_llm_fast_path_with_limit(
+            CleanupMode::Clean,
+            &["five words right here now"],
+            &[],
+            4
+        ));
     }
 }

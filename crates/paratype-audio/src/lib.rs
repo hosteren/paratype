@@ -1,13 +1,14 @@
 use std::env;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, Stream};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const METER_BARS: usize = 20;
@@ -41,8 +42,89 @@ pub struct CapturedAudio {
     pub duration_secs: f32,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BluetoothHfpProfile {
+    #[default]
+    Auto,
+    Msbc,
+    Cvsd,
+}
+
 pub fn is_bluetooth_source(id: &str) -> bool {
-    id.trim().starts_with("bluez_input")
+    let t = id.trim();
+    t.starts_with("bluez_input") || t.starts_with("bluez_capture")
+}
+
+/// Maps a PipeWire/Pulse BlueZ source name (e.g. `bluez_input.C0:86:B3:B6:90:18`
+/// or `bluez_input.C0_86_B3_B6_90_18.0`) to its `bluez_card.<MAC>` name.
+pub fn bluez_card_from_source(source_id: &str) -> Option<String> {
+    let trimmed = source_id.trim();
+    let rest = trimmed
+        .strip_prefix("bluez_input.")
+        .or_else(|| trimmed.strip_prefix("bluez_capture_internal."))
+        .or_else(|| trimmed.strip_prefix("bluez_capture."))?;
+    let base = match rest.rsplit_once('.') {
+        Some((head, tail)) if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) => head,
+        _ => rest,
+    };
+    if base.is_empty() {
+        return None;
+    }
+    Some(format!("bluez_card.{}", base.replace(':', "_")))
+}
+
+pub fn resolve_default_source_id() -> Option<String> {
+    if !command_exists("pactl") {
+        return None;
+    }
+    let out = Command::new("pactl")
+        .args(["get-default-source"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn query_card_active_profile(card: &str) -> Option<String> {
+    let out = Command::new("pactl")
+        .args(["list", "cards"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut in_card = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("Card #") {
+            in_card = false;
+        } else if let Some(name) = t.strip_prefix("Name:") {
+            in_card = name.trim() == card;
+        } else if in_card {
+            if let Some(prof) = t.strip_prefix("Active Profile:") {
+                return Some(prof.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn set_card_profile(card: &str, profile: &str) -> bool {
+    Command::new("pactl")
+        .args(["set-card-profile", card, profile])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[derive(Debug, Clone)]
@@ -136,7 +218,7 @@ pub fn parse_pactl_sources(raw: &str, default_source: &str) -> Vec<AudioDeviceIn
 }
 
 pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
-    if command_exists("pactl") && command_exists("parecord") {
+    if command_exists("pactl") {
         let default_source = Command::new("pactl")
             .args(["get-default-source"])
             .output()
@@ -181,31 +263,52 @@ fn spawn_pipewire_capture(
     shared: Arc<Mutex<CaptureShared>>,
     running: Arc<AtomicBool>,
     gate: Option<Arc<AtomicBool>>,
+    frames_seen: Option<Arc<AtomicU64>>,
 ) -> Result<(Child, JoinHandle<()>, String), AudioError> {
-    let mut cmd = Command::new("parecord");
-    cmd.args([
-        "--raw",
-        "--format=float32le",
-        "--rate=16000",
-        "--channels=1",
-    ]);
-    if wanted.is_some_and(is_bluetooth_source) {
-        cmd.arg("--property=media.role=Communication");
+    let use_pw = command_exists("pw-record");
+    let mut cmd = if use_pw {
+        let mut c = Command::new("pw-record");
+        c.args([
+            "--raw",
+            "--format=f32",
+            "--rate=16000",
+            "--channels=1",
+            "--media-role=Communication",
+            "--latency=40ms",
+        ]);
+        if let Some(dev) = wanted {
+            c.arg(format!("--target={dev}"));
+        }
+        c.arg("-");
+        c
     } else {
-        cmd.arg("--latency-msec=40");
-    }
-    if let Some(dev) = wanted {
-        cmd.arg(format!("--device={dev}"));
-    }
+        let mut c = Command::new("parecord");
+        c.args([
+            "--raw",
+            "--format=float32le",
+            "--rate=16000",
+            "--channels=1",
+        ]);
+        if wanted.is_some_and(is_bluetooth_source) {
+            c.arg("--property=media.role=Communication");
+        } else {
+            c.arg("--latency-msec=40");
+        }
+        if let Some(dev) = wanted {
+            c.arg(format!("--device={dev}"));
+        }
+        c
+    };
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
+    let bin_name = if use_pw { "pw-record" } else { "parecord" };
     let mut child = cmd
         .spawn()
-        .map_err(|e| AudioError::StreamError(format!("parecord: {e}")))?;
+        .map_err(|e| AudioError::StreamError(format!("{bin_name}: {e}")))?;
     let mut stdout = child
         .stdout
         .take()
-        .ok_or_else(|| AudioError::StreamError("parecord missing stdout".to_string()))?;
+        .ok_or_else(|| AudioError::StreamError(format!("{bin_name} missing stdout")))?;
     let label = wanted.unwrap_or("@DEFAULT_SOURCE@").to_string();
     if let Some(err_pipe) = child.stderr.take() {
         let stderr_label = label.clone();
@@ -213,7 +316,7 @@ fn spawn_pipewire_capture(
             for line in BufReader::new(err_pipe).lines().map_while(Result::ok) {
                 let trimmed = line.trim();
                 if !trimmed.is_empty() {
-                    eprintln!("[paratype-audio] parecord ({stderr_label}): {trimmed}");
+                    eprintln!("[paratype-audio] {bin_name} ({stderr_label}): {trimmed}");
                 }
             }
         });
@@ -233,6 +336,9 @@ fn spawn_pipewire_capture(
                         samples.clear();
                         for &chunk in rem[..usable].as_chunks::<4>().0 {
                             samples.push(f32::from_le_bytes(chunk));
+                        }
+                        if let Some(counter) = &frames_seen {
+                            counter.fetch_add(samples.len() as u64, Ordering::AcqRel);
                         }
                         push_pcm_chunk(&shared, gate.as_deref(), &samples, 1);
                         rem.drain(..usable);
@@ -307,6 +413,8 @@ fn snapshot_shared(shared: &Arc<Mutex<CaptureShared>>) -> MeterSnapshot {
 
 pub struct WarmBluetoothMic {
     device_id: String,
+    hfp_profile: BluetoothHfpProfile,
+    card_restore: Option<(String, String)>,
     shared: Arc<Mutex<CaptureShared>>,
     running: Arc<AtomicBool>,
     capturing: Arc<AtomicBool>,
@@ -316,8 +424,34 @@ pub struct WarmBluetoothMic {
 }
 
 impl WarmBluetoothMic {
-    pub fn open(device_id: &str) -> Result<Self, AudioError> {
+    pub fn open(device_id: &str, hfp_profile: BluetoothHfpProfile) -> Result<Self, AudioError> {
         const SAMPLE_RATE: u32 = 16_000;
+        let card_restore = if let Some(card) = bluez_card_from_source(device_id) {
+            let prev = query_card_active_profile(&card);
+            let candidates: [&str; 2] = match hfp_profile {
+                // On Intel AX211 + Shokz OpenRun, CVSD eliminates mSBC corrupted-SCO static;
+                // fall back to mSBC if CVSD is unavailable on another headset.
+                BluetoothHfpProfile::Auto | BluetoothHfpProfile::Cvsd => {
+                    ["headset-head-unit-cvsd", "headset-head-unit"]
+                }
+                BluetoothHfpProfile::Msbc => ["headset-head-unit", "headset-head-unit-cvsd"],
+            };
+            let mut switched_to = None;
+            for prof in candidates {
+                if set_card_profile(&card, prof) {
+                    switched_to = Some(prof);
+                    break;
+                }
+            }
+            if let Some(target) = switched_to {
+                eprintln!("[paratype-audio] switched {card} -> {target}");
+            }
+            prev.filter(|p| !p.starts_with("headset-head-unit"))
+                .map(|p| (card, p))
+        } else {
+            None
+        };
+
         let shared = Arc::new(Mutex::new(CaptureShared {
             pcm: Vec::with_capacity(SAMPLE_RATE as usize * 15),
             bars: [0.0; METER_BARS],
@@ -328,15 +462,41 @@ impl WarmBluetoothMic {
         }));
         let running = Arc::new(AtomicBool::new(true));
         let capturing = Arc::new(AtomicBool::new(false));
-        let (child, reader, _) = spawn_pipewire_capture(
+        let frames_seen = Arc::new(AtomicU64::new(0));
+        let (mut child, reader, _) = spawn_pipewire_capture(
             Some(device_id),
             Arc::clone(&shared),
             Arc::clone(&running),
             Some(Arc::clone(&capturing)),
+            Some(Arc::clone(&frames_seen)),
         )?;
-        eprintln!("[paratype-audio] warm bluetooth mic opened ({device_id})");
+
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < deadline {
+            if frames_seen.load(Ordering::Acquire) > 0 {
+                break;
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                if let Some((ref card, ref prev)) = card_restore {
+                    let _ = set_card_profile(card, prev);
+                }
+                return Err(AudioError::StreamError(format!(
+                    "bluetooth capture exited early ({status})"
+                )));
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        // Discard initial A2DP -> HFP click/static transient frames while gate is closed.
+        thread::sleep(Duration::from_millis(250));
+
+        eprintln!(
+            "[paratype-audio] warm bluetooth mic ready ({device_id}, codec={hfp_profile:?}, frames={})",
+            frames_seen.load(Ordering::Relaxed)
+        );
         Ok(Self {
             device_id: device_id.to_string(),
+            hfp_profile,
+            card_restore,
             shared,
             running,
             capturing,
@@ -348,6 +508,10 @@ impl WarmBluetoothMic {
 
     pub fn device_id(&self) -> &str {
         &self.device_id
+    }
+
+    pub fn hfp_profile(&self) -> BluetoothHfpProfile {
+        self.hfp_profile
     }
 
     pub fn is_alive(&mut self) -> bool {
@@ -402,6 +566,9 @@ impl WarmBluetoothMic {
             if let Some(handle) = self.reader.take() {
                 let _ = handle.join();
             }
+            if let Some((card, prev)) = self.card_restore.take() {
+                let _ = set_card_profile(&card, &prev);
+            }
         }
     }
 }
@@ -416,7 +583,7 @@ impl AudioRecorder {
     pub fn start(preferred_device: Option<&str>) -> Result<Self, AudioError> {
         let wanted = preferred_device.map(str::trim).filter(|s| !s.is_empty());
 
-        if command_exists("parecord") {
+        if command_exists("pw-record") || command_exists("parecord") {
             return Self::start_pipewire(wanted);
         }
         Self::start_cpal(wanted)
@@ -433,8 +600,13 @@ impl AudioRecorder {
             sample_rate: SAMPLE_RATE,
         }));
         let recording = Arc::new(AtomicBool::new(true));
-        let (child, reader, device_label) =
-            spawn_pipewire_capture(wanted, Arc::clone(&shared), Arc::clone(&recording), None)?;
+        let (child, reader, device_label) = spawn_pipewire_capture(
+            wanted,
+            Arc::clone(&shared),
+            Arc::clone(&recording),
+            None,
+            None,
+        )?;
 
         Ok(Self {
             shared,
@@ -607,9 +779,16 @@ fn push_pcm_chunk(
             return;
         }
     }
-    let mono = downmix_mono(data, channels);
+    let mut mono = downmix_mono(data, channels);
     if mono.is_empty() {
         return;
+    }
+    for s in &mut mono {
+        *s = if s.is_finite() {
+            s.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
     }
     let rms = compute_rms(&mono);
     if let Ok(mut guard) = shared.lock() {
@@ -702,6 +881,34 @@ mod tests {
         assert_eq!(captured.samples.len(), 2);
         assert!((captured.peak_rms - 0.4).abs() < 1e-6);
         assert!(shared.lock().unwrap().pcm.is_empty());
+    }
+
+    #[test]
+    fn maps_bluez_source_ids_to_card_names() {
+        assert_eq!(
+            bluez_card_from_source("bluez_input.C0:86:B3:B6:90:18").as_deref(),
+            Some("bluez_card.C0_86_B3_B6_90_18")
+        );
+        assert_eq!(
+            bluez_card_from_source("bluez_input.C0_86_B3_B6_90_18.0").as_deref(),
+            Some("bluez_card.C0_86_B3_B6_90_18")
+        );
+        assert!(bluez_card_from_source("alsa_input.usb-SteelSeries").is_none());
+    }
+
+    #[test]
+    fn sanitizes_nan_and_out_of_range_pcm_samples() {
+        let shared = Arc::new(Mutex::new(CaptureShared {
+            pcm: Vec::new(),
+            bars: [0.0; METER_BARS],
+            bar_cursor: 0,
+            current_rms: 0.0,
+            peak_rms: 0.0,
+            sample_rate: 16_000,
+        }));
+        push_pcm_chunk(&shared, None, &[1.317, -2.5, f32::NAN, 0.25], 1);
+        let captured = build_captured_audio(&shared).unwrap();
+        assert_eq!(captured.samples, vec![1.0, -1.0, 0.0, 0.25]);
     }
 
     #[test]

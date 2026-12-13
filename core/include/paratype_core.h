@@ -28,6 +28,10 @@ void paratype_core_close(paratype_engine_t* engine);
 /* Returns "parakeet", "whisper", or "unknown". Static string; do not free. */
 const char* paratype_core_engine_backend(const paratype_engine_t* engine);
 
+/* Configure runtime Whisper decoding defaults (`beam_size` 1..=10, `temperature_inc` >= 0.0).
+   Environment variables PARATYPE_WHISPER_BEAM_SIZE / PARATYPE_WHISPER_TEMP_INC override if set. */
+void paratype_core_set_whisper_params(int beam_size, float temperature_inc);
+
 /* Transcribe mono float32 PCM samples (resampled internally if sample_rate != 16000).
    `lang` may be NULL or "" for auto / default, or e.g. "en", "da", "de".
    Always release returned buffers via paratype_core_free_result. */

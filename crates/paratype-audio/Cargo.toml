@@ -9,4 +9,5 @@ description = "Low-latency audio capture, downmix, live RMS bars, and noise-floo
 
 [dependencies]
 cpal = "0.15"
+serde.workspace = true
 thiserror.workspace = true

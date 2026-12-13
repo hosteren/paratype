@@ -205,6 +205,16 @@ pub fn should_skip_llm_fast_path(
     hypotheses: &[&str],
     hints: &[PhoneticHint],
 ) -> bool {
+    should_skip_llm_fast_path_with_limit(mode, hypotheses, hints, 4)
+}
+
+/// Configurable variant of [`should_skip_llm_fast_path`] allowing custom `max_words`.
+pub fn should_skip_llm_fast_path_with_limit(
+    mode: CleanupMode,
+    hypotheses: &[&str],
+    hints: &[PhoneticHint],
+    max_words: usize,
+) -> bool {
     if mode == CleanupMode::Off || hypotheses.len() > 1 || !hints.is_empty() {
         return false;
     }
@@ -216,7 +226,7 @@ pub fn should_skip_llm_fast_path(
         return true;
     }
     let words: Vec<&str> = trimmed.split_whitespace().collect();
-    if words.len() > 4 {
+    if words.len() > max_words {
         return false;
     }
     let lower = trimmed.to_lowercase();

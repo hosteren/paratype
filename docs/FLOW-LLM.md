@@ -18,16 +18,16 @@ Full methodology and sweep tables (40 unseen zero-leakage Flow v2 cases + 40 rea
 
 | Profile | ASR (`~/.cache/paratype/models/`) | Flow LLM | Flow v2 /40 | FLEURS E2E WER | Co-resident VRAM |
 |---|---|---|---:|---:|---:|
-| **#1 Bilingual EN+DA (Default)** | `ggml-edda-turbo-en-da-q5_0.bin` (`enc=0.60/dec=0.25`, `beam=1, ti=0.0`) | `Qwen3.5-9B-Q4_K_M.gguf` | **37/40 (92%, 2.07% WER)** | **6.18%** (`DA 5.18% / EN 7.09%`) | ~6.9 GiB |
-| **#2 English-First / 99-Lang** | `ggml-large-v3-turbo-q5_0.bin` (`PARATYPE_WHISPER_BEAM_SIZE=5 TEMP_INC=0.2`) | `Qwen3.5-9B-Q4_K_M.gguf` | **37/40 (92%, 2.07% WER)** | **6.67%** (`DA 7.77% / EN 5.67%`) | ~7.0 GiB |
-| **#3 Fast / 4 GiB Budget** | `ggml-edda-turbo-en-da-q5_0.bin` or `ggml-large-v3-turbo-q5_0.bin` | `Qwen3.5-4B-Q4_K_M.gguf` | **36/40 (90%, 3.63% WER)** | **7.17%–7.42%** | **~4.0 GiB** |
+| **Balanced EN+DA (Default)** | `ggml-edda-turbo-en-da-q5_0.bin` (`enc=0.60/dec=0.25`, `beam=1, ti=0.0`) | `Qwen3.5-4B-Q4_K_M.gguf` | **36/40 (90%, 3.63% WER)** | **7.17%** (~787 ms E2E) | **~4.0 GiB** |
+| **Max Quality EN+DA** | `ggml-edda-turbo-en-da-q5_0.bin` (`enc=0.60/dec=0.25`, `beam=1, ti=0.0`) | `Qwen3.5-9B-Q4_K_M.gguf` | **37/40 (92%, 2.07% WER)** | **6.18%** (`DA 5.18% / EN 7.09%`) | ~6.9 GiB |
+| **English-First / 99-Lang** | `ggml-large-v3-turbo-q5_0.bin` (Settings: `beam=5, temp_inc=0.2`) | `Qwen3.5-9B-Q4_K_M.gguf` | **37/40 (92%, 2.07% WER)** | **6.67%** (`DA 7.77% / EN 5.67%`) | ~7.0 GiB |
 
 ## Install Profiles
 
 ```bash
-# #1 Bilingual Quality (~5.4 GiB Flow + ~547 MiB ASR)
-./scripts/setup-models.sh --qwen35-9b --whisper-turbo
-
-# #3 Fast / 4 GiB VRAM (~2.6 GiB Flow)
+# Balanced Default (~2.6 GiB Flow + ~547 MiB ASR)
 ./scripts/setup-models.sh --qwen35-4b --whisper-turbo
+
+# Max Quality EN+DA (~5.4 GiB Flow)
+./scripts/setup-models.sh --qwen35-9b --whisper-turbo
 ```
