@@ -287,6 +287,9 @@ pub fn config(args: &[String]) -> i32 {
                 print_json(&serde_json::to_value(&value).unwrap_or(Value::Null));
             } else if let toml::Value::Table(table) = &value {
                 print!("{}", toml::to_string_pretty(table).unwrap_or_default());
+            } else if let toml::Value::String(text) = &value {
+                // Bare, so a script can use it as it is.
+                println!("{text}");
             } else {
                 println!("{value}");
             }
