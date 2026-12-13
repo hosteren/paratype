@@ -134,7 +134,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         let model_default = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from(".cache"))
-            .join("paratype/models/parakeet-redux-Q8_0.gguf");
+            .join("paratype/models/parakeet-tdt-0.6b-v3-Q8_0.gguf");
         Self {
             model_path: model_default.to_string_lossy().into_owned(),
             asr_profiles: Vec::new(),
@@ -174,7 +174,8 @@ impl AppConfig {
             .unwrap_or_else(|| PathBuf::from(".cache"))
             .join("paratype/models");
         let known = [
-            ("EU·Parakeet", "parakeet-redux-Q8_0.gguf", "auto"),
+            ("EU·Parakeet", "parakeet-tdt-0.6b-v3-Q8_0.gguf", "auto"),
+            ("EU·Redux", "parakeet-redux-Q8_0.gguf", "auto"),
             ("EN+DA·EddaTurbo", "ggml-edda-turbo-en-da-q5_0.bin", "auto"),
             (
                 "EN+DA·EddaTurbo K5",
