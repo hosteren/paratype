@@ -1,0 +1,52 @@
+# Command line
+
+Everything a person or an agent needs without opening the HUD. `--json` gives
+machine-readable output; errors go to stderr.
+
+| Command | What it does |
+|---|---|
+| `paratype` | start the dictation HUD |
+| `paratype doctor [--json]` | check model, microphones, paste tools and keyboard access |
+| `paratype status [--json]` | is it running, is it recording |
+| `paratype toggle` \| `start` \| `stop` | control the running app |
+| `paratype transcribe <file.wav>… [--model m] [--json]` | print what was said; nothing is typed or stored |
+| `paratype config get [key] [--json]` | show settings; API keys are never printed |
+| `paratype config set <key> <value>` | change one setting, checked for name and type |
+| `paratype config path` | where the config file is |
+| `paratype models list [--json]` | installed speech models, `*` marks the active one |
+| `paratype recordings list [--json]` \| `review` \| `delete <name\|all>` | your opt-in recordings |
+| `paratype replay [model]` | transcribe the recordings again and score them |
+| `paratype score <clips.jsonl> [--model m]` | word error rate of a model (always JSON) |
+
+Exit codes: `0` done, `1` failed (`doctor`: something needed is missing), `2`
+wrong usage, `3` the app is not running.
+
+WAV files may be 16-bit PCM or 32-bit float.
+
+## Dictate without keyboard access
+
+The built-in hotkey reads `/dev/input`, which means joining the `input` group and
+letting your user's programs see every key press. You can skip that: bind a
+desktop shortcut to `paratype toggle` instead (KDE: System Settings → Keyboard →
+Shortcuts → Add New → Command). Press once to start, again to stop. Pasting on
+KDE and GNOME still needs `/dev/uinput`; see the README for a rule that grants
+typing without key reading.
+
+`toggle`, `start`, `stop` and `status` travel over your session D-Bus. Nothing
+listens on the network. Any program running as you can use them, so it can also
+start the microphone; the HUD shows when it is recording.
+
+## Settings that send data away
+
+`config set` refuses to point speech or cleanup at a server (`stt.provider`,
+`stt.url`, `flow.backend`, `flow.endpoint`) unless you add `--allow-remote`.
+API keys cannot be set from the command line: put the key in an environment
+variable and set `stt.api_key_env` to its name.
+
+## Clip lists for `score`
+
+One JSON object per line; `lang` is optional and groups the result.
+
+```json
+{"wav": "/path/clip.wav", "text": "what was actually said", "lang": "en"}
+```

@@ -44,9 +44,13 @@ scripts/install.sh                  # installs to ~/.local
 scripts/setup-models.sh --starter   # ~740 MB, checksum verified
 ```
 
-### 3. Allow the hotkey
+### 3. Choose how to start dictating
 
-Paratype reads the hotkey from `/dev/input`, which needs the `input` group:
+**A desktop shortcut (least access).** Start `paratype`, then bind a shortcut to
+`paratype toggle` (KDE: System Settings → Keyboard → Shortcuts → Add New →
+Command). Press once to start, again to stop. Paratype reads no keys.
+
+**Or hold-to-talk.** Paratype then reads the hotkey from `/dev/input`, which needs the `input` group:
 
 ```bash
 sudo usermod -aG input "$USER"      # then log out and back in
@@ -54,21 +58,29 @@ sudo usermod -aG input "$USER"      # then log out and back in
 
 > **Know what this grants:** every program running as your user can then read all keystrokes, including passwords. That is the cost of a global hotkey without compositor support.
 
-### 4. Run
+### 4. Allow typing (KDE and GNOME)
+
+On KDE Plasma and GNOME Wayland, pasting goes through `ydotool`, which needs
+`/dev/uinput`. This rule lets the logged-in user type through it, without the
+`input` group and without reading any keys:
 
 ```bash
-paratype --doctor   # checks microphone, hotkey and paste tools
-paratype
-```
-
-On KDE Plasma and GNOME Wayland, pasting goes through `ydotool`, which needs `/dev/uinput` access and its daemon:
-
-```bash
-echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
-  | sudo tee /etc/udev/rules.d/80-uinput.rules
+echo 'KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"' \
+  | sudo tee /etc/udev/rules.d/70-paratype-uinput.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 systemctl --user enable --now ydotool.service   # unit name varies by distribution
 ```
+
+Without it, the text is copied to the clipboard and you press Ctrl+V yourself.
+
+### 5. Run
+
+```bash
+paratype doctor     # checks model, microphone, hotkey and paste tools
+paratype
+```
+
+Everything also works from the [command line](docs/CLI.md), for scripts and agents.
 
 ## Voice API instead of a local model
 
@@ -124,6 +136,7 @@ Turn on **Settings → Advanced → Keep recordings** and Paratype stores each c
 ```bash
 paratype replay                       # current model
 paratype replay /path/to/other.gguf
+paratype recordings review            # play each clip and type what you said
 ```
 
 Write what you really said into a clip's `.json` (`"said"`), or correct it in the HUD, to get a word error rate. Delete the folder to remove everything.

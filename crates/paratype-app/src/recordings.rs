@@ -100,20 +100,45 @@ fn prune(dir: &Path, keep: usize) {
     }
 }
 
-/// Reads the 16-bit mono WAV files written by `store`.
+/// Reads 16-bit PCM or 32-bit float WAV files; channels are averaged to mono.
 pub fn load_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
     let raw = fs::read(path).map_err(|e| e.to_string())?;
-    if raw.len() < 44 || &raw[0..4] != b"RIFF" || &raw[36..40] != b"data" {
-        return Err("not a Paratype recording".to_string());
+    let bad = || "not a 16-bit PCM or 32-bit float WAV file".to_string();
+    if raw.len() < 12 || &raw[0..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
+        return Err(bad());
     }
-    let rate = u32::from_le_bytes([raw[24], raw[25], raw[26], raw[27]]);
-    let samples = raw[44..]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&b| f32::from(i16::from_le_bytes(b)) / 32768.0)
-        .collect();
-    Ok((samples, rate))
+    let (mut format, mut at) = (None, 12);
+    while at + 8 <= raw.len() {
+        let id = &raw[at..at + 4];
+        let size = u32::from_le_bytes([raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7]]);
+        let body = &raw[at + 8..raw.len().min(at + 8 + size as usize)];
+        if id == b"fmt " && body.len() >= 16 {
+            let word = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
+            let rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+            format = Some((word(0), word(2), rate, word(14)));
+        } else if id == b"data" {
+            let (samples, channels, rate): (Vec<f32>, u16, u32) = match format {
+                Some((1, channels @ 1.., rate, 16)) => {
+                    let pcm = body.as_chunks::<2>().0.iter();
+                    let pcm = pcm.map(|&b| f32::from(i16::from_le_bytes(b)) / 32768.0);
+                    (pcm.collect(), channels, rate)
+                }
+                Some((3, channels @ 1.., rate, 32)) => {
+                    let floats = body.as_chunks::<4>().0.iter();
+                    let floats = floats.map(|&b| f32::from_le_bytes(b));
+                    (floats.collect(), channels, rate)
+                }
+                _ => return Err(bad()),
+            };
+            let mono = samples
+                .chunks(usize::from(channels))
+                .map(|frame| frame.iter().sum::<f32>() / frame.len() as f32)
+                .collect();
+            return Ok((mono, rate));
+        }
+        at += 8 + size as usize + (size as usize % 2);
+    }
+    Err(bad())
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -143,6 +168,22 @@ pub fn word_errors(said: &str, heard: &str) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_float_wav_as_mono() {
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        for part in [16u32, 0x0002_0003, 16_000, 128_000, 0x0020_0008] {
+            wav.extend(part.to_le_bytes());
+        }
+        wav.extend(b"data");
+        wav.extend(8u32.to_le_bytes());
+        wav.extend([0.5f32, -0.25].map(f32::to_le_bytes).concat());
+        let path = std::env::temp_dir().join(format!("paratype-float-{}.wav", std::process::id()));
+        fs::write(&path, wav).unwrap();
+        let read = load_wav(&path);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(read.unwrap(), (vec![0.125], 16_000));
+    }
     use std::os::unix::fs::PermissionsExt;
 
     #[test]

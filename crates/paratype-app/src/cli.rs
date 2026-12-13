@@ -19,9 +19,17 @@ use crate::theme::{self, Theme};
 
 pub const HELP: &str = "\
 paratype                     start the dictation HUD
-paratype --doctor            check microphone, hotkey and paste support
 paratype --version
+paratype doctor              is everything needed in place?
+paratype status | toggle | start | stop     control the running app
+paratype transcribe <file.wav>…             print what was said (nothing is typed)
+paratype config get [key] | set <key> <value> | path
+paratype models list
+paratype recordings list | review | delete <name|all>
 paratype replay [model]      transcribe kept recordings again and score them
+paratype score <clips.jsonl> [--model m]    word error rates for a model
+
+Add --json for machine-readable output. See docs/CLI.md.
 
 paratype theme list                  built-in and user themes
 paratype theme check <file|name>     validate a theme (syntax, colours, contrast)

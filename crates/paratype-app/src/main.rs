@@ -1,10 +1,11 @@
 mod cli;
+mod commands;
 mod config;
 mod pill;
 mod recordings;
 mod theme;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,9 +16,9 @@ use std::time::{Duration, Instant};
 use gtk4::gdk::Display;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, Box as GtkBox, Button, CheckButton, CssProvider, DropDown, Entry, FlowBox, Label,
-    Orientation, PolicyType, ScrolledWindow, Stack, StackSwitcher, StackTransitionType, Switch,
-    Window, STYLE_PROVIDER_PRIORITY_APPLICATION, STYLE_PROVIDER_PRIORITY_USER,
+    gio, Application, Box as GtkBox, Button, CheckButton, CssProvider, DropDown, Entry, FlowBox,
+    Label, Orientation, PolicyType, ScrolledWindow, Stack, StackSwitcher, StackTransitionType,
+    Switch, Window, STYLE_PROVIDER_PRIORITY_APPLICATION, STYLE_PROVIDER_PRIORITY_USER,
 };
 use paratype_audio::{
     is_bluetooth_source, list_input_devices, passes_noise_gate, resolve_default_source_id,
@@ -110,7 +111,14 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         None => {}
-        Some("--doctor") => return print_doctor(),
+        Some("--doctor" | "doctor") => std::process::exit(commands::doctor(&args[2..])),
+        Some("status") => std::process::exit(commands::status(&args[2..])),
+        Some(verb @ ("toggle" | "start" | "stop")) => std::process::exit(commands::control(verb)),
+        Some("transcribe") => std::process::exit(commands::transcribe(&args[2..])),
+        Some("score") => std::process::exit(commands::score(&args[2..])),
+        Some("config") => std::process::exit(commands::config(&args[2..])),
+        Some("models") => std::process::exit(commands::models(&args[2..])),
+        Some("recordings") => std::process::exit(commands::recordings_command(&args[2..])),
         Some("--version") => return println!("paratype {}", env!("CARGO_PKG_VERSION")),
         Some("theme") => std::process::exit(cli::theme_command(&args[2..])),
         Some("replay") => std::process::exit(cli::replay(args.get(2).map(String::as_str))),
@@ -122,7 +130,7 @@ fn main() {
     }
 
     let app = Application::builder()
-        .application_id("tech.trolle.Paratype")
+        .application_id(commands::APP_ID)
         .build();
 
     // A second launch activates the running instance; never build a second HUD
@@ -134,43 +142,30 @@ fn main() {
     app.run_with_args::<&str>(&[]);
 }
 
-fn print_doctor() {
-    let (cfg, config_warning) = load(&config_path());
-    if let Some(warning) = config_warning {
-        println!("  config_warning     : {warning}");
+/// Lets `paratype toggle|start|stop|status` reach this instance over the
+/// session bus. Returns the state action so it can follow the recording.
+fn remote_actions(
+    app: &Application,
+    tx: &mpsc::Sender<HotkeyEvent>,
+    recording: &Rc<Cell<bool>>,
+) -> gio::SimpleAction {
+    for verb in ["toggle", "start", "stop"] {
+        let action = gio::SimpleAction::new(verb, None);
+        let tx = tx.clone();
+        let recording = Rc::clone(recording);
+        action.connect_activate(move |_, _| {
+            let start = verb == "start" || (verb == "toggle" && !recording.get());
+            let _ = tx.send(if start {
+                HotkeyEvent::StartRecording
+            } else {
+                HotkeyEvent::StopRecording
+            });
+        });
+        app.add_action(&action);
     }
-    let hk = diagnose_input_permissions();
-    let inj = diagnose_inject();
-    println!("Paratype Doctor");
-    println!("  core_version       : {}", paratype_core_sys::version());
-    println!("  config_path        : {}", config_path().display());
-    println!("  flair_css_path     : {}", flair_css_path().display());
-    println!("  stt_provider       : {:?}", cfg.stt.provider);
-    println!("  model_path         : {}", cfg.model_path);
-    println!("  flow_model_path    : {}", cfg.flow_model_path);
-    println!("  display_server     : {:?}", inj.display_server);
-    println!(
-        "  inject_tools       : wl-copy={} wl-paste={} wtype={} ydotool={} xsel={} xdotool={}",
-        inj.has_wl_copy,
-        inj.has_wl_paste,
-        inj.has_wtype,
-        inj.has_ydotool,
-        inj.has_xsel,
-        inj.has_xdotool
-    );
-    println!(
-        "  evdev_keyboards    : {} readable / {} denied ({} total)",
-        hk.readable_keyboards, hk.denied_devices, hk.total_event_nodes
-    );
-    if let Some(hint) = hk.hint {
-        println!("  action_needed      : {hint}");
-    }
-    if let Ok(devs) = list_input_devices() {
-        for dev in devs {
-            let tag = if dev.is_default { " (default)" } else { "" };
-            println!("  audio_input        : {} [{}]{}", dev.name, dev.id, tag);
-        }
-    }
+    let state = gio::SimpleAction::new_stateful("recording", None, &false.to_variant());
+    app.add_action(&state);
+    state
 }
 
 fn build_ui(app: &Application) {
@@ -404,6 +399,8 @@ fn build_ui(app: &Application) {
         hotkey_label
     );
 
+    let remote_recording = Rc::new(Cell::new(false));
+    let recording_state = remote_actions(app, &hk_tx, &remote_recording);
     let _hk_handle = Arc::new(Mutex::new(spawn_listener(&cfg.hotkey, hk_tx)));
     if let Ok(guard) = _hk_handle.lock() {
         if let Err(err) = &*guard {
@@ -416,6 +413,10 @@ fn build_ui(app: &Application) {
     let state_tick = Rc::clone(&state);
     gtk4::glib::timeout_add_local(Duration::from_millis(35), move || {
         let _keep = &_hk_handle;
+        let now_recording = state_tick.borrow().recording;
+        if remote_recording.replace(now_recording) != now_recording {
+            recording_state.set_state(&now_recording.to_variant());
+        }
 
         while let Ok(ev) = hk_rx.try_recv() {
             match ev {
