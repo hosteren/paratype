@@ -27,11 +27,11 @@ use paratype_core_sys::{Engine, FlowEngine};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
     apply_exact_aliases, build_flow_prompt_pack, build_flow_prompt_pack_for_text,
-    build_whisper_initial_prompt, clean_hypotheses_with_http_fail_open, compute_flow_max_tokens,
-    copy_to_clipboard, diagnose_inject, encode_wav_pcm16, format_flow_user_prompt, inject_text,
-    is_cleartext_remote, learn_correction, log_text, retrieve_phonetic_hints,
-    should_skip_llm_fast_path_with_limit, transcribe_via_api, verify_llm_output, CleanupMode,
-    FlowBackend, SttProvider,
+    build_whisper_initial_prompt, clean_hypotheses_with_http_fail_open, collapse_loop,
+    compute_flow_max_tokens, copy_to_clipboard, diagnose_inject, encode_wav_pcm16,
+    format_flow_user_prompt, inject_text, is_cleartext_remote, learn_correction, log_text,
+    retrieve_phonetic_hints, should_skip_llm_fast_path_with_limit, transcribe_via_api,
+    verify_llm_output, CleanupMode, FlowBackend, SttProvider,
 };
 
 use crate::config::{
@@ -245,12 +245,6 @@ fn build_ui(app: &Application) {
     }
 
     let (work_tx, work_rx) = mpsc::channel::<WorkerMsg>();
-    if cfg.bluetooth_keep_warm {
-        if let Some(bt_dev) = effective_bt_device_id(&cfg.audio_device) {
-            state.borrow_mut().bt_warming = true;
-            spawn_bt_warm(work_tx.clone(), bt_dev, cfg.bluetooth_hfp_profile);
-        }
-    }
     let app_for_settings = app.clone();
     let state_for_settings = Rc::clone(&state);
     let provider_for_settings = provider.clone();
@@ -508,14 +502,12 @@ fn build_ui(app: &Application) {
                     st.recording = false;
                     if st.bt_pending_capture {
                         st.bt_pending_capture = false;
-                        let hk_label = format_hotkey(&st.cfg.hotkey);
-                        let prof_label = st.cfg.active_profile_label();
                         drop(st);
                         pill_tick.update_bars([0.08; METER_BARS]);
                         pill_tick.set_state(
-                            PillPhase::Ready,
-                            &format!("✓ Ready ({prof_label}) · {hk_label}"),
-                            "cancelled",
+                            PillPhase::Error,
+                            "✕ Headset still switching: hold until Listening",
+                            "nothing recorded",
                         );
                         continue;
                     }
@@ -549,7 +541,8 @@ fn build_ui(app: &Application) {
                                 write_debug_wav(&audio.samples, audio.sample_rate);
                             }
                             // Kept before the noise gate, so cut-off clips can be studied.
-                            let recording = if cfg_snap.save_recordings {
+                            let recording = if cfg_snap.save_recordings && !audio.samples.is_empty()
+                            {
                                 keep_recording(&cfg_snap, &audio)
                             } else {
                                 None
@@ -720,6 +713,10 @@ fn build_ui(app: &Application) {
                         &format!("✓ [{backend}] {clipped}"),
                         &ms_tag,
                     );
+                    // A successful paste needs no popup. Clipboard-only does.
+                    if backend != "wl-copy" {
+                        pill_tick.hide_status();
+                    }
                 }
                 WorkerMsg::ModelSwitched {
                     profile_idx,
@@ -858,6 +855,64 @@ fn build_ui(app: &Application) {
     });
 }
 
+/// Speech to text hypotheses, best first, exactly as a live dictation gets them.
+pub(crate) fn recognise(
+    cfg: &AppConfig,
+    engine: Option<&Engine>,
+    samples: &[f32],
+    sample_rate: u32,
+) -> Result<(Vec<String>, f64), String> {
+    let lang = cfg.effective_asr_language();
+    // API mode is an explicit choice. Local mode never falls back to the network.
+    if cfg.stt.provider == SttProvider::Api {
+        let t0 = Instant::now();
+        let text =
+            transcribe_via_api(&cfg.stt, samples, sample_rate, lang).map_err(|e| e.to_string())?;
+        return Ok((vec![text], t0.elapsed().as_secs_f64() * 1000.0));
+    }
+    let engine = engine.ok_or("no ASR model loaded")?;
+    let prompt = build_whisper_initial_prompt(&cfg.flow.vocabulary, &cfg.flow.replacements);
+    let prompt = Some(prompt.as_str()).filter(|p| !p.is_empty());
+    let (mut hypotheses, mut ms) = if cfg.flow.mode != CleanupMode::Off && cfg.flow.nbest_enabled {
+        let out = engine
+            .transcribe_pcm_nbest_with_prompt(
+                samples,
+                sample_rate,
+                cfg.flow.nbest_beam_size,
+                cfg.flow.nbest_count,
+                lang,
+                prompt,
+            )
+            .map_err(|e| e.to_string())?;
+        (
+            out.hypotheses.into_iter().map(|h| h.text).collect(),
+            out.transcribe_ms,
+        )
+    } else {
+        let out = engine
+            .transcribe_pcm_with_prompt(samples, sample_rate, lang, prompt)
+            .map_err(|e| e.to_string())?;
+        (vec![out.text], out.transcribe_ms)
+    };
+
+    // A vocabulary hint can send Whisper into a loop; try once without it.
+    let looped = |h: &Vec<String>| h.first().is_some_and(|t| collapse_loop(t).is_some());
+    if prompt.is_some() && looped(&hypotheses) {
+        eprintln!("[paratype] repetition loop: retrying without the vocabulary hint");
+        let out = engine
+            .transcribe_pcm_with_prompt(samples, sample_rate, lang, None)
+            .map_err(|e| e.to_string())?;
+        hypotheses = vec![out.text];
+        ms += out.transcribe_ms;
+    }
+    for text in &mut hypotheses {
+        if let Some(collapsed) = collapse_loop(text) {
+            *text = collapsed;
+        }
+    }
+    Ok((hypotheses, ms))
+}
+
 fn run_pipeline(
     cfg: AppConfig,
     engine: Option<Arc<Engine>>,
@@ -867,59 +922,13 @@ fn run_pipeline(
     recording: Option<PathBuf>,
     tx: mpsc::Sender<WorkerMsg>,
 ) {
-    let lang = cfg.effective_asr_language();
-    let whisper_prompt = build_whisper_initial_prompt(&cfg.flow.vocabulary, &cfg.flow.replacements);
-    let prompt_opt = if whisper_prompt.is_empty() {
-        None
-    } else {
-        Some(whisper_prompt.as_str())
-    };
-
-    // API mode is an explicit choice. Local mode never falls back to the network.
-    let (hypotheses, stt_ms): (Vec<String>, f64) = if cfg.stt.provider == SttProvider::Api {
-        let t0 = std::time::Instant::now();
-        match transcribe_via_api(&cfg.stt, &samples, sample_rate, lang) {
-            Ok(txt) => (vec![txt], t0.elapsed().as_secs_f64() * 1000.0),
-            Err(err) => {
-                eprintln!("[paratype] voice API STT failed: {err}");
-                let _ = tx.send(WorkerMsg::Failed(err.to_string()));
-                return;
-            }
+    let (hypotheses, stt_ms) = match recognise(&cfg, engine.as_deref(), &samples, sample_rate) {
+        Ok(out) => out,
+        Err(err) => {
+            eprintln!("[paratype] STT failed: {err}");
+            let _ = tx.send(WorkerMsg::Failed(err));
+            return;
         }
-    } else if let Some(eng) = engine {
-        if cfg.flow.mode != CleanupMode::Off && cfg.flow.nbest_enabled {
-            match eng.transcribe_pcm_nbest_with_prompt(
-                &samples,
-                sample_rate,
-                cfg.flow.nbest_beam_size,
-                cfg.flow.nbest_count,
-                lang,
-                prompt_opt,
-            ) {
-                Ok(out) => (
-                    out.hypotheses.into_iter().map(|h| h.text).collect(),
-                    out.transcribe_ms,
-                ),
-                Err(err) => {
-                    eprintln!("[paratype] STT nbest failed: {err}");
-                    let _ = tx.send(WorkerMsg::Failed(err.to_string()));
-                    return;
-                }
-            }
-        } else {
-            match eng.transcribe_pcm_with_prompt(&samples, sample_rate, lang, prompt_opt) {
-                Ok(out) => (vec![out.text], out.transcribe_ms),
-                Err(err) => {
-                    eprintln!("[paratype] STT failed: {err}");
-                    let _ = tx.send(WorkerMsg::Failed(err.to_string()));
-                    return;
-                }
-            }
-        }
-    } else {
-        eprintln!("[paratype] STT aborted: no GGUF/GGML model loaded");
-        let _ = tx.send(WorkerMsg::Failed("no ASR model loaded".to_string()));
-        return;
     };
 
     let raw_asr = hypotheses
@@ -1017,6 +1026,10 @@ fn run_pipeline(
         cleaned_text
     };
 
+    if let Some(wav) = &recording {
+        recordings::update(wav, |note| note.typed = final_output.clone());
+    }
+
     match inject_text(&final_output, cfg.preserve_clipboard) {
         Ok(backend) => {
             eprintln!("[paratype] injected via backend={backend}");
@@ -1109,7 +1122,7 @@ fn show_settings_window(
     let bt_box = make_group(&general);
     let bt_warm_switch = labeled_switch(
         &bt_box,
-        "Keep Bluetooth mic warm (needed for the codec choice)",
+        "Keep the Bluetooth mic open between dictations",
         cfg.bluetooth_keep_warm,
     );
     let bt_codec_dropdown = DropDown::from_strings(&[
@@ -1697,22 +1710,6 @@ fn show_settings_window(
         {
             if let Some(arc) = state.borrow().flow_engine.clone() {
                 spawn_flow_warmup(arc, next.flow.mode, next.preferred_languages.clone());
-            }
-        }
-        if next.bluetooth_keep_warm {
-            if let Some(bt_dev) = effective_bt_device_id(&next.audio_device) {
-                let needs_warm = {
-                    let st_ref = state.borrow();
-                    !st_ref.bt_warming
-                        && !st_ref.warm_bt.as_ref().is_some_and(|bt| {
-                            bt.device_id() == bt_dev
-                                && bt.hfp_profile() == next.bluetooth_hfp_profile
-                        })
-                };
-                if needs_warm {
-                    state.borrow_mut().bt_warming = true;
-                    spawn_bt_warm(tx_flow.clone(), bt_dev, next.bluetooth_hfp_profile);
-                }
             }
         }
         state.borrow_mut().cfg = next;

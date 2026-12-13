@@ -177,6 +177,30 @@ fn has_self_correction_cue(raw: &str) -> bool {
     .any(|cue| lower.contains(cue))
 }
 
+/// Speech models can get stuck repeating a phrase. Returns the text cut after
+/// the first copy, or `None` when nothing repeats often enough to be a loop.
+pub fn collapse_loop(text: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let key: Vec<String> = words
+        .iter()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .collect();
+    for start in 0..words.len() {
+        for len in 1..=8 {
+            // People do say "no no no no no"; phrases repeat less by chance.
+            let copies = if len == 1 { 8 } else { 5 };
+            let end = start + len * copies;
+            if end <= words.len() && (start + len..end).all(|i| key[i] == key[i - len]) {
+                return Some(words[..start + len].join(" "));
+            }
+        }
+    }
+    None
+}
+
 fn has_repetition_loop(cleaned: &str, raw: &str) -> bool {
     let words: Vec<&str> = cleaned.split_whitespace().collect();
     if words.len() < 5 {
@@ -688,5 +712,22 @@ mod tests {
         let res = learn_correction("Mister Bowlin", "Mister Bowlin", "Mister Ballen");
         assert_eq!(res.replacement_rule.as_deref(), Some("Bowlin => Ballen"));
         assert_eq!(res.vocab_terms, vec!["Ballen".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::collapse_loop;
+
+    #[test]
+    fn cuts_a_decoder_loop_and_leaves_real_repetition() {
+        let stuck = format!("I hope {}the en", "at the end of ".repeat(12));
+        assert_eq!(
+            collapse_loop(&stuck).as_deref(),
+            Some("I hope at the end of")
+        );
+        assert_eq!(collapse_loop("it it it it really works"), None);
+        let said = "I hope this is enough. I hope this is enough. I hope this is enough.";
+        assert_eq!(collapse_loop(said), None);
     }
 }

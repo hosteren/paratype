@@ -106,10 +106,8 @@ pub fn replay(model: Option<&str>) -> i32 {
     for wav in clips {
         let note = recordings::read_note(&wav);
         let heard = recordings::load_wav(&wav).and_then(|(samples, rate)| {
-            engine
-                .transcribe_pcm_with_prompt(&samples, rate, cfg.effective_asr_language(), None)
-                .map(|out| out.text.trim().to_string())
-                .map_err(|e| e.to_string())
+            let (hypotheses, _) = crate::recognise(&cfg, Some(&engine), &samples, rate)?;
+            Ok(hypotheses.first().map_or("", |h| h.trim()).to_string())
         });
         println!(
             "{}  {:.1}s rms={:.3} {}",

@@ -14,7 +14,7 @@ pub mod phonetic;
 pub mod remote;
 
 pub use guardrails::{
-    apply_exact_aliases, learn_correction, should_skip_llm_fast_path,
+    apply_exact_aliases, collapse_loop, learn_correction, should_skip_llm_fast_path,
     should_skip_llm_fast_path_with_limit, verify_llm_output, GuardrailDecision, LearnedCorrection,
 };
 pub use phonetic::{double_metaphone, retrieve_phonetic_hints, PhoneticHint};

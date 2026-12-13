@@ -24,6 +24,8 @@ pub struct Note {
     pub model: String,
     /// What the recogniser heard. Empty if the clip was dropped or blank.
     pub heard: String,
+    /// What was pasted, after cleanup.
+    pub typed: String,
     /// What was actually said. Filled in by a correction, or by hand.
     pub said: String,
 }

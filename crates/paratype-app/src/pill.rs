@@ -586,6 +586,12 @@ impl PillWidgets {
         self.telemetry_label.set_text(telemetry);
     }
 
+    pub fn hide_status(&self) {
+        self.status_tab.add_css_class("hidden");
+        self.status_tab.set_can_target(false);
+        *self.status_shown_at.borrow_mut() = None;
+    }
+
     pub fn tick_auto_hide(&self, timeout_secs: u64) {
         if timeout_secs == 0 {
             return;
