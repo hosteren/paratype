@@ -10,15 +10,18 @@ use gtk4::gio::ApplicationFlags;
 use gtk4::prelude::*;
 use gtk4::{Application, CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION};
 use paratype_audio::METER_BARS;
+use paratype_core_sys::Engine;
 
-use crate::config::{PillPosition, PreviewSize, PreviewStyle, ThemeMode};
+use crate::config::{config_path, load, PillPosition, PreviewSize, PreviewStyle, ThemeMode};
 use crate::pill::{PillPhase, PillWidgets};
+use crate::recordings;
 use crate::theme::{self, Theme};
 
 pub const HELP: &str = "\
 paratype                     start the dictation HUD
 paratype --doctor            check microphone, hotkey and paste support
 paratype --version
+paratype replay [model]      transcribe kept recordings again and score them
 
 paratype theme list                  built-in and user themes
 paratype theme check <file|name>     validate a theme (syntax, colours, contrast)
@@ -77,6 +80,69 @@ pub fn theme_command(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// Runs every kept clip through a model, so changes can be compared without
+/// speaking again. Returns the process exit code.
+pub fn replay(model: Option<&str>) -> i32 {
+    let cfg = load(&config_path()).0;
+    let clips = recordings::list(&recordings::dir());
+    if clips.is_empty() {
+        eprintln!(
+            "no recordings in {}: turn them on in Settings → Advanced",
+            recordings::dir().display()
+        );
+        return 1;
+    }
+    let model = model.unwrap_or(&cfg.model_path);
+    let engine = match Engine::open(model) {
+        Ok(engine) => engine,
+        Err(err) => {
+            eprintln!("cannot load {model}: {err}");
+            return 1;
+        }
+    };
+    let (mut errors, mut total) = (0, 0);
+    for wav in clips {
+        let note = recordings::read_note(&wav);
+        let heard = recordings::load_wav(&wav).and_then(|(samples, rate)| {
+            engine
+                .transcribe_pcm_with_prompt(&samples, rate, cfg.effective_asr_language(), None)
+                .map(|out| out.text.trim().to_string())
+                .map_err(|e| e.to_string())
+        });
+        println!(
+            "{}  {:.1}s rms={:.3} {}",
+            wav.file_name().unwrap_or_default().to_string_lossy(),
+            note.duration_secs,
+            note.peak_rms,
+            note.bluetooth_codec
+        );
+        match heard {
+            Ok(heard) => {
+                println!("  now : {heard}");
+                if heard != note.heard {
+                    println!("  was : {}", note.heard);
+                }
+                if !note.said.is_empty() {
+                    println!("  said: {}", note.said);
+                    let (e, n) = recordings::word_errors(&note.said, &heard);
+                    errors += e;
+                    total += n;
+                }
+            }
+            Err(err) => println!("  failed: {err}"),
+        }
+    }
+    if total > 0 {
+        println!(
+            "word error rate {:.1}% over {total} reference words",
+            100.0 * errors as f64 / total as f64
+        );
+    } else {
+        println!("fill in \"said\" in the .json files to get a word error rate");
+    }
+    0
 }
 
 struct PreviewOptions {

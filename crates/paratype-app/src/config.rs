@@ -98,6 +98,8 @@ pub struct AppConfig {
     pub preview_prefix: String,
     pub status_timeout_secs: u64,
     pub append_trailing_space: bool,
+    /// Keep audio and transcripts locally for debugging. Off unless asked for.
+    pub save_recordings: bool,
     pub hotkey: HotkeyBinding,
     pub flow: FlowConfig,
     pub stt: SttConfig,
@@ -160,6 +162,7 @@ impl Default for AppConfig {
             preview_prefix: String::new(),
             status_timeout_secs: default_status_timeout_secs(),
             append_trailing_space: false,
+            save_recordings: false,
             hotkey: HotkeyBinding::default(),
             flow: FlowConfig::default(),
             stt: SttConfig::default(),

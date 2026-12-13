@@ -1,9 +1,11 @@
 mod cli;
 mod config;
 mod pill;
+mod recordings;
 mod theme;
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -19,7 +21,7 @@ use gtk4::{
 };
 use paratype_audio::{
     is_bluetooth_source, list_input_devices, passes_noise_gate, resolve_default_source_id,
-    AudioRecorder, BluetoothHfpProfile, WarmBluetoothMic, METER_BARS,
+    AudioRecorder, BluetoothHfpProfile, CapturedAudio, WarmBluetoothMic, METER_BARS,
 };
 use paratype_core_sys::{Engine, FlowEngine};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
@@ -78,6 +80,7 @@ struct RuntimeState {
     last_preview_poll: Instant,
     last_raw_asr: String,
     last_final_text: String,
+    last_recording: Option<PathBuf>,
 }
 
 fn effective_bt_device_id(audio_device: &str) -> Option<String> {
@@ -110,6 +113,7 @@ fn main() {
         Some("--doctor") => return print_doctor(),
         Some("--version") => return println!("paratype {}", env!("CARGO_PKG_VERSION")),
         Some("theme") => std::process::exit(cli::theme_command(&args[2..])),
+        Some("replay") => std::process::exit(cli::replay(args.get(2).map(String::as_str))),
         Some("--help" | "-h") => return print!("{}", cli::HELP),
         Some(other) => {
             eprint!("unknown argument {other:?}\n\n{}", cli::HELP);
@@ -213,6 +217,7 @@ fn build_ui(app: &Application) {
         last_preview_poll: Instant::now(),
         last_raw_asr: String::new(),
         last_final_text: String::new(),
+        last_recording: None,
     }));
 
     if cfg.stt.provider == SttProvider::Local && std::path::Path::new(&cfg.model_path).exists() {
@@ -313,6 +318,9 @@ fn build_ui(app: &Application) {
             }
         }
         st.last_final_text = corrected.clone();
+        if let Some(wav) = &st.last_recording {
+            recordings::update(wav, |note| note.said = corrected.clone());
+        }
         if let Err(err) = save(&config_path(), &st.cfg) {
             eprintln!("[paratype] failed saving learned correction: {err}");
         }
@@ -540,6 +548,13 @@ fn build_ui(app: &Application) {
                             if std::env::var("PARATYPE_DEBUG_WAV").as_deref() == Ok("1") {
                                 write_debug_wav(&audio.samples, audio.sample_rate);
                             }
+                            // Kept before the noise gate, so cut-off clips can be studied.
+                            let recording = if cfg_snap.save_recordings {
+                                keep_recording(&cfg_snap, &audio)
+                            } else {
+                                None
+                            };
+                            state_tick.borrow_mut().last_recording = recording.clone();
                             if !passes_noise_gate(
                                 &audio,
                                 cfg_snap.min_audio_secs,
@@ -577,6 +592,7 @@ fn build_ui(app: &Application) {
                                     flow_snap,
                                     audio.samples,
                                     audio.sample_rate,
+                                    recording,
                                     tx,
                                 );
                             });
@@ -848,6 +864,7 @@ fn run_pipeline(
     flow_engine: Option<Arc<FlowEngine>>,
     samples: Vec<f32>,
     sample_rate: u32,
+    recording: Option<PathBuf>,
     tx: mpsc::Sender<WorkerMsg>,
 ) {
     let lang = cfg.effective_asr_language();
@@ -916,6 +933,9 @@ fn run_pipeline(
         hypotheses.len(),
         log_text(&raw_asr)
     );
+    if let Some(wav) = &recording {
+        recordings::update(wav, |note| note.heard = raw_asr.clone());
+    }
 
     if raw_asr.is_empty() {
         let _ = tx.send(WorkerMsg::EmptyOrQuiet);
@@ -1406,6 +1426,19 @@ fn show_settings_window(
         "Cleanup: maximum output tokens",
         &cfg.flow.max_tokens.to_string(),
     );
+    let record_switch = labeled_switch(
+        &advanced,
+        "Keep recordings on this computer (for debugging)",
+        cfg.save_recordings,
+    );
+    let record_hint = Label::new(Some(&format!(
+        "Your voice and words are saved in {}",
+        recordings::dir().display()
+    )));
+    record_hint.add_css_class("paratype-mono");
+    record_hint.set_halign(gtk4::Align::Start);
+    record_hint.set_wrap(true);
+    advanced.append(&record_hint);
     stack.add_titled(&advanced, Some("advanced"), "Advanced");
 
     // --- Pinned Footer ---
@@ -1494,6 +1527,7 @@ fn show_settings_window(
             .filter(|s| !s.is_empty())
             .collect();
         next.preserve_clipboard = clip_switch.is_active();
+        next.save_recordings = record_switch.is_active();
         next.append_trailing_space = space_switch.is_active();
 
         next.theme = if theme_switch.is_active() {
@@ -1713,6 +1747,31 @@ fn active_theme(cfg: &AppConfig) -> (theme::Theme, Option<String>) {
         Err(err) => {
             eprintln!("[paratype] theme {:?}: {err}", cfg.hud_theme);
             (theme::builtin_default(), Some(err))
+        }
+    }
+}
+
+fn keep_recording(cfg: &AppConfig, audio: &CapturedAudio) -> Option<PathBuf> {
+    let device = effective_bt_device_id(&cfg.audio_device);
+    let note = recordings::Note {
+        bluetooth_codec: device
+            .as_ref()
+            .map(|_| format!("{:?}", cfg.bluetooth_hfp_profile))
+            .unwrap_or_default(),
+        device: device.unwrap_or_else(|| cfg.audio_device.clone()),
+        duration_secs: audio.duration_secs,
+        peak_rms: audio.peak_rms,
+        model: std::path::Path::new(&cfg.model_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        ..recordings::Note::default()
+    };
+    match recordings::store(&recordings::dir(), &audio.samples, audio.sample_rate, &note) {
+        Ok(wav) => Some(wav),
+        Err(err) => {
+            eprintln!("[paratype] could not keep recording: {err}");
+            None
         }
     }
 }

@@ -117,6 +117,17 @@ scripts/bt-check.sh   # records you twice, transcribes and plays back
 
 If CVSD wins, choose it in **Settings → General → Bluetooth codec** (shown when the microphone is a Bluetooth one). The choice only applies while **Keep Bluetooth mic warm** is on.
 
+## Debugging with your own voice
+
+Turn on **Settings → Advanced → Keep recordings** and Paratype stores each clip and what it heard in `~/.local/share/paratype/recordings/`, readable only by you, newest 1000 kept. Then compare models or settings without speaking again:
+
+```bash
+paratype replay                       # current model
+paratype replay /path/to/other.gguf
+```
+
+Write what you really said into a clip's `.json` (`"said"`), or correct it in the HUD, to get a word error rate. Delete the folder to remove everything.
+
 ## Known limits
 
 - **GNOME Wayland has no layer-shell.** The HUD is an ordinary window there and can take focus.
