@@ -26,13 +26,14 @@ use paratype_inject::{
     apply_exact_aliases, build_flow_prompt_pack, build_flow_prompt_pack_for_text,
     build_whisper_initial_prompt, clean_hypotheses_with_http_fail_open, compute_flow_max_tokens,
     copy_to_clipboard, diagnose_inject, encode_wav_pcm16, format_flow_user_prompt, inject_text,
-    learn_correction, retrieve_phonetic_hints, should_skip_llm_fast_path_with_limit,
-    transcribe_via_larynx, verify_llm_output, CleanupMode, FlowBackend,
+    is_cleartext_remote, learn_correction, log_text, retrieve_phonetic_hints,
+    should_skip_llm_fast_path_with_limit, transcribe_via_api, verify_llm_output, CleanupMode,
+    FlowBackend, SttProvider,
 };
 
 use crate::config::{
-    config_path, discover_flow_models, flair_css_path, load_or_default, save, AppConfig,
-    PillPosition, PreviewSize, PreviewStyle, ThemeMode,
+    config_path, discover_flow_models, flair_css_path, load, save, AppConfig, PillPosition,
+    PreviewSize, PreviewStyle, ThemeMode,
 };
 use crate::pill::{PillPhase, PillWidgets};
 
@@ -112,18 +113,27 @@ fn main() {
         .application_id("tech.trolle.Paratype")
         .build();
 
-    app.connect_activate(build_ui);
+    // A second launch activates the running instance; never build a second HUD
+    // (it would add a second hotkey listener and paste everything twice).
+    app.connect_activate(|app| match app.windows().first() {
+        Some(window) => window.present(),
+        None => build_ui(app),
+    });
     app.run();
 }
 
 fn print_doctor() {
-    let cfg = load_or_default(&config_path());
+    let (cfg, config_warning) = load(&config_path());
+    if let Some(warning) = config_warning {
+        println!("  config_warning     : {warning}");
+    }
     let hk = diagnose_input_permissions();
     let inj = diagnose_inject();
     println!("Paratype Doctor");
     println!("  core_version       : {}", paratype_core_sys::version());
     println!("  config_path        : {}", config_path().display());
     println!("  flair_css_path     : {}", flair_css_path().display());
+    println!("  stt_provider       : {:?}", cfg.stt.provider);
     println!("  model_path         : {}", cfg.model_path);
     println!("  flow_model_path    : {}", cfg.flow_model_path);
     println!("  display_server     : {:?}", inj.display_server);
@@ -152,8 +162,12 @@ fn print_doctor() {
 }
 
 fn build_ui(app: &Application) {
-    let mut cfg = load_or_default(&config_path());
+    let (mut cfg, config_warning) = load(&config_path());
+    if let Some(warning) = &config_warning {
+        eprintln!("[paratype] {warning}");
+    }
     cfg.ensure_discovered_profiles();
+    warn_cleartext(&cfg);
     paratype_core_sys::set_whisper_params(cfg.whisper_beam_size, cfg.whisper_temp_inc);
     let provider = CssProvider::new();
     provider.load_from_string(theme::build_css(cfg.theme));
@@ -192,13 +206,16 @@ fn build_ui(app: &Application) {
         last_final_text: String::new(),
     }));
 
-    if std::path::Path::new(&cfg.model_path).exists() {
+    if cfg.stt.provider == SttProvider::Local && std::path::Path::new(&cfg.model_path).exists() {
         match Engine::open(&cfg.model_path) {
             Ok(eng) => state.borrow_mut().engine = Some(Arc::new(eng)),
             Err(err) => eprintln!("[paratype] failed initial model load: {err}"),
         }
     }
-    if cfg.flow.mode != CleanupMode::Off && std::path::Path::new(&cfg.flow_model_path).exists() {
+    if cfg.flow.mode != CleanupMode::Off
+        && cfg.flow.backend != FlowBackend::Http
+        && std::path::Path::new(&cfg.flow_model_path).exists()
+    {
         match FlowEngine::open(&cfg.flow_model_path) {
             Ok(flow) => {
                 let arc = Arc::new(flow);
@@ -301,8 +318,8 @@ fn build_ui(app: &Application) {
             format!("✓ Learned: {}", clip_chars(&learned.summary, 32))
         };
         eprintln!(
-            "[paratype] user correction saved: summary={:?}",
-            learned.summary
+            "[paratype] user correction saved: summary={}",
+            log_text(&learned.summary)
         );
         if let Some(p) = pill_for_correct.borrow().as_ref() {
             p.set_preview(style, &prefix, Some(&corrected), false);
@@ -372,14 +389,24 @@ fn build_ui(app: &Application) {
     *pill_holder.borrow_mut() = Some(Rc::clone(&pill));
 
     let hotkey_label = format_hotkey(&cfg.hotkey);
-    if state.borrow().engine.is_some() || cfg.larynx.enabled {
+    if config_warning.is_some() {
+        pill.set_state(
+            PillPhase::Error,
+            "✕ Config error: using defaults (see log)",
+            "config",
+        );
+    } else if state.borrow().engine.is_some() || cfg.stt.provider == SttProvider::Api {
         pill.set_state(
             PillPhase::Ready,
             &format!("✓ Ready ({}) · {hotkey_label}", cfg.active_profile_label()),
             "ready",
         );
     } else {
-        pill.set_state(PillPhase::Error, "✕ No model · Open ⚙ Settings", "missing");
+        pill.set_state(
+            PillPhase::Error,
+            "✕ No model · run setup-models.sh --starter",
+            "missing",
+        );
     }
     pill.window.present();
 
@@ -542,12 +569,7 @@ fn build_ui(app: &Application) {
                                 read_rss_mib().unwrap_or(0.0)
                             );
                             if std::env::var("PARATYPE_DEBUG_WAV").as_deref() == Ok("1") {
-                                let wav = encode_wav_pcm16(&audio.samples, audio.sample_rate);
-                                if let Err(err) = std::fs::write("/tmp/paratype-last.wav", wav) {
-                                    eprintln!("[paratype] debug wav write failed: {err}");
-                                } else {
-                                    eprintln!("[paratype] wrote /tmp/paratype-last.wav");
-                                }
+                                write_debug_wav(&audio.samples, audio.sample_rate);
                             }
                             if !passes_noise_gate(
                                 &audio,
@@ -870,12 +892,13 @@ fn run_pipeline(
         Some(whisper_prompt.as_str())
     };
 
-    let (hypotheses, stt_ms): (Vec<String>, f64) = if cfg.larynx.enabled {
+    // API mode is an explicit choice. Local mode never falls back to the network.
+    let (hypotheses, stt_ms): (Vec<String>, f64) = if cfg.stt.provider == SttProvider::Api {
         let t0 = std::time::Instant::now();
-        match transcribe_via_larynx(&cfg.larynx, &samples, sample_rate, lang) {
+        match transcribe_via_api(&cfg.stt, &samples, sample_rate, lang) {
             Ok(txt) => (vec![txt], t0.elapsed().as_secs_f64() * 1000.0),
             Err(err) => {
-                eprintln!("[paratype] larynx STT failed: {err}");
+                eprintln!("[paratype] voice API STT failed: {err}");
                 let _ = tx.send(WorkerMsg::Failed(err.to_string()));
                 return;
             }
@@ -922,11 +945,10 @@ fn run_pipeline(
         .unwrap_or_default();
 
     eprintln!(
-        "[paratype] stt={:.1}ms hyps={} chars={} text={:?}",
+        "[paratype] stt={:.1}ms hyps={} text={}",
         stt_ms,
         hypotheses.len(),
-        raw_asr.chars().count(),
-        raw_asr
+        log_text(&raw_asr)
     );
 
     if raw_asr.is_empty() {
@@ -958,7 +980,10 @@ fn run_pipeline(
                 cfg.flow.fast_path_max_words as usize,
             )
         {
-            eprintln!("[paratype] flow=fast_path_bypass text={:?}", alias_fallback);
+            eprintln!(
+                "[paratype] flow=fast_path_bypass text={}",
+                log_text(&alias_fallback)
+            );
             (alias_fallback, 0.0)
         } else if cfg.flow.backend != FlowBackend::Http && flow_engine.is_some() {
             let flow = flow_engine.as_ref().expect("checked is_some");
@@ -970,11 +995,11 @@ fn run_pipeline(
                 Ok(out) => {
                     let decision = verify_llm_output(&hyp_refs, &out.text, cfg.flow.mode);
                     eprintln!(
-                        "[paratype] flow=in_process ms={:.1} hints={} guardrail={} text={:?}",
+                        "[paratype] flow=in_process ms={:.1} hints={} guardrail={} text={}",
                         out.transcribe_ms,
                         hints.len(),
                         decision.reason,
-                        decision.text
+                        log_text(&decision.text)
                     );
                     (decision.text, out.transcribe_ms)
                 }
@@ -1173,7 +1198,7 @@ fn show_settings_window(
         .homogeneous(true)
         .build();
     let bt_codec_dropdown = DropDown::from_strings(&[
-        "Auto (CVSD -> mSBC)",
+        "Auto (mSBC -> CVSD)",
         "mSBC (16 kHz wideband)",
         "CVSD (8 kHz compatible)",
     ]);
@@ -1413,7 +1438,35 @@ fn show_settings_window(
         "Flow HTTP server endpoint",
         &cfg.flow.endpoint,
     );
+    let flow_key_entry = secret_entry(
+        &models_card,
+        "Flow server API key (optional)",
+        &cfg.flow.api_key,
+    );
+    let flow_model_name_entry =
+        labeled_entry(&models_card, "Flow server model name", &cfg.flow.model);
     stack.add_titled(&models_card, Some("models"), "Models");
+
+    // --- Tab: Voice API ---
+    let api_card = make_tab_card("Speech-to-text provider");
+    let provider_dropdown = DropDown::from_strings(&[
+        "Local model (audio stays on this machine)",
+        "Voice API (OpenAI-compatible, sends audio to the URL below)",
+    ]);
+    provider_dropdown.set_selected(match cfg.stt.provider {
+        SttProvider::Local => 0,
+        SttProvider::Api => 1,
+    });
+    labeled_widget(&api_card, "Provider", &provider_dropdown);
+    let api_url_entry = labeled_entry(&api_card, "API base URL", &cfg.stt.url);
+    let api_model_entry = labeled_entry(&api_card, "Model name", &cfg.stt.model);
+    let api_key_entry = secret_entry(&api_card, "API key", &cfg.stt.api_key);
+    let api_key_env_entry = labeled_entry(
+        &api_card,
+        "Or: environment variable holding the key",
+        &cfg.stt.api_key_env,
+    );
+    stack.add_titled(&api_card, Some("api"), "Voice API");
 
     // --- Tab 5: Flow & Vocab ---
     let flow_card = make_tab_card("Flow Cleanup & Personal Vocabulary");
@@ -1625,6 +1678,17 @@ fn show_settings_window(
         };
         next.flow_model_path = flow_model_entry.text().trim().to_string();
         next.flow.endpoint = flow_endpoint_entry.text().trim().to_string();
+        next.flow.api_key = flow_key_entry.text().trim().to_string();
+        next.flow.model = flow_model_name_entry.text().trim().to_string();
+        next.stt.provider = match provider_dropdown.selected() {
+            1 => SttProvider::Api,
+            _ => SttProvider::Local,
+        };
+        next.stt.url = api_url_entry.text().trim().to_string();
+        next.stt.model = api_model_entry.text().trim().to_string();
+        next.stt.api_key = api_key_entry.text().trim().to_string();
+        next.stt.api_key_env = api_key_env_entry.text().trim().to_string();
+        warn_cleartext(&next);
         next.flow.vocabulary = vocab_entry
             .text()
             .split(',')
@@ -1672,11 +1736,31 @@ fn show_settings_window(
 
         let prev_mode = state.borrow().cfg.flow.mode;
         let prev_langs = state.borrow().cfg.preferred_languages.clone();
-        if need_stt_reload && std::path::Path::new(&next.model_path).exists() {
+        if next.stt.provider == SttProvider::Api {
             state.borrow_mut().engine = None;
-            if let Ok(eng) = Engine::open(&next.model_path) {
-                state.borrow_mut().engine = Some(Arc::new(eng));
+        } else if need_stt_reload && std::path::Path::new(&next.model_path).exists() {
+            // Load off the UI thread; failures arrive as a pill error.
+            state.borrow_mut().engine = None;
+            if let Some(pill) = pill_holder.borrow().as_ref() {
+                pill.set_state(PillPhase::Transcribing, "● Loading model…", "loading");
             }
+            let tx = tx_flow.clone();
+            let profile_idx = next.active_profile;
+            let profile_name = next.active_profile_label();
+            let model_path = next.model_path.clone();
+            let language = next.language.clone();
+            thread::spawn(move || {
+                let result = Engine::open(&model_path)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(WorkerMsg::ModelSwitched {
+                    profile_idx,
+                    profile_name,
+                    model_path,
+                    language,
+                    result,
+                });
+            });
         }
         if next.flow.mode == CleanupMode::Off || next.flow.backend == FlowBackend::Http {
             state.borrow_mut().flow_engine = None;
@@ -1729,6 +1813,34 @@ fn show_settings_window(
 
     win.set_child(Some(&outer));
     win.present();
+}
+
+fn warn_cleartext(cfg: &AppConfig) {
+    if cfg.stt.provider == SttProvider::Api && is_cleartext_remote(&cfg.stt.url) {
+        eprintln!("[paratype] warning: audio is sent unencrypted to a non-local http:// URL");
+    }
+    if cfg.flow.backend == FlowBackend::Http && is_cleartext_remote(&cfg.flow.endpoint) {
+        eprintln!("[paratype] warning: text is sent unencrypted to a non-local http:// URL");
+    }
+}
+
+/// `PARATYPE_DEBUG_WAV=1` only: the last recording, in the user's private runtime dir.
+fn write_debug_wav(samples: &[f32], sample_rate: u32) {
+    let Some(dir) = dirs::runtime_dir() else {
+        eprintln!("[paratype] debug wav skipped: XDG_RUNTIME_DIR is not set");
+        return;
+    };
+    let path = dir.join("paratype-last.wav");
+    match std::fs::write(&path, encode_wav_pcm16(samples, sample_rate)) {
+        Ok(()) => eprintln!("[paratype] wrote {}", path.display()),
+        Err(err) => eprintln!("[paratype] debug wav write failed: {err}"),
+    }
+}
+
+fn secret_entry(parent: &GtkBox, title: &str, value: &str) -> Entry {
+    let entry = labeled_entry(parent, title, value);
+    entry.set_visibility(false);
+    entry
 }
 
 fn make_tab_card(title: &str) -> GtkBox {

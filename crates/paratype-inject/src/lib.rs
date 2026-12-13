@@ -4,7 +4,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use reqwest::blocking::multipart::{Form, Part};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -12,12 +11,16 @@ use thiserror::Error;
 
 pub mod guardrails;
 pub mod phonetic;
+pub mod remote;
 
 pub use guardrails::{
     apply_exact_aliases, learn_correction, should_skip_llm_fast_path,
     should_skip_llm_fast_path_with_limit, verify_llm_output, GuardrailDecision, LearnedCorrection,
 };
 pub use phonetic::{double_metaphone, retrieve_phonetic_hints, PhoneticHint};
+pub use remote::{
+    api_url, is_cleartext_remote, resolve_api_key, transcribe_via_api, SttConfig, SttProvider,
+};
 
 #[derive(Debug, Error)]
 pub enum InjectError {
@@ -79,12 +82,16 @@ fn default_fast_path_max_words() -> u8 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FlowConfig {
     pub mode: CleanupMode,
     #[serde(default)]
     pub backend: FlowBackend,
     pub endpoint: String,
     pub model: String,
+    /// Bearer key for the HTTP backend; `api_key_env` wins when set.
+    pub api_key: String,
+    pub api_key_env: String,
     pub timeout_ms: u64,
     pub vocabulary: Vec<String>,
     #[serde(default)]
@@ -112,8 +119,10 @@ impl Default for FlowConfig {
             backend: FlowBackend::Auto,
             endpoint: "http://127.0.0.1:8080".to_string(),
             model: "Qwen3.5-4B-Q4_K_M".to_string(),
+            api_key: String::new(),
+            api_key_env: String::new(),
             timeout_ms: 2500,
-            vocabulary: vec!["Paratype".to_string(), "Larynx".to_string()],
+            vocabulary: vec!["Paratype".to_string()],
             replacements: Vec::new(),
             nbest_enabled: true,
             nbest_beam_size: 6,
@@ -140,27 +149,6 @@ pub fn compute_flow_max_tokens(cfg: &FlowConfig, raw_text: &str) -> usize {
 pub struct FlowPromptPack {
     pub system: String,
     pub examples: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LarynxConfig {
-    pub enabled: bool,
-    pub endpoint: String,
-    pub api_key: String,
-    pub model: String,
-    pub timeout_ms: u64,
-}
-
-impl Default for LarynxConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            endpoint: "http://127.0.0.1:8000".to_string(),
-            api_key: String::new(),
-            model: "parakeet".to_string(),
-            timeout_ms: 10_000,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -227,21 +215,26 @@ pub fn copy_to_clipboard(text: &str) -> Result<&'static str, InjectError> {
     }
     let doc = diagnose_inject();
     if doc.has_wl_copy {
-        run_with_stdin("wl-copy", &[], trimmed)?;
+        run_with_stdin("wl-copy", &[], trimmed.as_bytes())?;
         return Ok("wl-copy");
     }
     if doc.has_xsel {
-        run_with_stdin("xsel", &["-ib"], trimmed)?;
+        run_with_stdin("xsel", &["-ib"], trimmed.as_bytes())?;
         return Ok("xsel");
     }
     Err(InjectError::NoBackendAvailable)
 }
 
+/// Leading whitespace is noise from the models; a trailing space is something the
+/// user can ask for (`append_trailing_space`) and must survive.
+fn injectable(text: &str) -> Option<&str> {
+    Some(text.trim_start()).filter(|t| !t.is_empty())
+}
+
 pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str, InjectError> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let Some(trimmed) = injectable(text) else {
         return Ok("empty");
-    }
+    };
 
     let doc = diagnose_inject();
     match doc.display_server {
@@ -249,7 +242,7 @@ pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str,
         DisplayServer::X11 => inject_x11(trimmed, preserve_clipboard, &doc),
         DisplayServer::Unknown => {
             if doc.has_wtype {
-                run_with_stdin("wtype", &["-"], trimmed)?;
+                run_with_stdin("wtype", &["-"], trimmed.as_bytes())?;
                 return Ok("wtype");
             }
             if doc.has_xdotool {
@@ -289,24 +282,18 @@ fn inject_wayland(
 
     if doc.has_wl_copy {
         let prev = if preserve_clipboard && doc.has_wl_paste {
-            read_stdout("wl-paste", &["-n"]).ok()
+            save_wayland_clipboard()
         } else {
             None
         };
-        run_with_stdin("wl-copy", &[], text)?;
+        run_with_stdin("wl-copy", &[], text.as_bytes())?;
         if doc.has_wtype && run_args("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]).is_ok() {
-            if let Some(old) = prev {
-                std::thread::sleep(Duration::from_millis(80));
-                let _ = run_with_stdin("wl-copy", &[], &old);
-            }
+            restore_wayland_clipboard(prev);
             return Ok("wl-copy+wtype");
         }
         if doc.has_ydotool && run_args("ydotool", &["key", "29:1", "47:1", "47:0", "29:0"]).is_ok()
         {
-            if let Some(old) = prev {
-                std::thread::sleep(Duration::from_millis(80));
-                let _ = run_with_stdin("wl-copy", &[], &old);
-            }
+            restore_wayland_clipboard(prev);
             return Ok("wl-copy+ydotool");
         }
         return Ok("wl-copy");
@@ -342,7 +329,7 @@ fn inject_x11(
         } else {
             None
         };
-        run_with_stdin("xsel", &["-ib"], text)?;
+        run_with_stdin("xsel", &["-ib"], text.as_bytes())?;
         if doc.has_xdotool {
             let _ = run_args("xdotool", &["key", "--clearmodifiers", "ctrl+v"]);
             if let Some(old) = prev {
@@ -370,7 +357,7 @@ fn run_args(bin: &str, args: &[&str]) -> Result<(), InjectError> {
     Ok(())
 }
 
-fn run_with_stdin(bin: &str, args: &[&str], input: &str) -> Result<(), InjectError> {
+fn run_with_stdin(bin: &str, args: &[&str], input: &[u8]) -> Result<(), InjectError> {
     let mut child = Command::new(bin)
         .args(args)
         .stdin(Stdio::piped())
@@ -378,7 +365,7 @@ fn run_with_stdin(bin: &str, args: &[&str], input: &str) -> Result<(), InjectErr
         .map_err(|e| InjectError::CommandFailed(format!("{bin}: {e}")))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
-            .write_all(input.as_bytes())
+            .write_all(input)
             .map_err(|e| InjectError::CommandFailed(format!("{bin} stdin: {e}")))?;
     }
     let status = child
@@ -392,7 +379,30 @@ fn run_with_stdin(bin: &str, args: &[&str], input: &str) -> Result<(), InjectErr
     Ok(())
 }
 
-fn read_stdout(bin: &str, args: &[&str]) -> Result<String, InjectError> {
+/// Text if the clipboard offers it, otherwise its first type (an image, files).
+fn pick_clipboard_type(listing: &str) -> Option<&str> {
+    let types = || listing.lines().map(str::trim).filter(|t| !t.is_empty());
+    types()
+        .find(|t| *t == "text/plain;charset=utf-8")
+        .or_else(|| types().find(|t| t.starts_with("text/plain")))
+        .or_else(|| types().next())
+}
+
+fn save_wayland_clipboard() -> Option<(String, Vec<u8>)> {
+    let listing = String::from_utf8(read_stdout("wl-paste", &["-l"]).ok()?).ok()?;
+    let mime = pick_clipboard_type(&listing)?.to_string();
+    let data = read_stdout("wl-paste", &["-n", "-t", &mime]).ok()?;
+    Some((mime, data))
+}
+
+fn restore_wayland_clipboard(saved: Option<(String, Vec<u8>)>) {
+    if let Some((mime, data)) = saved {
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = run_with_stdin("wl-copy", &["-t", &mime], &data);
+    }
+}
+
+fn read_stdout(bin: &str, args: &[&str]) -> Result<Vec<u8>, InjectError> {
     let out = Command::new(bin)
         .args(args)
         .output()
@@ -403,7 +413,23 @@ fn read_stdout(bin: &str, args: &[&str]) -> Result<String, InjectError> {
             out.status
         )));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(out.stdout)
+}
+
+/// Dictated text stays out of logs unless `PARATYPE_LOG_TRANSCRIPTS=1`.
+pub fn log_text(text: &str) -> String {
+    redact(
+        text,
+        env::var("PARATYPE_LOG_TRANSCRIPTS").as_deref() == Ok("1"),
+    )
+}
+
+fn redact(text: &str, show: bool) -> String {
+    if show {
+        format!("{text:?}")
+    } else {
+        format!("<{} chars>", text.chars().count())
+    }
 }
 
 pub fn strip_thinking_blocks(input: &str) -> String {
@@ -791,7 +817,7 @@ fn call_flow_endpoint(
     user_prompt: &str,
     max_tokens: usize,
 ) -> Result<String, InjectError> {
-    let url = format!("{}/v1/chat/completions", cfg.endpoint.trim_end_matches('/'));
+    let url = api_url(&cfg.endpoint, "chat/completions");
     let client = Client::builder()
         .timeout(Duration::from_millis(cfg.timeout_ms.max(300)))
         .build()
@@ -813,11 +839,24 @@ fn call_flow_endpoint(
         "messages": messages,
     });
 
-    let resp = client
-        .post(&url)
-        .json(&payload)
-        .send()
-        .map_err(|e| InjectError::Http(e.to_string()))?;
+    let key = resolve_api_key(&cfg.api_key, &cfg.api_key_env);
+    let send = |body: &serde_json::Value| {
+        let mut req = client.post(&url).json(body);
+        if let Some(k) = &key {
+            req = req.bearer_auth(k);
+        }
+        req.send().map_err(|e| InjectError::Http(e.to_string()))
+    };
+
+    let mut resp = send(&payload)?;
+    if matches!(resp.status().as_u16(), 400 | 422) {
+        // llama.cpp extensions are rejected by stricter OpenAI-compatible APIs.
+        resp = send(&json!({
+            "model": cfg.model,
+            "max_completion_tokens": max_tokens,
+            "messages": payload["messages"],
+        }))?;
+    }
     if !resp.status().is_success() {
         return Err(InjectError::Http(format!("status {}", resp.status())));
     }
@@ -851,47 +890,6 @@ pub fn encode_wav_pcm16(samples: &[f32], sample_rate: u32) -> Vec<u8> {
         buf.extend_from_slice(&clamped.to_le_bytes());
     }
     buf
-}
-
-pub fn transcribe_via_larynx(
-    cfg: &LarynxConfig,
-    samples: &[f32],
-    sample_rate: u32,
-    lang: Option<&str>,
-) -> Result<String, InjectError> {
-    let wav = encode_wav_pcm16(samples, sample_rate);
-    let part = Part::bytes(wav)
-        .file_name("dictation.wav")
-        .mime_str("audio/wav")
-        .map_err(|e| InjectError::Http(e.to_string()))?;
-
-    let mut form = Form::new()
-        .part("file", part)
-        .text("model", cfg.model.clone());
-    if let Some(l) = lang.filter(|s| !s.trim().is_empty()) {
-        form = form.text("language", l.trim().to_string());
-    }
-
-    let url = format!(
-        "{}/v1/audio/transcriptions",
-        cfg.endpoint.trim_end_matches('/')
-    );
-    let client = Client::builder()
-        .timeout(Duration::from_millis(cfg.timeout_ms.max(1000)))
-        .build()
-        .map_err(|e| InjectError::Http(e.to_string()))?;
-
-    let mut req = client.post(&url).multipart(form);
-    if !cfg.api_key.trim().is_empty() {
-        req = req.bearer_auth(cfg.api_key.trim());
-    }
-
-    let resp = req.send().map_err(|e| InjectError::Http(e.to_string()))?;
-    if !resp.status().is_success() {
-        return Err(InjectError::Http(format!("larynx HTTP {}", resp.status())));
-    }
-    let body: serde_json::Value = resp.json().map_err(|e| InjectError::Http(e.to_string()))?;
-    Ok(body["text"].as_str().unwrap_or_default().trim().to_string())
 }
 
 #[cfg(test)]
@@ -929,6 +927,43 @@ mod tests {
         assert_eq!(res.text, "raw fallback sentence");
         assert!(!res.cleaned);
         assert!(res.fallback_reason.is_some());
+    }
+
+    #[test]
+    fn requested_trailing_space_survives_injection() {
+        assert_eq!(injectable("  hello "), Some("hello "));
+        assert_eq!(injectable("   "), None);
+    }
+
+    #[test]
+    fn clipboard_restore_keeps_images_and_prefers_text() {
+        assert_eq!(
+            pick_clipboard_type("image/png\nimage/bmp\n"),
+            Some("image/png")
+        );
+        assert_eq!(
+            pick_clipboard_type("text/html\ntext/plain\n"),
+            Some("text/plain")
+        );
+        assert_eq!(pick_clipboard_type(""), None);
+    }
+
+    #[test]
+    fn transcripts_are_redacted_by_default() {
+        assert_eq!(redact("secret words", false), "<12 chars>");
+        assert_eq!(redact("hi", true), "\"hi\"");
+    }
+
+    #[test]
+    fn api_urls_and_cleartext_detection() {
+        for base in ["http://h:1", "http://h:1/", "http://h:1/v1/"] {
+            assert_eq!(api_url(base, "x"), "http://h:1/v1/x");
+        }
+        assert!(is_cleartext_remote("http://example.com/v1"));
+        assert!(!is_cleartext_remote("https://example.com"));
+        assert!(!is_cleartext_remote("http://127.0.0.1:8080"));
+        assert!(!is_cleartext_remote("http://[::1]:8080"));
+        assert!(!is_cleartext_remote("http://localhost/v1"));
     }
 
     #[test]

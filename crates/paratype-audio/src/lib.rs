@@ -429,12 +429,12 @@ impl WarmBluetoothMic {
         let card_restore = if let Some(card) = bluez_card_from_source(device_id) {
             let prev = query_card_active_profile(&card);
             let candidates: [&str; 2] = match hfp_profile {
-                // On Intel AX211 + Shokz OpenRun, CVSD eliminates mSBC corrupted-SCO static;
-                // fall back to mSBC if CVSD is unavailable on another headset.
-                BluetoothHfpProfile::Auto | BluetoothHfpProfile::Cvsd => {
-                    ["headset-head-unit-cvsd", "headset-head-unit"]
+                // Wideband mSBC first. Pick CVSD in Settings if a headset gives
+                // static on mSBC (seen with Intel AX211 + Shokz OpenRun).
+                BluetoothHfpProfile::Auto | BluetoothHfpProfile::Msbc => {
+                    ["headset-head-unit", "headset-head-unit-cvsd"]
                 }
-                BluetoothHfpProfile::Msbc => ["headset-head-unit", "headset-head-unit-cvsd"],
+                BluetoothHfpProfile::Cvsd => ["headset-head-unit-cvsd", "headset-head-unit"],
             };
             let mut switched_to = None;
             for prof in candidates {

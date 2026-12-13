@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -20,6 +20,7 @@ pub enum HotkeyMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HotkeyBinding {
     pub keys: Vec<String>,
     pub mode: HotkeyMode,
@@ -261,60 +262,105 @@ pub fn spawn_listener(
     tx: Sender<HotkeyEvent>,
 ) -> Result<HotkeyHandle, HotkeyError> {
     let combo = resolve_keys(binding)?;
-    let mut devices = Vec::new();
-    for (_path, dev) in evdev::enumerate() {
-        if is_keyboard_device(&dev) {
-            devices.push(dev);
-        }
-    }
-    if devices.is_empty() {
+    let keyboards: Vec<_> = evdev::enumerate()
+        .filter(|(_, dev)| is_keyboard_device(dev))
+        .collect();
+    if keyboards.is_empty() {
         return Err(HotkeyError::NoReadableKeyboards);
     }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let machine = Arc::new(std::sync::Mutex::new(HotkeyStateMachine::new(
-        combo,
-        binding.mode,
-    )));
-    let mut threads = Vec::with_capacity(devices.len());
+    let machine = Arc::new(Mutex::new(HotkeyStateMachine::new(combo, binding.mode)));
+    let open_paths = Arc::new(Mutex::new(HashSet::new()));
 
-    for dev in devices {
-        let stop = Arc::clone(&stop_flag);
-        let sm = Arc::clone(&machine);
-        let sender = tx.clone();
-
-        // Set nonblocking on fd via nix-free fcntl? Wait: evdev Device implements AsRawFd.
-        // Instead of pulling libc/nix, we check fetch_events after setting non-blocking or poll cleanly.
-        // Actually evdev::Device::fetch_events is blocking unless nonblocking, so let's keep a
-        // helper thread that drops cleanly when process exits or uses a short timeout check if needed.
-        // Better yet: check if libc / O_NONBLOCK isn't needed on Linux via standard `std::os::fd`.
-        let handle = thread::spawn(move || {
-            let mut dev = dev;
-            let _ = set_nonblocking(&dev);
-            while !stop.load(Ordering::Acquire) {
-                match dev.fetch_events() {
-                    Ok(events) => {
-                        for ev in events {
-                            if let InputEventKind::Key(k) = ev.kind() {
-                                if let Ok(mut guard) = sm.lock() {
-                                    if let Some(out) = guard.on_key(k, ev.value()) {
-                                        let _ = sender.send(out);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(12));
-                    }
-                    Err(_) => break,
+    let stop = Arc::clone(&stop_flag);
+    // Rescans so keyboards plugged in or reconnected later (Bluetooth, resume
+    // from suspend) keep working.
+    let supervisor = thread::spawn(move || {
+        let mut pending = keyboards;
+        while !stop.load(Ordering::Acquire) {
+            for (path, dev) in pending.drain(..) {
+                let is_new = open_paths
+                    .lock()
+                    .is_ok_and(|mut set| set.insert(path.clone()));
+                if is_new {
+                    spawn_reader(
+                        path,
+                        dev,
+                        Arc::clone(&stop),
+                        Arc::clone(&machine),
+                        tx.clone(),
+                        Arc::clone(&open_paths),
+                    );
                 }
             }
-        });
-        threads.push(handle);
-    }
+            for _ in 0..20 {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            pending = evdev::enumerate()
+                .filter(|(path, dev)| {
+                    is_keyboard_device(dev)
+                        && open_paths.lock().is_ok_and(|set| !set.contains(path))
+                })
+                .collect();
+        }
+    });
 
-    Ok(HotkeyHandle { stop_flag, threads })
+    Ok(HotkeyHandle {
+        stop_flag,
+        threads: vec![supervisor],
+    })
+}
+
+fn spawn_reader(
+    path: PathBuf,
+    mut dev: Device,
+    stop: Arc<AtomicBool>,
+    machine: Arc<Mutex<HotkeyStateMachine>>,
+    tx: Sender<HotkeyEvent>,
+    open_paths: Arc<Mutex<HashSet<PathBuf>>>,
+) {
+    thread::spawn(move || {
+        let _ = set_nonblocking(&dev);
+        let mut held = HashSet::new();
+        let feed = |key: Key, value: i32| {
+            if let Ok(mut guard) = machine.lock() {
+                if let Some(event) = guard.on_key(key, value) {
+                    let _ = tx.send(event);
+                }
+            }
+        };
+        while !stop.load(Ordering::Acquire) {
+            match dev.fetch_events() {
+                Ok(events) => {
+                    for ev in events {
+                        if let InputEventKind::Key(key) = ev.kind() {
+                            match ev.value() {
+                                1 => held.insert(key),
+                                0 => held.remove(&key),
+                                _ => false,
+                            };
+                            feed(key, ev.value());
+                        }
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(12));
+                }
+                Err(_) => break,
+            }
+        }
+        // A keyboard that vanishes mid-chord must not leave keys stuck down.
+        for key in held {
+            feed(key, 0);
+        }
+        if let Ok(mut set) = open_paths.lock() {
+            set.remove(&path);
+        }
+    });
 }
 
 #[cfg(unix)]
