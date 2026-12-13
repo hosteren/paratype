@@ -1,4 +1,4 @@
-use crate::phonetic::{norm_levenshtein_sim, PhoneticHint};
+use crate::phonetic::{double_metaphone, norm_levenshtein_sim, PhoneticHint};
 use crate::CleanupMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +231,115 @@ pub fn should_skip_llm_fast_path(
         .any(|w| fillers.contains(&w.trim_matches(|c: char| !c.is_alphanumeric())))
 }
 
+fn extract_words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn has_nordic_chars(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, 'æ' | 'Æ' | 'ø' | 'Ø' | 'å' | 'Å' | 'ä' | 'Ä' | 'ö' | 'Ö'))
+}
+
+fn is_danish_marker_word(w: &str) -> bool {
+    matches!(
+        w,
+        "jeg"
+            | "ikke"
+            | "det"
+            | "på"
+            | "også"
+            | "gider"
+            | "skal"
+            | "hvad"
+            | "hvor"
+            | "eller"
+            | "til"
+            | "med"
+            | "har"
+            | "kan"
+            | "vil"
+            | "tak"
+            | "kort"
+            | "vi"
+            | "du"
+            | "er"
+            | "en"
+            | "et"
+            | "øh"
+            | "altså"
+            | "nej"
+            | "vent"
+    )
+}
+
+fn is_english_stopword(w: &str) -> bool {
+    matches!(
+        w,
+        "the"
+            | "you"
+            | "your"
+            | "is"
+            | "are"
+            | "do"
+            | "does"
+            | "what"
+            | "should"
+            | "would"
+            | "this"
+            | "that"
+            | "short"
+            | "table"
+            | "hammer"
+            | "give"
+            | "point"
+            | "with"
+            | "and"
+    )
+}
+
+fn words_match(cleaned_w: &str, raw_w: &str) -> bool {
+    if cleaned_w == raw_w {
+        return true;
+    }
+    if norm_levenshtein_sim(cleaned_w, raw_w) >= 0.72 {
+        return true;
+    }
+    if cleaned_w.chars().count() >= 4 && raw_w.chars().count() >= 4 {
+        let (p1, _) = double_metaphone(cleaned_w);
+        let (p2, _) = double_metaphone(raw_w);
+        if !p1.is_empty() && p1 == p2 {
+            return true;
+        }
+    }
+    false
+}
+
+fn max_word_overlap_ratio(raw_hypotheses: &[&str], cleaned_words: &[String]) -> f32 {
+    if cleaned_words.is_empty() {
+        return 1.0;
+    }
+    raw_hypotheses
+        .iter()
+        .map(|hyp| {
+            let rw = extract_words(hyp);
+            if rw.is_empty() {
+                return 0.0;
+            }
+            let hits = cleaned_words
+                .iter()
+                .filter(|cw| rw.iter().any(|r| words_match(cw, r)))
+                .count();
+            hits as f32 / cleaned_words.len() as f32
+        })
+        .fold(0.0f32, f32::max)
+}
+
 /// Deterministic post-LLM verification gate (RLLM-CF + RECOVER guardrails).
 pub fn verify_llm_output(
     raw_hypotheses: &[&str],
@@ -300,6 +409,31 @@ pub fn verify_llm_output(
         };
     }
 
+    let raw_words = extract_words(&fallback);
+    let cleaned_words = extract_words(&cleaned);
+    let overlap = max_word_overlap_ratio(raw_hypotheses, &cleaned_words);
+    let raw_da_markers = raw_words
+        .iter()
+        .filter(|w| is_danish_marker_word(w))
+        .count();
+    let raw_is_danish = has_nordic_chars(&fallback) || raw_da_markers >= 2;
+    let en_stop_count = cleaned_words
+        .iter()
+        .filter(|w| is_english_stopword(w) && !raw_words.iter().any(|rw| rw == *w))
+        .count();
+    if raw_is_danish && !has_nordic_chars(&cleaned) && overlap < 0.30 && en_stop_count >= 2 {
+        return GuardrailDecision {
+            text: fallback,
+            accepted_llm: false,
+            reason: "language_flip",
+        };
+    }
+
+    let min_overlap = if has_self_correction_cue(&fallback) {
+        0.15
+    } else {
+        0.25
+    };
     let best_sim = raw_hypotheses
         .iter()
         .map(|h| norm_levenshtein_sim(h.trim(), &cleaned))
@@ -314,6 +448,14 @@ pub fn verify_llm_output(
             text: fallback,
             accepted_llm: false,
             reason: "topic_divergence",
+        };
+    }
+
+    if raw_words.len() >= 4 && cleaned_words.len() >= 4 && overlap < min_overlap {
+        return GuardrailDecision {
+            text: fallback,
+            accepted_llm: false,
+            reason: "word_overlap_collapse",
         };
     }
 
@@ -481,6 +623,21 @@ mod tests {
             "cargo clippy dash dash workspace",
         );
         assert_eq!(stray_dup, "cargo clippy --workspace");
+
+        let d_flip = verify_llm_output(
+            &["Gider du at pege på det på et kort tak?"],
+            "Do you give a hammer on the short table?",
+            CleanupMode::Clean,
+        );
+        assert!(!d_flip.accepted_llm);
+        assert_eq!(d_flip.reason, "language_flip");
+
+        let d_ok_da = verify_llm_output(
+            &["Øh altså vi skal udgive paratype i morgen."],
+            "Vi skal udgive Paratype i morgen.",
+            CleanupMode::Clean,
+        );
+        assert!(d_ok_da.accepted_llm);
     }
 
     #[test]

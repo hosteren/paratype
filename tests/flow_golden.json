@@ -110,5 +110,49 @@
     "languages": ["en", "da"],
     "user_prompt": "<hints>paratype -> Paratype</hints>\n<asr>check core slash bonsai slash bonsai_infer dot cpp for paratype</asr>",
     "expected_contains": ["core/bonsai/bonsai_infer.cpp", "Paratype"]
+  },
+  {
+    "id": "da_map_question_no_translate",
+    "category": "danish_clean",
+    "mode": "clean",
+    "languages": ["en", "da"],
+    "user_prompt": "<asr>Gider du at pege på det på et kort tak?</asr>",
+    "expected_contains": ["Gider", "pege", "kort"],
+    "forbidden": ["hammer", "table", "Do you", "short"]
+  },
+  {
+    "id": "da_english_codeswitch",
+    "category": "danish_clean",
+    "mode": "clean",
+    "languages": ["en", "da"],
+    "user_prompt": "<asr>Øh vi skal deploye den nye pipeline til production i dag, ikke også?</asr>",
+    "expected_contains": ["deploye", "pipeline", "production"],
+    "forbidden": ["Øh", "øh", "Let's deploy"]
+  },
+  {
+    "id": "da_everyday_filler_question",
+    "category": "danish_clean",
+    "mode": "clean",
+    "languages": ["en", "da"],
+    "user_prompt": "<asr>Øhm har vi fået testet den nye lydprofil på vores headset endnu?</asr>",
+    "expected_contains": ["testet", "headset", "?"],
+    "forbidden": ["Øhm", "øhm", "Have we"]
+  },
+  {
+    "id": "en_jfk_repeated_words",
+    "category": "en_clean",
+    "mode": "clean",
+    "languages": ["en", "da"],
+    "user_prompt": "<asr>And so my fellow Americans ask not what your country can do for you ask what you can do for your country</asr>",
+    "expected_contains": ["fellow Americans", "what your country can do for you", "what you can do for your country"]
+  },
+  {
+    "id": "da_phonetic_hint",
+    "category": "danish_clean",
+    "mode": "clean",
+    "languages": ["en", "da"],
+    "user_prompt": "<hints>paratype -> Paratype</hints>\n<asr>Jeg bruger paratype hver dag til mine noter.</asr>",
+    "expected_contains": ["Paratype", "noter"],
+    "forbidden": ["I use", "notes"]
   }
 ]

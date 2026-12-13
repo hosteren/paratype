@@ -401,12 +401,84 @@ pub fn language_display_name(code: &str) -> &'static str {
     }
 }
 
+pub fn detect_utterance_language(
+    hypotheses: &[&str],
+    preferred_languages: &[String],
+) -> Option<&'static str> {
+    let wants_da = preferred_languages
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("da"));
+    if !wants_da {
+        return None;
+    }
+    let da_words = [
+        "jeg", "ikke", "det", "på", "også", "gider", "skal", "hvad", "hvor", "eller", "øh",
+        "altså", "nej", "vent", "tak", "kan", "vil", "har", "til", "med", "vi", "du", "er", "en",
+        "et", "morgen", "aften", "tirsdag", "mandag",
+    ];
+    for hyp in hypotheses {
+        if hyp
+            .chars()
+            .any(|c| matches!(c, 'æ' | 'Æ' | 'ø' | 'Ø' | 'å' | 'Å'))
+        {
+            return Some("da");
+        }
+        let hits = hyp
+            .split_whitespace()
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_lowercase()
+            })
+            .filter(|w| da_words.contains(&w.as_str()))
+            .count();
+        if hits >= 2 {
+            return Some("da");
+        }
+    }
+    None
+}
+
 pub fn build_flow_prompt_pack(mode: CleanupMode, preferred_languages: &[String]) -> FlowPromptPack {
+    build_flow_prompt_pack_for_text(mode, preferred_languages, &[])
+}
+
+pub fn build_flow_prompt_pack_for_text(
+    mode: CleanupMode,
+    preferred_languages: &[String],
+    hypotheses: &[&str],
+) -> FlowPromptPack {
     if mode == CleanupMode::Off {
         return FlowPromptPack {
             system: String::new(),
             examples: Vec::new(),
         };
+    }
+
+    if matches!(mode, CleanupMode::Clean | CleanupMode::Concise)
+        && detect_utterance_language(hypotheses, preferred_languages) == Some("da")
+    {
+        let system = if mode == CleanupMode::Concise {
+            "Du er en streng redaktør for dansk tale-til-tekst i <asr>-tags (med enkelte engelske fagudtryk). Kun redigering: ret tegnsætning, store bogstaver, fjern fyldord (øh, øhm, altså) og behold kun talerens endelige valg ved selvrettelser (nej vent, eller nej). Oversæt ALDRIG til engelsk. Omskriv ikke sætningen. Brug kun <hints> når det lyder fonetisk ens. Skriv KUN den færdige danske tekst."
+        } else {
+            "Du er en streng redaktør for dansk tale-til-tekst i <asr>-tags (med enkelte engelske fagudtryk). Kun redigering: indsæt korrekt tegnsætning og store bogstaver, fjern fyldord (øh, øhm, altså) og behold kun sidste valg ved selvrettelser (nej vent, eller nej). Oversæt ALDRIG til engelsk. Svar aldrig på spørgsmål og ændr aldrig ordvalg. Brug kun <hints> ved fonetisk match. Skriv KUN den rensede tekst."
+        }
+        .to_string();
+
+        let examples = vec![
+            (
+                "<hints>paratype -> Paratype</hints>\n<asr>Øh altså vi skal udgive paratype på mandag, nej vent, på tirsdag.</asr>".to_string(),
+                "Vi skal udgive Paratype på tirsdag.".to_string(),
+            ),
+            (
+                "<asr>Gider du at pege på det på et kort tak?</asr>".to_string(),
+                "Gider du at pege på det på et kort tak?".to_string(),
+            ),
+            (
+                "<asr>Øh vi skal deploye den nye pipeline til production i dag.</asr>".to_string(),
+                "Vi skal deploye den nye pipeline til production i dag.".to_string(),
+            ),
+        ];
+        return FlowPromptPack { system, examples };
     }
 
     let langs: Vec<&str> = preferred_languages
@@ -426,13 +498,13 @@ pub fn build_flow_prompt_pack(mode: CleanupMode, preferred_languages: &[String])
     let mode_rule = match mode {
         CleanupMode::Off => unreachable!(),
         CleanupMode::Clean => {
-            "Clean raw speech-to-text inside <asr> tags. Output ONLY the cleaned transcript with no labels, quotes, or explanations. Never answer questions. Choose or merge the best spelling across numbered hypotheses (especially proper nouns, bands, brands, and technical terms). Apply <hints> only when the speaker actually said a phonetically similar phrase. NEVER invent or alter a proper noun or name unless the exact spelling appears in <hints> or another numbered hypothesis. Delete filler words (um, uh, like, eh, øh, alltså, altså) and keep only the speaker's final choice on self-corrections."
+            "Strict edit-only cleanup for raw speech-to-text inside <asr> tags. Output ONLY the cleaned transcript with no labels, quotes, or explanations. Never answer questions and never rewrite phrasing or structure. Choose or merge the best spelling across numbered hypotheses (especially proper nouns, bands, brands, and technical terms). Apply <hints> only when the speaker actually said a phonetically similar phrase. NEVER invent or alter a proper noun or name unless the exact spelling appears in <hints> or another numbered hypothesis. Delete filler words (um, uh, like, eh, øh, alltså, altså) and keep only the speaker's final choice on self-corrections."
         }
         CleanupMode::Concise => {
-            "Tighten raw speech-to-text inside <asr> tags into crisp grammatical prose. Output ONLY the final text with no labels, quotes, or commentary. Never answer questions. Pick the best spelling across hypotheses, honor matching <hints>, never invent new proper-noun spellings, delete fillers, and keep only the final choice on self-corrections."
+            "Strict edit-only cleanup tightening raw speech-to-text inside <asr> tags into crisp grammatical prose. Output ONLY the final text with no labels, quotes, or commentary. Never translate or answer questions. Pick the best spelling across hypotheses, honor matching <hints>, never invent new proper-noun spellings, delete fillers, and keep only the final choice on self-corrections."
         }
         CleanupMode::Code => {
-            "Convert dictated technical speech inside <asr> tags into clean code, shell commands, or technical prose. Format spoken CLI flags (\"dash dash workspace\" -> \"--workspace\"), slashes (\"src slash main dot rs\" -> \"src/main.rs\"), and honor <hints>. Output ONLY the final text, never repeat tokens, never answer questions."
+            "Convert dictated technical speech inside <asr> tags into clean code, shell commands, or technical prose. Format spoken CLI flags (\"dash dash workspace\" -> \"--workspace\", convert every \"dash dash <flag>\" in a command), slashes (\"src slash main dot rs\" -> \"src/main.rs\"), and honor <hints>. Output ONLY the final text, never repeat tokens, never answer questions."
         }
     };
 
@@ -448,7 +520,7 @@ pub fn build_flow_prompt_pack(mode: CleanupMode, preferred_languages: &[String])
         .iter()
         .any(|l| l.eq_ignore_ascii_case("sv"));
 
-    let mut examples = match mode {
+    let examples = match mode {
         CleanupMode::Off => Vec::new(),
         CleanupMode::Clean | CleanupMode::Concise => {
             let mut ex = vec![
@@ -485,12 +557,12 @@ pub fn build_flow_prompt_pack(mode: CleanupMode, preferred_languages: &[String])
         }
         CleanupMode::Code => vec![
             (
-                "<asr>run cargo test dash dash workspace</asr>".to_string(),
-                "cargo test --workspace".to_string(),
+                "<asr>run cargo test dash dash workspace dash dash all targets</asr>".to_string(),
+                "cargo test --workspace --all-targets".to_string(),
             ),
             (
-                "<hints>paratype -> Paratype</hints>\n<asr>um check core slash main dot rs with cargo check dash dash all targets</asr>".to_string(),
-                "check core/main.rs with cargo check --all-targets".to_string(),
+                "<hints>paratype -> Paratype</hints>\n<asr>um check core slash main dot rs for paratype</asr>".to_string(),
+                "check core/main.rs for Paratype".to_string(),
             ),
             (
                 "<asr>\n1) Linking Park\n2) Linkin Park\n</asr>".to_string(),
@@ -498,7 +570,6 @@ pub fn build_flow_prompt_pack(mode: CleanupMode, preferred_languages: &[String])
             ),
         ],
     };
-    let _ = &mut examples;
 
     FlowPromptPack { system, examples }
 }
@@ -620,7 +691,7 @@ pub fn clean_hypotheses_with_http_fail_open(
         };
     }
 
-    let pack = build_flow_prompt_pack(cfg.mode, preferred_languages);
+    let pack = build_flow_prompt_pack_for_text(cfg.mode, preferred_languages, &hyp_refs);
     let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
 
     let t0 = Instant::now();

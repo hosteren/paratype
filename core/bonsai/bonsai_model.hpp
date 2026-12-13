@@ -8,11 +8,22 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace bonsai {
 
+enum class Arch {
+    Qwen35,
+    Qwen3,
+    Qwen2,
+    Llama,
+};
+
 struct HParams {
+    Arch arch = Arch::Qwen35;
+    bool has_hadamard = false;
+
     int n_layers = 24;
     int n_embd = 2048;
     int n_ff = 6144;
@@ -55,6 +66,9 @@ struct LayerWeights {
     struct ggml_tensor* attn_q = nullptr;
     struct ggml_tensor* attn_k = nullptr;
     struct ggml_tensor* attn_v = nullptr;
+    struct ggml_tensor* attn_q_bias = nullptr;
+    struct ggml_tensor* attn_k_bias = nullptr;
+    struct ggml_tensor* attn_v_bias = nullptr;
     struct ggml_tensor* attn_q_norm = nullptr;
     struct ggml_tensor* attn_k_norm = nullptr;
     struct ggml_tensor* attn_output = nullptr;
@@ -80,9 +94,9 @@ struct Model {
 
     struct ggml_tensor* token_embd = nullptr;
     struct ggml_tensor* output_norm = nullptr;
+    struct ggml_tensor* output_weight = nullptr;
     struct ggml_tensor* hadamard_blk = nullptr; // [block_size, block_size]
-    struct ggml_tensor* signs_embd = nullptr;   // [2048]
-    struct ggml_tensor* signs_ffn = nullptr;    // [6144]
+    std::unordered_map<int, struct ggml_tensor*> signs_by_width;
 
     std::vector<LayerWeights> layers;
 

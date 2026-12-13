@@ -23,15 +23,16 @@ use paratype_audio::{
 use paratype_core_sys::{Engine, FlowEngine};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
-    apply_exact_aliases, build_flow_prompt_pack, build_whisper_initial_prompt,
-    clean_hypotheses_with_http_fail_open, copy_to_clipboard, diagnose_inject, encode_wav_pcm16,
-    format_flow_user_prompt, inject_text, learn_correction, retrieve_phonetic_hints,
-    should_skip_llm_fast_path, transcribe_via_larynx, verify_llm_output, CleanupMode, FlowBackend,
+    apply_exact_aliases, build_flow_prompt_pack, build_flow_prompt_pack_for_text,
+    build_whisper_initial_prompt, clean_hypotheses_with_http_fail_open, copy_to_clipboard,
+    diagnose_inject, encode_wav_pcm16, format_flow_user_prompt, inject_text, learn_correction,
+    retrieve_phonetic_hints, should_skip_llm_fast_path, transcribe_via_larynx, verify_llm_output,
+    CleanupMode, FlowBackend,
 };
 
 use crate::config::{
-    config_path, flair_css_path, load_or_default, save, AppConfig, PillPosition, PreviewSize,
-    PreviewStyle, ThemeMode,
+    config_path, discover_flow_models, flair_css_path, load_or_default, save, AppConfig,
+    PillPosition, PreviewSize, PreviewStyle, ThemeMode,
 };
 use crate::pill::{PillPhase, PillWidgets};
 
@@ -50,6 +51,10 @@ enum WorkerMsg {
         model_path: String,
         language: String,
         result: Result<Arc<Engine>, String>,
+    },
+    FlowSwitched {
+        model_path: String,
+        result: Result<Arc<FlowEngine>, String>,
     },
     EmptyOrQuiet,
     Failed(String),
@@ -176,11 +181,13 @@ fn build_ui(app: &Application) {
         }
     }
 
+    let (work_tx, work_rx) = mpsc::channel::<WorkerMsg>();
     let app_for_settings = app.clone();
     let state_for_settings = Rc::clone(&state);
     let provider_for_settings = provider.clone();
     let pill_holder: Rc<RefCell<Option<Rc<PillWidgets>>>> = Rc::new(RefCell::new(None));
     let pill_for_settings = Rc::clone(&pill_holder);
+    let tx_for_settings = work_tx.clone();
 
     let open_settings = Rc::new(move || {
         show_settings_window(
@@ -188,6 +195,7 @@ fn build_ui(app: &Application) {
             Rc::clone(&state_for_settings),
             &provider_for_settings,
             Rc::clone(&pill_for_settings),
+            tx_for_settings.clone(),
         );
     });
 
@@ -264,7 +272,6 @@ fn build_ui(app: &Application) {
         }
     });
 
-    let (work_tx, work_rx) = mpsc::channel::<WorkerMsg>();
     let preview_busy = Arc::new(AtomicBool::new(false));
     let switching_model = Arc::new(AtomicBool::new(false));
 
@@ -689,6 +696,29 @@ fn build_ui(app: &Application) {
                         );
                     }
                 },
+                WorkerMsg::FlowSwitched { model_path, result } => match result {
+                    Ok(flow) => {
+                        let (mode, langs) = {
+                            let mut st_mut = state_tick.borrow_mut();
+                            st_mut.flow_engine = Some(Arc::clone(&flow));
+                            st_mut.cfg.flow_model_path = model_path.clone();
+                            (st_mut.cfg.flow.mode, st_mut.cfg.preferred_languages.clone())
+                        };
+                        spawn_flow_warmup(flow, mode, langs);
+                        let name = std::path::Path::new(&model_path)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Flow");
+                        pill_tick.set_state(PillPhase::Ready, &format!("✓ Flow {name}"), "warm");
+                    }
+                    Err(err) => {
+                        pill_tick.set_state(
+                            PillPhase::Error,
+                            &format!("✕ Flow load: {err}"),
+                            "err",
+                        );
+                    }
+                },
                 WorkerMsg::EmptyOrQuiet => {
                     pill_tick.update_bars([0.08; METER_BARS]);
                     pill_tick.set_preview(style, &prefix, None, false);
@@ -814,7 +844,8 @@ fn run_pipeline(
             (alias_fallback, 0.0)
         } else if cfg.flow.backend != FlowBackend::Http && flow_engine.is_some() {
             let flow = flow_engine.as_ref().expect("checked is_some");
-            let pack = build_flow_prompt_pack(cfg.flow.mode, &cfg.preferred_languages);
+            let pack =
+                build_flow_prompt_pack_for_text(cfg.flow.mode, &cfg.preferred_languages, &hyp_refs);
             let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
             match flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, 256) {
                 Ok(out) => {
@@ -884,6 +915,7 @@ fn show_settings_window(
     state: Rc<RefCell<RuntimeState>>,
     provider: &CssProvider,
     pill_holder: Rc<RefCell<Option<Rc<PillWidgets>>>>,
+    work_tx: mpsc::Sender<WorkerMsg>,
 ) {
     let win = Window::builder()
         .application(app)
@@ -1186,11 +1218,36 @@ fn show_settings_window(
     });
     labeled_widget(&models_card, "Flow cleanup backend", &flow_backend_dropdown);
 
+    let flow_models = discover_flow_models();
+    let mut flow_labels: Vec<String> = flow_models.iter().map(|(l, _)| l.clone()).collect();
+    if flow_labels.is_empty() {
+        flow_labels.push("Custom path below".to_string());
+    }
+    let flow_label_refs: Vec<&str> = flow_labels.iter().map(String::as_str).collect();
+    let flow_model_dropdown = DropDown::from_strings(&flow_label_refs);
+    if let Some(idx) = flow_models
+        .iter()
+        .position(|(_, p)| *p == cfg.flow_model_path)
+    {
+        flow_model_dropdown.set_selected(idx as u32);
+    }
+    labeled_widget(&models_card, "Discovered Flow GGUF", &flow_model_dropdown);
+
     let flow_model_entry = labeled_entry(
         &models_card,
-        "Flow GGUF path (in-process Bonsai)",
+        "Flow GGUF path (in-process engine)",
         &cfg.flow_model_path,
     );
+    {
+        let fme = flow_model_entry.clone();
+        let fms = flow_models.clone();
+        flow_model_dropdown.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some((_, p)) = fms.get(idx) {
+                fme.set_text(p);
+            }
+        });
+    }
     let flow_endpoint_entry = labeled_entry(
         &models_card,
         "Flow HTTP server endpoint",
@@ -1275,6 +1332,7 @@ fn show_settings_window(
     save_btn.add_css_class("paratype-primary");
     let provider_c = provider.clone();
     let win_c = win.clone();
+    let tx_flow = work_tx.clone();
     save_btn.connect_clicked(move |_| {
         let mut next = state.borrow().cfg.clone();
 
@@ -1406,19 +1464,24 @@ fn show_settings_window(
                 state.borrow_mut().engine = Some(Arc::new(eng));
             }
         }
-        if next.flow.mode == CleanupMode::Off {
+        if next.flow.mode == CleanupMode::Off || next.flow.backend == FlowBackend::Http {
             state.borrow_mut().flow_engine = None;
         } else if need_flow_reload && std::path::Path::new(&next.flow_model_path).exists() {
             state.borrow_mut().flow_engine = None;
-            if let Ok(flow) = FlowEngine::open(&next.flow_model_path) {
-                let arc = Arc::new(flow);
-                spawn_flow_warmup(
-                    Arc::clone(&arc),
-                    next.flow.mode,
-                    next.preferred_languages.clone(),
-                );
-                state.borrow_mut().flow_engine = Some(arc);
+            if let Some(pill) = pill_holder.borrow().as_ref() {
+                pill.set_state(PillPhase::Transcribing, "● Loading Flow LLM…", "loading");
             }
+            let flow_path = next.flow_model_path.clone();
+            let tx = tx_flow.clone();
+            thread::spawn(move || {
+                let res = FlowEngine::open(&flow_path)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(WorkerMsg::FlowSwitched {
+                    model_path: flow_path,
+                    result: res,
+                });
+            });
         } else if (next.flow.mode != prev_mode || next.preferred_languages != prev_langs)
             && state.borrow().flow_engine.is_some()
         {
@@ -1497,12 +1560,28 @@ fn spawn_flow_warmup(flow: Arc<FlowEngine>, mode: CleanupMode, preferred_languag
         let t0 = Instant::now();
         let pack = build_flow_prompt_pack(mode, &preferred_languages);
         match flow.warmup(&pack.system, &pack.examples) {
-            Ok(()) => eprintln!(
-                "[paratype] flow warmup complete in {:.1}ms (mode={:?}, langs={:?})",
-                t0.elapsed().as_secs_f64() * 1000.0,
-                mode,
-                preferred_languages
-            ),
+            Ok(()) => {
+                if matches!(mode, CleanupMode::Clean | CleanupMode::Concise)
+                    && preferred_languages
+                        .iter()
+                        .any(|l| l.eq_ignore_ascii_case("da"))
+                {
+                    let da_pack = build_flow_prompt_pack_for_text(
+                        mode,
+                        &preferred_languages,
+                        &["Øh skal vi"],
+                    );
+                    if let Err(err) = flow.warmup(&da_pack.system, &da_pack.examples) {
+                        eprintln!("[paratype] danish flow warmup warning: {err}");
+                    }
+                }
+                eprintln!(
+                    "[paratype] flow warmup complete in {:.1}ms (mode={:?}, langs={:?})",
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    mode,
+                    preferred_languages
+                );
+            }
             Err(err) => eprintln!("[paratype] flow warmup warning: {err}"),
         }
     });

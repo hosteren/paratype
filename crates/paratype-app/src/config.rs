@@ -276,6 +276,43 @@ impl AppConfig {
     }
 }
 
+pub fn discover_flow_models() -> Vec<(String, String)> {
+    let models_dir = dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from(".cache"))
+        .join("paratype/models");
+    let Ok(entries) = fs::read_dir(&models_dir) else {
+        return Vec::new();
+    };
+    let excluded = [
+        "parakeet", "ekko", "whisper", "edda", "mmproj", "dflash", "ggml-",
+    ];
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower = fname.to_ascii_lowercase();
+        if !lower.ends_with(".gguf") || excluded.iter().any(|p| lower.contains(p)) {
+            continue;
+        }
+        let mib = entry
+            .metadata()
+            .map(|m| m.len() / (1024 * 1024))
+            .unwrap_or(0);
+        let stem = fname.strip_suffix(".gguf").unwrap_or(fname);
+        found.push((
+            format!("{stem} ({mib} MiB)"),
+            path.to_string_lossy().into_owned(),
+        ));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
 pub fn config_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from(".config"))

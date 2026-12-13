@@ -6,11 +6,19 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace bonsai {
 
 namespace {
+
+std::string read_str_kv(const struct gguf_context* gguf, const char* key, const char* fallback) {
+    const int64_t k = gguf_find_key(gguf, key);
+    if (k < 0 || gguf_get_kv_type(gguf, k) != GGUF_TYPE_STRING) return fallback;
+    const char* s = gguf_get_val_str(gguf, k);
+    return s ? std::string(s) : std::string(fallback);
+}
 
 int read_i32_kv(const struct gguf_context* gguf, const char* key, int fallback) {
     const int64_t k = gguf_find_key(gguf, key);
@@ -134,40 +142,93 @@ bool Model::load(const char* gguf_path, std::string& err) {
         return false;
     }
 
-    hp.n_layers = read_i32_kv(gguf, "qwen35.block_count", 24);
-    hp.n_embd = read_i32_kv(gguf, "qwen35.embedding_length", 2048);
-    hp.n_ff = read_i32_kv(gguf, "qwen35.feed_forward_length", 6144);
-    hp.n_head = read_i32_kv(gguf, "qwen35.attention.head_count", 8);
-    hp.n_head_kv = read_i32_kv(gguf, "qwen35.attention.head_count_kv", 2);
-    hp.head_k_dim = read_i32_kv(gguf, "qwen35.attention.key_length", 256);
-    hp.head_v_dim = read_i32_kv(gguf, "qwen35.attention.value_length", 256);
-    hp.full_attn_interval = read_i32_kv(gguf, "qwen35.full_attention_interval", 4);
-    hp.rope_dim = read_i32_kv(gguf, "qwen35.rope.dimension_count", 64);
-    hp.rope_freq_base = read_f32_kv(gguf, "qwen35.rope.freq_base", 10000000.0f);
-    hp.rms_norm_eps = read_f32_kv(gguf, "qwen35.attention.layer_norm_rms_epsilon", 1e-6f);
-    hp.ssm_conv_kernel = read_i32_kv(gguf, "qwen35.ssm.conv_kernel", 4);
-    hp.ssm_state_size = read_i32_kv(gguf, "qwen35.ssm.state_size", 128);
-    hp.ssm_group_count = read_i32_kv(gguf, "qwen35.ssm.group_count", 16);
-    hp.ssm_dt_rank = read_i32_kv(gguf, "qwen35.ssm.time_step_rank", 16);
-    hp.ssm_inner_size = read_i32_kv(gguf, "qwen35.ssm.inner_size", 2048);
-    hp.hadamard_block_size = read_i32_kv(gguf, "prism.hadamard.block_size", 512);
+    const std::string arch_str = read_str_kv(gguf, "general.architecture", "qwen35");
+    std::string prefix = arch_str;
+    if (arch_str == "qwen35") {
+        hp.arch = Arch::Qwen35;
+    } else if (arch_str == "qwen3") {
+        hp.arch = Arch::Qwen3;
+    } else if (arch_str == "qwen2") {
+        hp.arch = Arch::Qwen2;
+    } else if (arch_str == "llama") {
+        hp.arch = Arch::Llama;
+    } else {
+        gguf_free(gguf);
+        err = "unsupported GGUF architecture: " + arch_str;
+        return false;
+    }
+
+    auto kv_name = [&](const char* suffix) {
+        return prefix + "." + suffix;
+    };
+
+    const int raw_layers = read_i32_kv(gguf, kv_name("block_count").c_str(), 24);
+    const int nextn_layers = (hp.arch == Arch::Qwen35)
+        ? read_i32_kv(gguf, kv_name("nextn_predict_layers").c_str(), 0)
+        : 0;
+    hp.n_layers = std::max(1, raw_layers - nextn_layers);
+    hp.n_embd = read_i32_kv(gguf, kv_name("embedding_length").c_str(), 2048);
+    hp.n_ff = read_i32_kv(gguf, kv_name("feed_forward_length").c_str(), 6144);
+    hp.n_head = read_i32_kv(gguf, kv_name("attention.head_count").c_str(), 8);
+    hp.n_head_kv = read_i32_kv(gguf, kv_name("attention.head_count_kv").c_str(), hp.n_head);
+    const int default_head_dim = hp.n_embd / std::max(1, hp.n_head);
+    hp.head_k_dim = read_i32_kv(gguf, kv_name("attention.key_length").c_str(), default_head_dim);
+    hp.head_v_dim = read_i32_kv(gguf, kv_name("attention.value_length").c_str(), hp.head_k_dim);
+    hp.full_attn_interval = read_i32_kv(gguf, kv_name("full_attention_interval").c_str(), 4);
+    hp.rope_dim = read_i32_kv(gguf, kv_name("rope.dimension_count").c_str(), hp.head_k_dim);
+    hp.rope_freq_base = read_f32_kv(gguf, kv_name("rope.freq_base").c_str(),
+                                    (hp.arch == Arch::Llama) ? 10000.0f : 1000000.0f);
+    hp.rms_norm_eps = read_f32_kv(gguf, kv_name("attention.layer_norm_rms_epsilon").c_str(), 1e-6f);
+
+    if (hp.arch == Arch::Qwen35) {
+        hp.ssm_conv_kernel = read_i32_kv(gguf, kv_name("ssm.conv_kernel").c_str(), 4);
+        hp.ssm_state_size = read_i32_kv(gguf, kv_name("ssm.state_size").c_str(), 128);
+        hp.ssm_group_count = read_i32_kv(gguf, kv_name("ssm.group_count").c_str(), 16);
+        hp.ssm_dt_rank = read_i32_kv(gguf, kv_name("ssm.time_step_rank").c_str(), 16);
+        hp.ssm_inner_size = read_i32_kv(gguf, kv_name("ssm.inner_size").c_str(), 2048);
+    }
 
     if (!tokenizer.load(gguf, err)) {
         gguf_free(gguf);
         return false;
     }
 
+    std::vector<int> sign_widths;
+    std::vector<std::vector<float>> sign_data;
     const int64_t sign_key = gguf_find_key(gguf, "prism.hadamard.sign_values");
-    if (sign_key < 0 || gguf_get_arr_n(gguf, sign_key) < static_cast<size_t>(hp.n_embd + hp.n_ff)) {
-        gguf_free(gguf);
-        err = "missing or truncated prism.hadamard.sign_values in GGUF";
-        return false;
+    hp.has_hadamard = (sign_key >= 0);
+    if (hp.has_hadamard) {
+        hp.hadamard_block_size = read_i32_kv(gguf, "prism.hadamard.block_size", 512);
+        const int64_t widths_key = gguf_find_key(gguf, "prism.hadamard.sign_widths");
+        if (widths_key >= 0 && gguf_get_arr_n(gguf, widths_key) > 0) {
+            const size_t nw = gguf_get_arr_n(gguf, widths_key);
+            const int32_t* wptr = static_cast<const int32_t*>(gguf_get_arr_data(gguf, widths_key));
+            for (size_t wi = 0; wi < nw; ++wi) {
+                sign_widths.push_back(wptr[wi]);
+            }
+        } else {
+            sign_widths = {hp.n_embd, hp.n_ff};
+        }
+
+        size_t total_needed = 0;
+        for (int w : sign_widths) total_needed += static_cast<size_t>(std::max(0, w));
+        const size_t avail = gguf_get_arr_n(gguf, sign_key);
+        if (avail < total_needed) {
+            gguf_free(gguf);
+            err = "truncated prism.hadamard.sign_values in GGUF";
+            return false;
+        }
+        const int32_t* sign_i32 = static_cast<const int32_t*>(gguf_get_arr_data(gguf, sign_key));
+        size_t offset = 0;
+        for (int w : sign_widths) {
+            std::vector<float> vec(static_cast<size_t>(w));
+            for (int i = 0; i < w; ++i) {
+                vec[i] = static_cast<float>(sign_i32[offset + static_cast<size_t>(i)]);
+            }
+            offset += static_cast<size_t>(w);
+            sign_data.push_back(std::move(vec));
+        }
     }
-    const int32_t* sign_i32 = static_cast<const int32_t*>(gguf_get_arr_data(gguf, sign_key));
-    std::vector<float> signs_embd_data(hp.n_embd);
-    std::vector<float> signs_ffn_data(hp.n_ff);
-    for (int i = 0; i < hp.n_embd; ++i) signs_embd_data[i] = static_cast<float>(sign_i32[i]);
-    for (int i = 0; i < hp.n_ff; ++i) signs_ffn_data[i] = static_cast<float>(sign_i32[hp.n_embd + i]);
 
     // Allocate weight buffer on primary backend and load raw tensor payloads.
     weight_buf = ggml_backend_alloc_ctx_tensors(meta_ctx, backend);
@@ -206,50 +267,65 @@ bool Model::load(const char* gguf_path, std::string& err) {
     std::fclose(fp);
     gguf_free(gguf);
 
-    // Create auxiliary tensors for Hadamard matrix & explicit sign vectors.
-    struct ggml_init_params ep = {
-        /* .mem_size   = */ ggml_tensor_overhead() * 8,
-        /* .mem_buffer = */ nullptr,
-        /* .no_alloc   = */ true,
-    };
-    extra_ctx = ggml_init(ep);
-    const int blk = hp.hadamard_block_size;
-    hadamard_blk = ggml_new_tensor_2d(extra_ctx, GGML_TYPE_F32, blk, blk);
-    signs_embd = ggml_new_tensor_1d(extra_ctx, GGML_TYPE_F32, hp.n_embd);
-    signs_ffn = ggml_new_tensor_1d(extra_ctx, GGML_TYPE_F32, hp.n_ff);
-    extra_buf = ggml_backend_alloc_ctx_tensors(extra_ctx, backend);
-    if (!extra_buf) {
-        err = "failed to allocate Hadamard auxiliary buffer";
-        return false;
-    }
+    if (hp.has_hadamard) {
+        // Create auxiliary tensors for Hadamard matrix & explicit sign vectors.
+        struct ggml_init_params ep = {
+            /* .mem_size   = */ ggml_tensor_overhead() * (sign_widths.size() + 4),
+            /* .mem_buffer = */ nullptr,
+            /* .no_alloc   = */ true,
+        };
+        extra_ctx = ggml_init(ep);
+        const int blk = hp.hadamard_block_size;
+        hadamard_blk = ggml_new_tensor_2d(extra_ctx, GGML_TYPE_F32, blk, blk);
+        std::vector<struct ggml_tensor*> sign_tensors;
+        for (int w : sign_widths) {
+            struct ggml_tensor* st = ggml_new_tensor_1d(extra_ctx, GGML_TYPE_F32, w);
+            signs_by_width[w] = st;
+            sign_tensors.push_back(st);
+        }
+        extra_buf = ggml_backend_alloc_ctx_tensors(extra_ctx, backend);
+        if (!extra_buf) {
+            err = "failed to allocate Hadamard auxiliary buffer";
+            return false;
+        }
 
-    std::vector<float> hmat(static_cast<size_t>(blk) * blk);
-    const float hscale = 1.0f / std::sqrt(static_cast<float>(blk));
-    for (int row = 0; row < blk; ++row) {
-        for (int col = 0; col < blk; ++col) {
-            int parity = __builtin_popcount(static_cast<unsigned int>(row & col)) & 1;
-            hmat[static_cast<size_t>(row) * blk + col] = parity ? -hscale : hscale;
+        std::vector<float> hmat(static_cast<size_t>(blk) * blk);
+        const float hscale = 1.0f / std::sqrt(static_cast<float>(blk));
+        for (int row = 0; row < blk; ++row) {
+            for (int col = 0; col < blk; ++col) {
+                int parity = __builtin_popcount(static_cast<unsigned int>(row & col)) & 1;
+                hmat[static_cast<size_t>(row) * blk + col] = parity ? -hscale : hscale;
+            }
+        }
+        ggml_backend_tensor_set(hadamard_blk, hmat.data(), 0, hmat.size() * sizeof(float));
+        for (size_t wi = 0; wi < sign_tensors.size(); ++wi) {
+            ggml_backend_tensor_set(
+                sign_tensors[wi], sign_data[wi].data(), 0, sign_data[wi].size() * sizeof(float));
         }
     }
-    ggml_backend_tensor_set(hadamard_blk, hmat.data(), 0, hmat.size() * sizeof(float));
-    ggml_backend_tensor_set(signs_embd, signs_embd_data.data(), 0, signs_embd_data.size() * sizeof(float));
-    ggml_backend_tensor_set(signs_ffn, signs_ffn_data.data(), 0, signs_ffn_data.size() * sizeof(float));
 
     // Bind named tensor handles.
     token_embd = req_tensor(meta_ctx, "token_embd.weight", err);
     output_norm = req_tensor(meta_ctx, "output_norm.weight", err);
     if (!err.empty()) return false;
+    output_weight = ggml_get_tensor(meta_ctx, "output.weight");
+    if (!output_weight) {
+        output_weight = token_embd;
+    }
 
     layers.resize(hp.n_layers);
     for (int i = 0; i < hp.n_layers; ++i) {
         auto& lw = layers[i];
-        lw.is_full_attn = ((i + 1) % hp.full_attn_interval == 0);
+        lw.is_full_attn = (hp.arch != Arch::Qwen35) || ((i + 1) % hp.full_attn_interval == 0);
         auto name = [i](const char* suffix) {
             return "blk." + std::to_string(i) + "." + suffix;
         };
 
         lw.attn_norm = req_tensor(meta_ctx, name("attn_norm.weight").c_str(), err);
-        lw.post_attn_norm = req_tensor(meta_ctx, name("post_attention_norm.weight").c_str(), err);
+        lw.post_attn_norm = ggml_get_tensor(meta_ctx, name("post_attention_norm.weight").c_str());
+        if (!lw.post_attn_norm) {
+            lw.post_attn_norm = req_tensor(meta_ctx, name("ffn_norm.weight").c_str(), err);
+        }
         lw.ffn_gate = req_tensor(meta_ctx, name("ffn_gate.weight").c_str(), err);
         lw.ffn_up = req_tensor(meta_ctx, name("ffn_up.weight").c_str(), err);
         lw.ffn_down = req_tensor(meta_ctx, name("ffn_down.weight").c_str(), err);
@@ -259,8 +335,16 @@ bool Model::load(const char* gguf_path, std::string& err) {
             lw.attn_q = req_tensor(meta_ctx, name("attn_q.weight").c_str(), err);
             lw.attn_k = req_tensor(meta_ctx, name("attn_k.weight").c_str(), err);
             lw.attn_v = req_tensor(meta_ctx, name("attn_v.weight").c_str(), err);
-            lw.attn_q_norm = req_tensor(meta_ctx, name("attn_q_norm.weight").c_str(), err);
-            lw.attn_k_norm = req_tensor(meta_ctx, name("attn_k_norm.weight").c_str(), err);
+            lw.attn_q_bias = ggml_get_tensor(meta_ctx, name("attn_q.bias").c_str());
+            lw.attn_k_bias = ggml_get_tensor(meta_ctx, name("attn_k.bias").c_str());
+            lw.attn_v_bias = ggml_get_tensor(meta_ctx, name("attn_v.bias").c_str());
+            if (hp.arch == Arch::Qwen35 || hp.arch == Arch::Qwen3) {
+                lw.attn_q_norm = req_tensor(meta_ctx, name("attn_q_norm.weight").c_str(), err);
+                lw.attn_k_norm = req_tensor(meta_ctx, name("attn_k_norm.weight").c_str(), err);
+            } else {
+                lw.attn_q_norm = ggml_get_tensor(meta_ctx, name("attn_q_norm.weight").c_str());
+                lw.attn_k_norm = ggml_get_tensor(meta_ctx, name("attn_k_norm.weight").c_str());
+            }
             lw.attn_output = req_tensor(meta_ctx, name("attn_output.weight").c_str(), err);
         } else {
             lw.attn_qkv = req_tensor(meta_ctx, name("attn_qkv.weight").c_str(), err);

@@ -14,7 +14,9 @@ Downloads local GGML/GGUF ASR and Flow models into ~/.cache/paratype/models/:
   --edda-q8        danish-foundation-models/edda-v0.2 Q8_0 GGML (~874 MB, near-lossless Danish)
   --ekko           RyeAI/ekko-v1-tiny Q5_0 GGUF (~135 MB, ultra-fast Danish RNN-T)
   --whisper-turbo  whisper-large-v3-turbo Q5_0 GGML (~574 MB, 99 languages)
-  --bonsai         prism-ml/Ternary-Bonsai-2-2B Q2_0 GGUF (~550 MB, Flow cleanup)
+  --bonsai         prism-ml/Ternary-Bonsai-2-2B Q2_0 GGUF (~521 MiB, ultra-fast Flow)
+  --bonsai-8b-q1   prism-ml/Bonsai-8B Q1_0 GGUF (~1.1 GiB, 1-bit Flow winner)
+  --munin-9b       mradermacher/munin-qwen3.5-9B Q4_K_M (~5.4 GiB, 100% EN+DA Flow)
   --all-danish     Fetch both --edda-q5 and --ekko
   -h, --help       Show this help
 EOF
@@ -59,6 +61,12 @@ while [[ $# -gt 0 ]]; do
       ;;
     --bonsai)
       fetch_model "https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-Q2_0.gguf" "Ternary-Bonsai-2-2B-Q2_0.gguf"
+      ;;
+    --bonsai-8b-q1)
+      fetch_model "https://huggingface.co/prism-ml/Bonsai-8B-gguf/resolve/main/Bonsai-8B-Q1_0.gguf" "Bonsai-8B-Q1_0.gguf"
+      ;;
+    --munin-9b)
+      fetch_model "https://huggingface.co/mradermacher/munin-qwen3.5-9B-GGUF/resolve/main/munin-qwen3.5-9B.Q4_K_M.gguf" "munin-qwen3.5-9B.Q4_K_M.gguf"
       ;;
     --all-danish)
       fetch_model "https://huggingface.co/ladll/edda-v0.2-ggml/resolve/main/ggml-edda-v0.2-q5_0.bin" "ggml-edda-v0.2-q5_0.bin"
