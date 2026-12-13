@@ -34,6 +34,7 @@ jobs:
             build-essential \
             ca-certificates \
             curl \
+            rustup \
             cmake \
             ninja-build \
             pkg-config \
@@ -48,9 +49,8 @@ jobs:
 
       - name: Verify Rust formatting, lint, and tests
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-            sh -s -- -y --profile minimal -c clippy,rustfmt
-          . "$HOME/.cargo/env"
+          rustup default stable
+          rustup component add clippy rustfmt
           cargo fmt --all --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
