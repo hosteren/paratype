@@ -14,18 +14,20 @@ Paratype runs its post-ASR Flow cleanup LLM **in-process on Vulkan0** (`core/bon
 
 ## Benchmark Summary (RTX 4060 Ti Vulkan0)
 
+Tuning-set results. These are measured combinations, not the shipped defaults: out of the box Flow is off and speech recognition uses Parakeet. The Edda merge is not yet published.
+
 Full methodology and sweep tables (40 unseen zero-leakage Flow v2 cases + 40 real `google/fleurs` DA+EN clips) live in [BENCHMARKS.md](BENCHMARKS.md).
 
 | Profile | ASR (`~/.cache/paratype/models/`) | Flow LLM | Flow v2 /40 | FLEURS E2E WER | Co-resident VRAM |
 |---|---|---|---:|---:|---:|
-| **Balanced EN+DA (Default)** | `ggml-edda-turbo-en-da-q5_0.bin` (`enc=0.60/dec=0.25`, `beam=1, ti=0.0`) | `Qwen3.5-4B-Q4_K_M.gguf` | **36/40 (90%, 3.63% WER)** | **7.17%** (~787 ms E2E) | **~4.0 GiB** |
+| **Balanced EN+DA** | `ggml-edda-turbo-en-da-q5_0.bin` (`enc=0.60/dec=0.25`, `beam=1, ti=0.0`) | `Qwen3.5-4B-Q4_K_M.gguf` | **36/40 (90%, 3.63% WER)** | **7.17%** (~787 ms E2E) | **~4.0 GiB** |
 | **Max Quality EN+DA** | `ggml-edda-turbo-en-da-q5_0.bin` (`enc=0.60/dec=0.25`, `beam=1, ti=0.0`) | `Qwen3.5-9B-Q4_K_M.gguf` | **37/40 (92%, 2.07% WER)** | **6.18%** (`DA 5.18% / EN 7.09%`) | ~6.9 GiB |
 | **English-First / 99-Lang** | `ggml-large-v3-turbo-q5_0.bin` (Settings: `beam=5, temp_inc=0.2`) | `Qwen3.5-9B-Q4_K_M.gguf` | **37/40 (92%, 2.07% WER)** | **6.67%** (`DA 7.77% / EN 5.67%`) | ~7.0 GiB |
 
 ## Install Profiles
 
 ```bash
-# Balanced Default (~2.6 GiB Flow + ~547 MiB ASR)
+# Balanced (~2.6 GiB Flow + ~547 MiB ASR)
 ./scripts/setup-models.sh --qwen35-4b --whisper-turbo
 
 # Max Quality EN+DA (~5.4 GiB Flow)

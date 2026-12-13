@@ -107,6 +107,16 @@ api_key_env = ""
 
 `scripts/install.sh --vulkan` builds with Vulkan (install your distribution's Vulkan headers and `glslc`/`shaderc`). Whisper and Flow models use the GPU. Parakeet stays on the CPU by default because its Vulkan output is wrong on this engine.
 
+## Bluetooth headset sounds like static
+
+Some adapter and headset pairs produce noise with mSBC, the wideband call codec. Compare both:
+
+```bash
+scripts/bt-check.sh   # records you twice, transcribes and plays back
+```
+
+If CVSD wins, choose it in **Settings → Audio → Bluetooth codec**. The choice only applies while **Keep Bluetooth mic warm** is on.
+
 ## Known limits
 
 - **GNOME Wayland has no layer-shell.** The HUD is an ordinary window there and can take focus.
@@ -132,7 +142,11 @@ crates/
 themes/                built-in HUD themes
 ```
 
-See [SECURITY.md](SECURITY.md) to report a vulnerability.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to send a change and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## How this was built
+
+Paratype's code was written by AI agents (Claude, Mistral, Antigravity) under Trolle Karlsson's direction. What that means, and what the project borrows from others: [docs/HOW-IT-WAS-BUILT.md](docs/HOW-IT-WAS-BUILT.md).
 
 ## Licences
 

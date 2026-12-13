@@ -1205,7 +1205,7 @@ fn show_settings_window(
     audio_card.append(&audio_params_row);
     let bt_warm_switch = labeled_switch(
         &audio_card,
-        "Keep Bluetooth mic warm (prevents Shokz A2DP/HFP drops)",
+        "Keep Bluetooth mic warm (needed for the codec choice below)",
         cfg.bluetooth_keep_warm,
     );
     let bt_row = GtkBox::builder()
@@ -1216,7 +1216,7 @@ fn show_settings_window(
     let bt_codec_dropdown = DropDown::from_strings(&[
         "Auto (mSBC -> CVSD)",
         "mSBC (16 kHz wideband)",
-        "CVSD (8 kHz compatible)",
+        "CVSD (8 kHz, if Auto sounds like static)",
     ]);
     bt_codec_dropdown.set_selected(match cfg.bluetooth_hfp_profile {
         BluetoothHfpProfile::Auto => 0,
