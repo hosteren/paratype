@@ -16,7 +16,10 @@ use gtk4::{
     Orientation, Stack, StackSwitcher, StackTransitionType, Switch, Window,
     STYLE_PROVIDER_PRIORITY_APPLICATION, STYLE_PROVIDER_PRIORITY_USER,
 };
-use paratype_audio::{list_input_devices, passes_noise_gate, AudioRecorder, METER_BARS};
+use paratype_audio::{
+    is_bluetooth_source, list_input_devices, passes_noise_gate, AudioRecorder, WarmBluetoothMic,
+    METER_BARS,
+};
 use paratype_core_sys::{Engine, FlowEngine};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
@@ -55,6 +58,7 @@ enum WorkerMsg {
 struct RuntimeState {
     cfg: AppConfig,
     recorder: Option<AudioRecorder>,
+    warm_bt: Option<WarmBluetoothMic>,
     engine: Option<Arc<Engine>>,
     flow_engine: Option<Arc<FlowEngine>>,
     recording: bool,
@@ -142,6 +146,7 @@ fn build_ui(app: &Application) {
     let state = Rc::new(RefCell::new(RuntimeState {
         cfg: cfg.clone(),
         recorder: None,
+        warm_bt: None,
         engine: None,
         flow_engine: None,
         recording: false,
@@ -200,7 +205,11 @@ fn build_ui(app: &Application) {
     });
 
     let app_for_quit = app.clone();
+    let state_for_quit = Rc::clone(&state);
     let quit_app = Rc::new(move || {
+        if let Some(bt) = state_for_quit.borrow_mut().warm_bt.take() {
+            bt.shutdown();
+        }
         app_for_quit.quit();
     });
 
@@ -377,15 +386,52 @@ fn build_ui(app: &Application) {
                     } else {
                         Some(st.cfg.audio_device.clone())
                     };
-                    match AudioRecorder::start(preferred.as_deref()) {
-                        Ok(rec) => {
-                            eprintln!(
-                                "[paratype] recording started (device={})",
-                                rec.device_label()
-                            );
+                    let use_warm_bt = st.cfg.bluetooth_keep_warm
+                        && preferred.as_deref().is_some_and(is_bluetooth_source);
+                    let start_res: Result<String, paratype_audio::AudioError> = if use_warm_bt {
+                        let dev_id = preferred.as_deref().unwrap_or_default();
+                        let reuse = st
+                            .warm_bt
+                            .as_mut()
+                            .is_some_and(|bt| bt.device_id() == dev_id && bt.is_alive());
+                        if !reuse {
+                            if let Some(old) = st.warm_bt.take() {
+                                old.shutdown();
+                            }
+                            match WarmBluetoothMic::open(dev_id) {
+                                Ok(bt) => st.warm_bt = Some(bt),
+                                Err(err) => {
+                                    eprintln!("[paratype] mic error: {err}");
+                                    pill_tick.set_state(
+                                        PillPhase::Error,
+                                        &format!("✕ Mic error: {err}"),
+                                        "audio err",
+                                    );
+                                    continue;
+                                }
+                            }
+                        }
+                        if let Some(bt) = st.warm_bt.as_mut() {
+                            bt.begin_capture();
+                            Ok(bt.device_id().to_string())
+                        } else {
+                            unreachable!()
+                        }
+                    } else {
+                        if let Some(old) = st.warm_bt.take() {
+                            old.shutdown();
+                        }
+                        AudioRecorder::start(preferred.as_deref()).map(|rec| {
+                            let label = rec.device_label().to_string();
+                            st.recorder = Some(rec);
+                            label
+                        })
+                    };
+                    match start_res {
+                        Ok(label) => {
+                            eprintln!("[paratype] recording started (device={label})");
                             let style = st.cfg.preview_style;
                             let prefix = st.cfg.preview_prefix.clone();
-                            st.recorder = Some(rec);
                             st.recording = true;
                             st.last_preview_poll = Instant::now();
                             pill_tick.set_preview(style, &prefix, None, true);
@@ -407,15 +453,21 @@ fn build_ui(app: &Application) {
                         continue;
                     }
                     st.recording = false;
-                    let Some(rec) = st.recorder.take() else {
-                        continue;
-                    };
                     let cfg_snap = st.cfg.clone();
                     let engine_snap = st.engine.clone();
                     let flow_snap = st.flow_engine.clone();
-                    drop(st);
+                    let stop_res = if let Some(rec) = st.recorder.take() {
+                        drop(st);
+                        rec.stop()
+                    } else if let Some(bt) = st.warm_bt.as_mut() {
+                        let res = bt.end_capture();
+                        drop(st);
+                        res
+                    } else {
+                        continue;
+                    };
 
-                    match rec.stop() {
+                    match stop_res {
                         Ok(audio) => {
                             eprintln!(
                                 "[paratype] capture stopped: duration={:.2}s mean_rms={:.4} peak_rms={:.4} max_abs={:.3} samples={} rate={} rss={:.0}MiB",
@@ -498,8 +550,13 @@ fn build_ui(app: &Application) {
                 let mut should_poll_preview = false;
                 let mut pcm_pair: Option<(Vec<f32>, u32)> = None;
 
-                if let Some(rec) = st.recorder.as_ref() {
-                    let snap = rec.snapshot();
+                let meter_opt = st
+                    .recorder
+                    .as_ref()
+                    .map(|r| (r.snapshot(), false))
+                    .or_else(|| st.warm_bt.as_ref().map(|b| (b.snapshot(), true)));
+
+                if let Some((snap, is_bt)) = meter_opt {
                     pill_tick.update_bars(snap.bars);
                     pill_tick.set_state(
                         PillPhase::Recording,
@@ -515,7 +572,11 @@ fn build_ui(app: &Application) {
                         && !preview_busy.swap(true, Ordering::AcqRel)
                     {
                         should_poll_preview = true;
-                        pcm_pair = Some(rec.pcm_snapshot());
+                        pcm_pair = if is_bt {
+                            st.warm_bt.as_ref().map(WarmBluetoothMic::pcm_snapshot)
+                        } else {
+                            st.recorder.as_ref().map(AudioRecorder::pcm_snapshot)
+                        };
                     }
                 }
 
@@ -534,6 +595,18 @@ fn build_ui(app: &Application) {
                         });
                     } else {
                         preview_busy.store(false, Ordering::Release);
+                    }
+                }
+            } else {
+                let idle_limit = Duration::from_secs(st.cfg.bluetooth_idle_secs.max(10));
+                let expired = st
+                    .warm_bt
+                    .as_ref()
+                    .is_some_and(|bt| bt.idle_elapsed() >= idle_limit);
+                if expired {
+                    if let Some(bt) = st.warm_bt.take() {
+                        drop(st);
+                        bt.shutdown();
                     }
                 }
             }
@@ -938,6 +1011,11 @@ fn show_settings_window(
     min_secs_entry.set_text(&format!("{:.2}", cfg.min_audio_secs));
     labeled_col(&audio_params_row, "Min speech (s) (0.25)", &min_secs_entry);
     audio_card.append(&audio_params_row);
+    let bt_warm_switch = labeled_switch(
+        &audio_card,
+        "Keep Bluetooth mic warm (prevents Shokz A2DP/HFP drops)",
+        cfg.bluetooth_keep_warm,
+    );
     stack.add_titled(&audio_card, Some("audio"), "Audio");
 
     // --- Tab 2: Hotkey ---
@@ -1218,6 +1296,12 @@ fn show_settings_window(
         }
         if let Ok(v) = min_secs_entry.text().trim().parse::<f32>() {
             next.min_audio_secs = v.clamp(0.05, 5.0);
+        }
+        next.bluetooth_keep_warm = bt_warm_switch.is_active();
+        if !next.bluetooth_keep_warm || next.audio_device != state.borrow().cfg.audio_device {
+            if let Some(bt) = state.borrow_mut().warm_bt.take() {
+                bt.shutdown();
+            }
         }
 
         next.hotkey.mode = match hk_mode_dropdown.selected() {

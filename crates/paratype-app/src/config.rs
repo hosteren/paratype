@@ -67,6 +67,10 @@ pub struct AppConfig {
     #[serde(default = "default_preferred_languages")]
     pub preferred_languages: Vec<String>,
     pub audio_device: String,
+    #[serde(default = "default_true")]
+    pub bluetooth_keep_warm: bool,
+    #[serde(default = "default_bt_idle_secs")]
+    pub bluetooth_idle_secs: u64,
     pub preserve_clipboard: bool,
     pub min_audio_secs: f32,
     pub min_peak_rms: f32,
@@ -92,6 +96,10 @@ pub struct AppConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_bt_idle_secs() -> u64 {
+    60
 }
 
 fn default_status_timeout_secs() -> u64 {
@@ -123,6 +131,8 @@ impl Default for AppConfig {
             language: "auto".to_string(),
             preferred_languages: default_preferred_languages(),
             audio_device: String::new(),
+            bluetooth_keep_warm: true,
+            bluetooth_idle_secs: default_bt_idle_secs(),
             preserve_clipboard: true,
             min_audio_secs: 0.25,
             min_peak_rms: 0.004,
@@ -149,6 +159,16 @@ impl AppConfig {
         let known = [
             ("EU·Parakeet", "parakeet-redux-Q8_0.gguf", "auto"),
             ("EN+DA·EddaTurbo", "ggml-edda-turbo-en-da-q5_0.bin", "auto"),
+            (
+                "EN+DA·EddaTurbo K5",
+                "ggml-edda-turbo-en-da-q5_k.bin",
+                "auto",
+            ),
+            (
+                "EN+DA·EddaTurbo K4",
+                "ggml-edda-turbo-en-da-q4_k.bin",
+                "auto",
+            ),
             (
                 "EN+DA·EddaTurbo Q8",
                 "ggml-edda-turbo-en-da-q8_0.bin",

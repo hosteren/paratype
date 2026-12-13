@@ -1,9 +1,10 @@
 use std::env;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, Stream};
@@ -175,6 +176,242 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
     Ok(out)
 }
 
+fn spawn_pipewire_capture(
+    wanted: Option<&str>,
+    shared: Arc<Mutex<CaptureShared>>,
+    running: Arc<AtomicBool>,
+    gate: Option<Arc<AtomicBool>>,
+) -> Result<(Child, JoinHandle<()>, String), AudioError> {
+    let mut cmd = Command::new("parecord");
+    cmd.args([
+        "--raw",
+        "--format=float32le",
+        "--rate=16000",
+        "--channels=1",
+    ]);
+    if wanted.is_some_and(is_bluetooth_source) {
+        cmd.arg("--property=media.role=Communication");
+    } else {
+        cmd.arg("--latency-msec=40");
+    }
+    if let Some(dev) = wanted {
+        cmd.arg(format!("--device={dev}"));
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AudioError::StreamError(format!("parecord: {e}")))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AudioError::StreamError("parecord missing stdout".to_string()))?;
+    let label = wanted.unwrap_or("@DEFAULT_SOURCE@").to_string();
+    if let Some(err_pipe) = child.stderr.take() {
+        let stderr_label = label.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(err_pipe).lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    eprintln!("[paratype-audio] parecord ({stderr_label}): {trimmed}");
+                }
+            }
+        });
+    }
+
+    let reader = thread::spawn(move || {
+        let mut raw = [0u8; 2560]; // 640 f32 samples = 40 ms @ 16 kHz
+        let mut rem: Vec<u8> = Vec::with_capacity(4);
+        let mut samples: Vec<f32> = Vec::with_capacity(640);
+        while running.load(Ordering::Acquire) {
+            match stdout.read(&mut raw) {
+                Ok(0) => break,
+                Ok(n) => {
+                    rem.extend_from_slice(&raw[..n]);
+                    let usable = (rem.len() / 4) * 4;
+                    if usable >= 4 {
+                        samples.clear();
+                        for &chunk in rem[..usable].as_chunks::<4>().0 {
+                            samples.push(f32::from_le_bytes(chunk));
+                        }
+                        push_pcm_chunk(&shared, gate.as_deref(), &samples, 1);
+                        rem.drain(..usable);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    Ok((child, reader, label))
+}
+
+fn graceful_stop_child(child: &mut Child) {
+    let pid = child.id().to_string();
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let deadline = Instant::now() + Duration::from_millis(150);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(15)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+}
+
+fn build_captured_audio(shared: &Arc<Mutex<CaptureShared>>) -> Result<CapturedAudio, AudioError> {
+    let mut guard = shared.lock().map_err(|_| AudioError::LockPoisoned)?;
+    let samples = std::mem::take(&mut guard.pcm);
+    let duration_secs = samples.len() as f32 / guard.sample_rate.max(1) as f32;
+    let mean_rms = compute_rms(&samples);
+    let max_abs = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let peak_rms = guard.peak_rms;
+    guard.peak_rms = 0.0;
+    guard.current_rms = 0.0;
+    guard.bars = [0.0; METER_BARS];
+    guard.bar_cursor = 0;
+    Ok(CapturedAudio {
+        samples,
+        sample_rate: guard.sample_rate,
+        peak_rms,
+        mean_rms,
+        max_abs,
+        duration_secs,
+    })
+}
+
+fn snapshot_shared(shared: &Arc<Mutex<CaptureShared>>) -> MeterSnapshot {
+    let Ok(guard) = shared.lock() else {
+        return MeterSnapshot::default();
+    };
+    let mut ordered = [0.0f32; METER_BARS];
+    for (idx, slot) in ordered.iter_mut().enumerate() {
+        let src = (guard.bar_cursor + idx) % METER_BARS;
+        *slot = guard.bars[src];
+    }
+    MeterSnapshot {
+        bars: ordered,
+        current_rms: guard.current_rms,
+        peak_rms: guard.peak_rms,
+        active_secs: guard.pcm.len() as f32 / guard.sample_rate.max(1) as f32,
+    }
+}
+
+pub struct WarmBluetoothMic {
+    device_id: String,
+    shared: Arc<Mutex<CaptureShared>>,
+    running: Arc<AtomicBool>,
+    capturing: Arc<AtomicBool>,
+    child: Child,
+    reader: Option<JoinHandle<()>>,
+    last_active: Instant,
+}
+
+impl WarmBluetoothMic {
+    pub fn open(device_id: &str) -> Result<Self, AudioError> {
+        const SAMPLE_RATE: u32 = 16_000;
+        let shared = Arc::new(Mutex::new(CaptureShared {
+            pcm: Vec::with_capacity(SAMPLE_RATE as usize * 15),
+            bars: [0.0; METER_BARS],
+            bar_cursor: 0,
+            current_rms: 0.0,
+            peak_rms: 0.0,
+            sample_rate: SAMPLE_RATE,
+        }));
+        let running = Arc::new(AtomicBool::new(true));
+        let capturing = Arc::new(AtomicBool::new(false));
+        let (child, reader, _) = spawn_pipewire_capture(
+            Some(device_id),
+            Arc::clone(&shared),
+            Arc::clone(&running),
+            Some(Arc::clone(&capturing)),
+        )?;
+        eprintln!("[paratype-audio] warm bluetooth mic opened ({device_id})");
+        Ok(Self {
+            device_id: device_id.to_string(),
+            shared,
+            running,
+            capturing,
+            child,
+            reader: Some(reader),
+            last_active: Instant::now(),
+        })
+    }
+
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    pub fn is_alive(&mut self) -> bool {
+        self.running.load(Ordering::Acquire) && matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub fn idle_elapsed(&self) -> Duration {
+        self.last_active.elapsed()
+    }
+
+    pub fn begin_capture(&mut self) {
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.pcm.clear();
+            guard.bars = [0.0; METER_BARS];
+            guard.bar_cursor = 0;
+            guard.current_rms = 0.0;
+            guard.peak_rms = 0.0;
+        }
+        self.last_active = Instant::now();
+        self.capturing.store(true, Ordering::Release);
+    }
+
+    pub fn end_capture(&mut self) -> Result<CapturedAudio, AudioError> {
+        self.capturing.store(false, Ordering::Release);
+        self.last_active = Instant::now();
+        build_captured_audio(&self.shared)
+    }
+
+    pub fn snapshot(&self) -> MeterSnapshot {
+        snapshot_shared(&self.shared)
+    }
+
+    pub fn pcm_snapshot(&self) -> (Vec<f32>, u32) {
+        let Ok(guard) = self.shared.lock() else {
+            return (Vec::new(), 16_000);
+        };
+        (guard.pcm.clone(), guard.sample_rate)
+    }
+
+    pub fn shutdown(mut self) {
+        self.stop_inner();
+    }
+
+    fn stop_inner(&mut self) {
+        self.capturing.store(false, Ordering::Release);
+        if self.running.swap(false, Ordering::AcqRel) {
+            eprintln!(
+                "[paratype-audio] closing warm bluetooth mic ({})",
+                self.device_id
+            );
+            graceful_stop_child(&mut self.child);
+            if let Some(handle) = self.reader.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+impl Drop for WarmBluetoothMic {
+    fn drop(&mut self) {
+        self.stop_inner();
+    }
+}
+
 impl AudioRecorder {
     pub fn start(preferred_device: Option<&str>) -> Result<Self, AudioError> {
         let wanted = preferred_device.map(str::trim).filter(|s| !s.is_empty());
@@ -187,29 +424,6 @@ impl AudioRecorder {
 
     fn start_pipewire(wanted: Option<&str>) -> Result<Self, AudioError> {
         const SAMPLE_RATE: u32 = 16_000;
-        let mut cmd = Command::new("parecord");
-        cmd.args([
-            "--raw",
-            "--format=float32le",
-            "--rate=16000",
-            "--channels=1",
-        ]);
-        if !wanted.is_some_and(is_bluetooth_source) {
-            cmd.arg("--latency-msec=40");
-        }
-        if let Some(dev) = wanted {
-            cmd.arg(format!("--device={dev}"));
-        }
-        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AudioError::StreamError(format!("parecord: {e}")))?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| AudioError::StreamError("parecord missing stdout".to_string()))?;
-
         let shared = Arc::new(Mutex::new(CaptureShared {
             pcm: Vec::with_capacity(SAMPLE_RATE as usize * 15),
             bars: [0.0; METER_BARS],
@@ -219,32 +433,8 @@ impl AudioRecorder {
             sample_rate: SAMPLE_RATE,
         }));
         let recording = Arc::new(AtomicBool::new(true));
-
-        let shared_cb = Arc::clone(&shared);
-        let rec_cb = Arc::clone(&recording);
-        let reader = thread::spawn(move || {
-            let mut raw = [0u8; 2560]; // 640 f32 samples = 40 ms @ 16 kHz
-            let mut rem: Vec<u8> = Vec::with_capacity(4);
-            let mut samples: Vec<f32> = Vec::with_capacity(640);
-            while rec_cb.load(Ordering::Acquire) {
-                match stdout.read(&mut raw) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        rem.extend_from_slice(&raw[..n]);
-                        let usable = (rem.len() / 4) * 4;
-                        if usable >= 4 {
-                            samples.clear();
-                            for &chunk in rem[..usable].as_chunks::<4>().0 {
-                                samples.push(f32::from_le_bytes(chunk));
-                            }
-                            push_interleaved(&shared_cb, &samples, 1);
-                            rem.drain(..usable);
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
+        let (child, reader, device_label) =
+            spawn_pipewire_capture(wanted, Arc::clone(&shared), Arc::clone(&recording), None)?;
 
         Ok(Self {
             shared,
@@ -253,7 +443,7 @@ impl AudioRecorder {
                 child,
                 reader: Some(reader),
             },
-            device_label: wanted.unwrap_or("@DEFAULT_SOURCE@").to_string(),
+            device_label,
         })
     }
 
@@ -354,20 +544,7 @@ impl AudioRecorder {
     }
 
     pub fn snapshot(&self) -> MeterSnapshot {
-        let Ok(guard) = self.shared.lock() else {
-            return MeterSnapshot::default();
-        };
-        let mut ordered = [0.0f32; METER_BARS];
-        for (idx, slot) in ordered.iter_mut().enumerate() {
-            let src = (guard.bar_cursor + idx) % METER_BARS;
-            *slot = guard.bars[src];
-        }
-        MeterSnapshot {
-            bars: ordered,
-            current_rms: guard.current_rms,
-            peak_rms: guard.peak_rms,
-            active_secs: guard.pcm.len() as f32 / guard.sample_rate.max(1) as f32,
-        }
+        snapshot_shared(&self.shared)
     }
 
     pub fn pcm_snapshot(&self) -> (Vec<f32>, u32) {
@@ -381,8 +558,7 @@ impl AudioRecorder {
         self.recording.store(false, Ordering::Release);
         match self.backend {
             CaptureBackend::PipeWire { mut child, reader } => {
-                let _ = child.kill();
-                let _ = child.wait();
+                graceful_stop_child(&mut child);
                 if let Some(handle) = reader {
                     let _ = handle.join();
                 }
@@ -392,19 +568,7 @@ impl AudioRecorder {
             }
         }
 
-        let mut guard = self.shared.lock().map_err(|_| AudioError::LockPoisoned)?;
-        let samples = std::mem::take(&mut guard.pcm);
-        let duration_secs = samples.len() as f32 / guard.sample_rate.max(1) as f32;
-        let mean_rms = compute_rms(&samples);
-        let max_abs = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        Ok(CapturedAudio {
-            samples,
-            sample_rate: guard.sample_rate,
-            peak_rms: guard.peak_rms,
-            mean_rms,
-            max_abs,
-            duration_secs,
-        })
+        build_captured_audio(&self.shared)
     }
 }
 
@@ -432,7 +596,17 @@ pub fn passes_noise_gate(captured: &CapturedAudio, min_secs: f32, min_peak_rms: 
         && !captured.samples.is_empty()
 }
 
-fn push_interleaved(shared: &Arc<Mutex<CaptureShared>>, data: &[f32], channels: usize) {
+fn push_pcm_chunk(
+    shared: &Arc<Mutex<CaptureShared>>,
+    gate: Option<&AtomicBool>,
+    data: &[f32],
+    channels: usize,
+) {
+    if let Some(flag) = gate {
+        if !flag.load(Ordering::Acquire) {
+            return;
+        }
+    }
     let mono = downmix_mono(data, channels);
     if mono.is_empty() {
         return;
@@ -449,6 +623,10 @@ fn push_interleaved(shared: &Arc<Mutex<CaptureShared>>, data: &[f32], channels: 
         guard.bars[cursor] = norm;
         guard.bar_cursor = (cursor + 1) % METER_BARS;
     }
+}
+
+fn push_interleaved(shared: &Arc<Mutex<CaptureShared>>, data: &[f32], channels: usize) {
+    push_pcm_chunk(shared, None, data, channels);
 }
 
 #[cfg(test)]
@@ -500,7 +678,30 @@ mod tests {
     #[test]
     fn detects_bluetooth_pipewire_sources() {
         assert!(is_bluetooth_source("bluez_input.C0:86:B3:B6:90:18"));
+        assert!(is_bluetooth_source("bluez_input.C0_86_B3_B6_90_18"));
         assert!(!is_bluetooth_source("alsa_input.usb-SteelSeries_Arctis_7"));
+    }
+
+    #[test]
+    fn warm_gate_discards_idle_frames_and_buffers_active_capture() {
+        let shared = Arc::new(Mutex::new(CaptureShared {
+            pcm: Vec::new(),
+            bars: [0.0; METER_BARS],
+            bar_cursor: 0,
+            current_rms: 0.0,
+            peak_rms: 0.0,
+            sample_rate: 16_000,
+        }));
+        let gate = AtomicBool::new(false);
+        push_pcm_chunk(&shared, Some(&gate), &[0.5, -0.5, 0.25], 1);
+        assert!(shared.lock().unwrap().pcm.is_empty());
+
+        gate.store(true, Ordering::Release);
+        push_pcm_chunk(&shared, Some(&gate), &[0.4, -0.4], 1);
+        let captured = build_captured_audio(&shared).unwrap();
+        assert_eq!(captured.samples.len(), 2);
+        assert!((captured.peak_rms - 0.4).abs() < 1e-6);
+        assert!(shared.lock().unwrap().pcm.is_empty());
     }
 
     #[test]
