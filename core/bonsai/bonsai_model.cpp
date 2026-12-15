@@ -51,6 +51,38 @@ float read_f32_kv(const struct gguf_context* gguf, const char* key, float fallba
     }
 }
 
+// Headers come from whatever file the user points at. These keep a bad one from
+// dividing by zero, allocating without limit or reading past a buffer.
+bool in_range(const char* what, int64_t value, int64_t lo, int64_t hi, std::string& err) {
+    if (value >= lo && value <= hi) return true;
+    err = std::string("unreasonable ") + what + " in GGUF: " + std::to_string(value);
+    return false;
+}
+
+bool is_int32_array(const struct gguf_context* gguf, int64_t k) {
+    return gguf_get_kv_type(gguf, k) == GGUF_TYPE_ARRAY &&
+           gguf_get_arr_type(gguf, k) == GGUF_TYPE_INT32;
+}
+
+bool check_hparams(const HParams& hp, std::string& err) {
+    constexpr int64_t kWide = 1 << 18;
+    bool ok = in_range("embedding length", hp.n_embd, 1, kWide, err) &&
+              in_range("feed-forward length", hp.n_ff, 1, kWide, err) &&
+              in_range("head count", hp.n_head, 1, 256, err) &&
+              in_range("key/value head count", hp.n_head_kv, 1, hp.n_head, err) &&
+              in_range("key length", hp.head_k_dim, 1, 4096, err) &&
+              in_range("value length", hp.head_v_dim, 1, 4096, err) &&
+              in_range("rope dimension count", hp.rope_dim, 0, hp.head_k_dim, err) &&
+              in_range("full attention interval", hp.full_attn_interval, 1, 512, err);
+    if (ok && hp.arch == Arch::Qwen35) {
+        ok = in_range("ssm kernel", hp.ssm_conv_kernel, 2, 64, err) &&
+             in_range("ssm state size", hp.ssm_state_size, 1, 1024, err) &&
+             in_range("ssm group count", hp.ssm_group_count, 1, 256, err) &&
+             in_range("ssm time step rank", hp.ssm_dt_rank, 1, 256, err);
+    }
+    return ok;
+}
+
 struct ggml_tensor* req_tensor(struct ggml_context* ctx, const char* name, std::string& err) {
     struct ggml_tensor* t = ggml_get_tensor(ctx, name);
     if (!t) {
@@ -175,7 +207,12 @@ bool Model::load(const char* gguf_path, std::string& err) {
     const int nextn_layers = (hp.arch == Arch::Qwen35)
         ? read_i32_kv(gguf, kv_name("nextn_predict_layers").c_str(), 0)
         : 0;
-    hp.n_layers = std::max(1, raw_layers - nextn_layers);
+    if (!in_range("block count", raw_layers, 1, 512, err) ||
+        !in_range("next-token layer count", nextn_layers, 0, raw_layers - 1, err)) {
+        gguf_free(gguf);
+        return false;
+    }
+    hp.n_layers = raw_layers - nextn_layers;
     hp.n_embd = read_i32_kv(gguf, kv_name("embedding_length").c_str(), 2048);
     hp.n_ff = read_i32_kv(gguf, kv_name("feed_forward_length").c_str(), 6144);
     hp.n_head = read_i32_kv(gguf, kv_name("attention.head_count").c_str(), 8);
@@ -197,7 +234,7 @@ bool Model::load(const char* gguf_path, std::string& err) {
         hp.ssm_inner_size = read_i32_kv(gguf, kv_name("ssm.inner_size").c_str(), 2048);
     }
 
-    if (!tokenizer.load(gguf, err)) {
+    if (!check_hparams(hp, err) || !tokenizer.load(gguf, err)) {
         gguf_free(gguf);
         return false;
     }
@@ -210,7 +247,8 @@ bool Model::load(const char* gguf_path, std::string& err) {
         hp.hadamard_block_size = read_i32_kv(gguf, "prism.hadamard.block_size", 512);
         hp.gdn_v_grouped = read_bool_kv(gguf, "prism.hadamard.gdn_v_grouped", false);
         const int64_t wnames_key = gguf_find_key(gguf, "prism.hadamard.weight_names");
-        if (wnames_key >= 0 && gguf_get_arr_type(gguf, wnames_key) == GGUF_TYPE_STRING) {
+        if (wnames_key >= 0 && gguf_get_kv_type(gguf, wnames_key) == GGUF_TYPE_ARRAY &&
+            gguf_get_arr_type(gguf, wnames_key) == GGUF_TYPE_STRING) {
             const size_t nwn = gguf_get_arr_n(gguf, wnames_key);
             for (size_t wi = 0; wi < nwn; ++wi) {
                 const char* wn = gguf_get_arr_str(gguf, wnames_key, wi);
@@ -221,6 +259,14 @@ bool Model::load(const char* gguf_path, std::string& err) {
             hadamard_weights.emplace("token_embd.weight");
         }
         const int64_t widths_key = gguf_find_key(gguf, "prism.hadamard.sign_widths");
+        if (!is_int32_array(gguf, sign_key) ||
+            (widths_key >= 0 && !is_int32_array(gguf, widths_key)) ||
+            hp.hadamard_block_size < 2 || hp.hadamard_block_size > 8192 ||
+            (hp.hadamard_block_size & (hp.hadamard_block_size - 1)) != 0) {
+            gguf_free(gguf);
+            err = "malformed prism.hadamard metadata in GGUF";
+            return false;
+        }
         if (widths_key >= 0 && gguf_get_arr_n(gguf, widths_key) > 0) {
             const size_t nw = gguf_get_arr_n(gguf, widths_key);
             const int32_t* wptr = static_cast<const int32_t*>(gguf_get_arr_data(gguf, widths_key));
@@ -232,7 +278,14 @@ bool Model::load(const char* gguf_path, std::string& err) {
         }
 
         size_t total_needed = 0;
-        for (int w : sign_widths) total_needed += static_cast<size_t>(std::max(0, w));
+        for (int w : sign_widths) {
+            if (sign_widths.size() > 64 || w < 1 || w > (1 << 18) || w % hp.hadamard_block_size != 0) {
+                gguf_free(gguf);
+                err = "malformed prism.hadamard.sign_widths in GGUF";
+                return false;
+            }
+            total_needed += static_cast<size_t>(w);
+        }
         const size_t avail = gguf_get_arr_n(gguf, sign_key);
         if (avail < total_needed) {
             gguf_free(gguf);
@@ -332,6 +385,13 @@ bool Model::load(const char* gguf_path, std::string& err) {
     output_weight = ggml_get_tensor(meta_ctx, "output.weight");
     if (!output_weight) {
         output_weight = token_embd;
+    }
+    // Inference reads one logit per token and embeds every token id.
+    const int64_t n_vocab = tokenizer.vocab_size();
+    if (token_embd->ne[0] != hp.n_embd || output_weight->ne[0] != hp.n_embd ||
+        token_embd->ne[1] < n_vocab || output_weight->ne[1] < n_vocab) {
+        err = "GGUF weights do not match its embedding length and vocabulary";
+        return false;
     }
 
     layers.resize(hp.n_layers);

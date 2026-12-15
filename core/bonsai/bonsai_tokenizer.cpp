@@ -147,12 +147,21 @@ bool Tokenizer::load(const struct gguf_context* gguf, std::string& err) {
         }
     }
 
+    // ggml aborts the process on a read of the wrong type, so check each first.
+    auto array_of = [&](int64_t k, enum gguf_type type) {
+        return gguf_get_kv_type(gguf, k) == GGUF_TYPE_ARRAY && gguf_get_arr_type(gguf, k) == type;
+    };
+
     const int64_t tok_key = gguf_find_key(gguf, "tokenizer.ggml.tokens");
-    if (tok_key < 0) {
-        err = "missing tokenizer.ggml.tokens in GGUF";
+    if (tok_key < 0 || !array_of(tok_key, GGUF_TYPE_STRING)) {
+        err = "missing or malformed tokenizer.ggml.tokens in GGUF";
         return false;
     }
     const size_t n_vocab = gguf_get_arr_n(gguf, tok_key);
+    if (n_vocab == 0 || n_vocab > (1u << 21)) {
+        err = "unreasonable vocabulary size in GGUF";
+        return false;
+    }
     vocab_.resize(n_vocab);
     token_to_id_.reserve(n_vocab);
     max_spm_piece_len_ = 0;
@@ -166,7 +175,8 @@ bool Tokenizer::load(const struct gguf_context* gguf, std::string& err) {
     }
 
     const int64_t type_key = gguf_find_key(gguf, "tokenizer.ggml.token_type");
-    if (type_key >= 0 && gguf_get_arr_n(gguf, type_key) == n_vocab) {
+    if (type_key >= 0 && array_of(type_key, GGUF_TYPE_INT32) &&
+        gguf_get_arr_n(gguf, type_key) == n_vocab) {
         const int32_t* types = static_cast<const int32_t*>(gguf_get_arr_data(gguf, type_key));
         token_types_.assign(types, types + n_vocab);
     } else {
@@ -174,7 +184,8 @@ bool Tokenizer::load(const struct gguf_context* gguf, std::string& err) {
     }
 
     const int64_t score_key = gguf_find_key(gguf, "tokenizer.ggml.scores");
-    if (score_key >= 0 && gguf_get_arr_n(gguf, score_key) == n_vocab) {
+    if (score_key >= 0 && array_of(score_key, GGUF_TYPE_FLOAT32) &&
+        gguf_get_arr_n(gguf, score_key) == n_vocab) {
         const float* scores = static_cast<const float*>(gguf_get_arr_data(gguf, score_key));
         scores_.assign(scores, scores + n_vocab);
     } else {
@@ -182,7 +193,7 @@ bool Tokenizer::load(const struct gguf_context* gguf, std::string& err) {
     }
 
     const int64_t merges_key = gguf_find_key(gguf, "tokenizer.ggml.merges");
-    if (merges_key >= 0) {
+    if (merges_key >= 0 && array_of(merges_key, GGUF_TYPE_STRING)) {
         const size_t n_merges = gguf_get_arr_n(gguf, merges_key);
         merge_ranks_.reserve(n_merges);
         for (size_t i = 0; i < n_merges; ++i) {
@@ -200,9 +211,18 @@ bool Tokenizer::load(const struct gguf_context* gguf, std::string& err) {
     };
 
     const int64_t bos_key = gguf_find_key(gguf, "tokenizer.ggml.bos_token_id");
-    bos_id_ = (bos_key >= 0) ? static_cast<int32_t>(gguf_get_val_u32(gguf, bos_key)) : -1;
     const int64_t eos_key = gguf_find_key(gguf, "tokenizer.ggml.eos_token_id");
-    eos_id_ = (eos_key >= 0) ? static_cast<int32_t>(gguf_get_val_u32(gguf, eos_key)) : -1;
+    auto token_id = [&](int64_t k, int32_t& out) {
+        out = -1;
+        if (k < 0) return true;
+        if (gguf_get_kv_type(gguf, k) != GGUF_TYPE_UINT32) return false;
+        out = static_cast<int32_t>(gguf_get_val_u32(gguf, k));
+        return out >= 0 && static_cast<size_t>(out) < n_vocab;
+    };
+    if (!token_id(bos_key, bos_id_) || !token_id(eos_key, eos_id_)) {
+        err = "malformed BOS or EOS token id in GGUF";
+        return false;
+    }
     add_bos_token_ = read_bool_kv("tokenizer.ggml.add_bos_token", kind_ == TokenizerKind::SentencePiece);
     add_space_prefix_ = read_bool_kv("tokenizer.ggml.add_space_prefix", true);
 

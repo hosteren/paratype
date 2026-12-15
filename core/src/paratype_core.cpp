@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <new>
 #include <string>
@@ -249,7 +250,7 @@ void paratype_core_set_whisper_params(int beam_size, float temperature_inc) {
 
 paratype_engine_t* paratype_core_open(const char* gguf_path,
                                       double* out_load_ms,
-                                      char** out_error) {
+                                      char** out_error) try {
     if (out_error) {
         *out_error = nullptr;
     }
@@ -337,6 +338,12 @@ paratype_engine_t* paratype_core_open(const char* gguf_path,
     eng->backend = AsrBackend::Whisper;
     eng->wctx = wctx;
     return eng;
+} catch (const std::exception& e) {
+    if (out_error) *out_error = dup_cstr(e.what());
+    return nullptr;
+} catch (...) {
+    if (out_error) *out_error = dup_cstr("unknown C++ error while loading the model");
+    return nullptr;
 }
 
 void paratype_core_close(paratype_engine_t* engine) {
@@ -359,7 +366,7 @@ paratype_result_t paratype_core_transcribe_pcm_prompt(paratype_engine_t* engine,
                                                       int n_samples,
                                                       int sample_rate,
                                                       const char* lang,
-                                                      const char* initial_prompt) {
+                                                      const char* initial_prompt) try {
     paratype_result_t res{nullptr, nullptr, 0.0, 1};
     if (!engine || (!engine->ctx && !engine->wctx)) {
         res.error = dup_cstr("engine handle is null");
@@ -407,6 +414,10 @@ paratype_result_t paratype_core_transcribe_pcm_prompt(paratype_engine_t* engine,
     res.text = text;
     res.code = 0;
     return res;
+} catch (const std::exception& e) {
+    return paratype_result_t{nullptr, dup_cstr(e.what()), 0.0, 3};
+} catch (...) {
+    return paratype_result_t{nullptr, dup_cstr("unknown C++ error"), 0.0, 3};
 }
 
 paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
@@ -425,7 +436,7 @@ paratype_result_t paratype_core_transcribe_pcm_nbest_prompt_json(paratype_engine
                                                                  int beam_size,
                                                                  int nbest,
                                                                  const char* lang,
-                                                                 const char* initial_prompt) {
+                                                                 const char* initial_prompt) try {
     paratype_result_t res{nullptr, nullptr, 0.0, 1};
     if (!engine || (!engine->ctx && !engine->wctx)) {
         res.error = dup_cstr("engine handle is null");
@@ -493,6 +504,10 @@ paratype_result_t paratype_core_transcribe_pcm_nbest_prompt_json(paratype_engine
     res.text = json;
     res.code = 0;
     return res;
+} catch (const std::exception& e) {
+    return paratype_result_t{nullptr, dup_cstr(e.what()), 0.0, 3};
+} catch (...) {
+    return paratype_result_t{nullptr, dup_cstr("unknown C++ error"), 0.0, 3};
 }
 
 paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* engine,
@@ -508,7 +523,7 @@ paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* eng
 
 paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
                                                const char* wav_path,
-                                               const char* lang) {
+                                               const char* lang) try {
     paratype_result_t res{nullptr, nullptr, 0.0, 1};
     if (!engine || (!engine->ctx && !engine->wctx)) {
         res.error = dup_cstr("engine handle is null");
@@ -530,6 +545,10 @@ paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
                                         static_cast<int>(audio.samples.size()),
                                         audio.sample_rate,
                                         lang);
+} catch (const std::exception& e) {
+    return paratype_result_t{nullptr, dup_cstr(e.what()), 0.0, 3};
+} catch (...) {
+    return paratype_result_t{nullptr, dup_cstr("unknown C++ error"), 0.0, 3};
 }
 
 void paratype_core_free_string(char* s) {
@@ -556,7 +575,7 @@ struct paratype_flow {
 
 paratype_flow_t* paratype_flow_open(const char* gguf_path,
                                     double* out_load_ms,
-                                    char** out_error) {
+                                    char** out_error) try {
     if (out_error) *out_error = nullptr;
     if (out_load_ms) *out_load_ms = 0.0;
     if (!gguf_path || gguf_path[0] == '\0') {
@@ -580,6 +599,12 @@ paratype_flow_t* paratype_flow_open(const char* gguf_path,
     }
     f->ctx = ctx;
     return f;
+} catch (const std::exception& e) {
+    if (out_error) *out_error = dup_cstr(e.what());
+    return nullptr;
+} catch (...) {
+    if (out_error) *out_error = dup_cstr("unknown C++ error while loading the model");
+    return nullptr;
 }
 
 void paratype_flow_close(paratype_flow_t* flow) {
@@ -596,7 +621,7 @@ paratype_result_t paratype_flow_clean_fewshot(paratype_flow_t* flow,
                                               const paratype_flow_turn_t* examples,
                                               int n_examples,
                                               const char* raw_text,
-                                              int max_tokens) {
+                                              int max_tokens) try {
     paratype_result_t res{nullptr, nullptr, 0.0, 1};
     if (!flow || !flow->ctx) {
         res.error = dup_cstr("flow handle is null");
@@ -640,13 +665,17 @@ paratype_result_t paratype_flow_clean_fewshot(paratype_flow_t* flow,
     res.text = out;
     res.code = 0;
     return res;
+} catch (const std::exception& e) {
+    return paratype_result_t{nullptr, dup_cstr(e.what()), 0.0, 3};
+} catch (...) {
+    return paratype_result_t{nullptr, dup_cstr("unknown C++ error"), 0.0, 3};
 }
 
 int paratype_flow_warmup(paratype_flow_t* flow,
                          const char* system_prompt,
                          const paratype_flow_turn_t* examples,
                          int n_examples,
-                         char** out_error) {
+                         char** out_error) try {
     if (out_error) *out_error = nullptr;
     if (!flow || !flow->ctx) {
         if (out_error) *out_error = dup_cstr("flow handle is null");
@@ -666,6 +695,12 @@ int paratype_flow_warmup(paratype_flow_t* flow,
         b_turns.empty() ? nullptr : b_turns.data(),
         static_cast<int>(b_turns.size()),
         out_error);
+} catch (const std::exception& e) {
+    if (out_error) *out_error = dup_cstr(e.what());
+    return 3;
+} catch (...) {
+    if (out_error) *out_error = dup_cstr("unknown C++ error");
+    return 3;
 }
 
 paratype_result_t paratype_flow_clean(paratype_flow_t* flow,
