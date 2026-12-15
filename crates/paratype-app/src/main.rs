@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -106,6 +106,81 @@ fn spawn_bt_warm(tx: mpsc::Sender<WorkerMsg>, device_id: String, hfp_profile: Bl
             result: res,
         });
     });
+}
+
+/// One recording on its way to text.
+struct Job {
+    cfg: AppConfig,
+    engine: Option<Arc<Engine>>,
+    flow_engine: Option<Arc<FlowEngine>>,
+    samples: Vec<f32>,
+    sample_rate: u32,
+    recording: Option<PathBuf>,
+}
+
+/// Runs jobs one at a time in the order given. Parallel pipelines could paste out
+/// of order, or "restore" the previous dictation as the user's clipboard.
+fn spawn_worker<J: Send + 'static>(run: impl Fn(J) + Send + 'static) -> mpsc::Sender<J> {
+    let (tx, rx) = mpsc::channel::<J>();
+    thread::spawn(move || {
+        for job in rx {
+            // A panic costs that one dictation, not every later one.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)));
+        }
+    });
+    tx
+}
+
+/// Turns a toggle request into the start or stop it means right now.
+fn resolve_toggle(event: HotkeyEvent, recording: bool) -> HotkeyEvent {
+    match event {
+        HotkeyEvent::ToggleRecording if recording => HotkeyEvent::StopRecording,
+        HotkeyEvent::ToggleRecording => HotkeyEvent::StartRecording,
+        other => other,
+    }
+}
+
+fn over_limit(active_secs: f32, max_record_secs: u32) -> bool {
+    max_record_secs > 0 && active_secs >= max_record_secs as f32
+}
+
+/// What the bar says when Paratype opens. Without keyboard access it is still
+/// ready: the button and `paratype toggle` work, which is a supported setup.
+fn startup_status(
+    theme_broken: bool,
+    config_broken: bool,
+    model_ready: bool,
+    hotkey_ok: bool,
+    hotkey_label: &str,
+) -> (PillPhase, String, &'static str) {
+    let (phase, text, tag) = if theme_broken {
+        (
+            PillPhase::Error,
+            "✕ Theme error: using Paper & Ink",
+            "theme",
+        )
+    } else if config_broken {
+        (
+            PillPhase::Error,
+            "✕ Config error: using defaults (see log)",
+            "config",
+        )
+    } else if !model_ready {
+        (
+            PillPhase::Error,
+            "✕ No model · run setup-models.sh --starter",
+            "missing",
+        )
+    } else if !hotkey_ok {
+        (PillPhase::Ready, "✓ Ready · click ● to dictate", "click ●")
+    } else {
+        return (
+            PillPhase::Ready,
+            format!("✓ Ready · {hotkey_label}"),
+            "ready",
+        );
+    };
+    (phase, text.to_string(), tag)
 }
 
 fn main() {
@@ -280,6 +355,15 @@ fn build_ui(app: &Application) {
         app_for_quit.quit();
     });
 
+    // SIGINT and SIGTERM.
+    for signal in [2, 15] {
+        let quit = Rc::clone(&quit_app);
+        gtk4::glib::unix_signal_add_local(signal, move || {
+            quit();
+            gtk4::glib::ControlFlow::Break
+        });
+    }
+
     let state_for_correct = Rc::clone(&state);
     let pill_for_correct = Rc::clone(&pill_holder);
     let on_correct_speech: Rc<dyn Fn(String)> = Rc::new(move |corrected: String| {
@@ -341,7 +425,7 @@ fn build_ui(app: &Application) {
         cfg.pill_position,
         toggle_record,
         open_settings,
-        quit_app,
+        quit_app.clone(),
         on_correct_speech,
     ));
     pill.apply_theme(&hud_theme, cfg.theme);
@@ -349,32 +433,6 @@ fn build_ui(app: &Application) {
     *pill_holder.borrow_mut() = Some(Rc::clone(&pill));
 
     let hotkey_label = format_hotkey(&cfg.hotkey);
-    if config_warning.is_some() {
-        pill.set_state(
-            PillPhase::Error,
-            "✕ Config error: using defaults (see log)",
-            "config",
-        );
-    } else if state.borrow().engine.is_some() || cfg.stt.provider == SttProvider::Api {
-        pill.set_state(
-            PillPhase::Ready,
-            &format!("✓ Ready · {hotkey_label}"),
-            "ready",
-        );
-    } else {
-        pill.set_state(
-            PillPhase::Error,
-            "✕ No model · run setup-models.sh --starter",
-            "missing",
-        );
-    }
-    if theme_error.is_some() {
-        pill.set_state(
-            PillPhase::Error,
-            "✕ Theme error: using Paper & Ink",
-            "theme",
-        );
-    }
     pill.window.present();
 
     let inj_startup = diagnose_inject();
@@ -402,13 +460,33 @@ fn build_ui(app: &Application) {
 
     let remote_recording = Rc::new(Cell::new(false));
     let recording_state = remote_actions(app, &hk_tx, &remote_recording);
-    let _hk_handle = Arc::new(Mutex::new(spawn_listener(&cfg.hotkey, hk_tx)));
-    if let Ok(guard) = _hk_handle.lock() {
-        if let Err(err) = &*guard {
-            pill.set_state(PillPhase::Ready, "✓ Click ● (No hotkey perms)", "click ●");
-            eprintln!("[paratype] hotkey listener unavailable: {err}");
-        }
+    let hk_tx_limit = hk_tx.clone();
+    let _hk_handle = spawn_listener(&cfg.hotkey, hk_tx);
+    if let Err(err) = &_hk_handle {
+        eprintln!("[paratype] hotkey listener unavailable: {err}");
     }
+    let model_ready = state.borrow().engine.is_some() || cfg.stt.provider == SttProvider::Api;
+    let (phase, status, tag) = startup_status(
+        theme_error.is_some(),
+        config_warning.is_some(),
+        model_ready,
+        _hk_handle.is_ok(),
+        &hotkey_label,
+    );
+    pill.set_state(phase, &status, tag);
+
+    let results = work_tx.clone();
+    let jobs = spawn_worker(move |job: Job| {
+        run_pipeline(
+            job.cfg,
+            job.engine,
+            job.flow_engine,
+            job.samples,
+            job.sample_rate,
+            job.recording,
+            results.clone(),
+        );
+    });
 
     let pill_tick = Rc::clone(&pill);
     let state_tick = Rc::clone(&state);
@@ -420,7 +498,9 @@ fn build_ui(app: &Application) {
         }
 
         while let Ok(ev) = hk_rx.try_recv() {
-            match ev {
+            let is_recording = state_tick.borrow().recording;
+            match resolve_toggle(ev, is_recording) {
+                HotkeyEvent::ToggleRecording => {}
                 HotkeyEvent::StartRecording => {
                     let mut st = state_tick.borrow_mut();
                     if st.recording {
@@ -585,17 +665,13 @@ fn build_ui(app: &Application) {
                                 status,
                                 &format!("{:.1} s", audio.duration_secs),
                             );
-                            let tx = work_tx.clone();
-                            thread::spawn(move || {
-                                run_pipeline(
-                                    cfg_snap,
-                                    engine_snap,
-                                    flow_snap,
-                                    audio.samples,
-                                    audio.sample_rate,
-                                    recording,
-                                    tx,
-                                );
+                            let _ = jobs.send(Job {
+                                cfg: cfg_snap,
+                                engine: engine_snap,
+                                flow_engine: flow_snap,
+                                samples: audio.samples,
+                                sample_rate: audio.sample_rate,
+                                recording,
                             });
                         }
                         Err(err) => {
@@ -628,6 +704,10 @@ fn build_ui(app: &Application) {
 
                 if let Some((snap, is_bt)) = meter_opt {
                     pill_tick.update_bars(snap.bars);
+                    if over_limit(snap.active_secs, st.cfg.max_record_secs) {
+                        eprintln!("[paratype] recording limit reached; stopping");
+                        let _ = hk_tx_limit.send(HotkeyEvent::StopRecording);
+                    }
                     pill_tick.set_state(
                         PillPhase::Recording,
                         "● Listening…",
@@ -1386,6 +1466,11 @@ fn show_settings_window(
         "Shortest recording (seconds)",
         &format!("{:.2}", cfg.min_audio_secs),
     );
+    let max_record_entry = labeled_entry(
+        &advanced,
+        "Stop recording after (seconds, 0 = never)",
+        &cfg.max_record_secs.to_string(),
+    );
     let bt_idle_entry = labeled_entry(
         &advanced,
         "Release Bluetooth mic after (seconds, 0 = never)",
@@ -1516,6 +1601,9 @@ fn show_settings_window(
         }
         if let Ok(v) = min_secs_entry.text().trim().parse::<f32>() {
             next.min_audio_secs = v.clamp(0.05, 5.0);
+        }
+        if let Ok(v) = max_record_entry.text().trim().parse::<u32>() {
+            next.max_record_secs = v.min(3600);
         }
         let prev_audio_device = state.borrow().cfg.audio_device.clone();
         let prev_hfp_profile = state.borrow().cfg.bluetooth_hfp_profile;
@@ -1930,4 +2018,48 @@ fn format_hotkey(hk: &paratype_hotkey::HotkeyBinding) -> String {
         })
         .collect();
     format!("{prefix} {}", short.join("+"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_follows_what_the_app_is_doing() {
+        let toggle = HotkeyEvent::ToggleRecording;
+        assert_eq!(resolve_toggle(toggle, false), HotkeyEvent::StartRecording);
+        assert_eq!(resolve_toggle(toggle, true), HotkeyEvent::StopRecording);
+        let stop = HotkeyEvent::StopRecording;
+        assert_eq!(resolve_toggle(stop, false), stop);
+    }
+
+    #[test]
+    fn recordings_stop_at_the_limit_unless_it_is_off() {
+        assert!(!over_limit(299.9, 300));
+        assert!(over_limit(300.0, 300));
+        assert!(!over_limit(9_000.0, 0));
+    }
+
+    #[test]
+    fn missing_keyboard_access_does_not_hide_a_missing_model() {
+        let (_, text, _) = startup_status(false, false, false, false, "Hold Alt+Super");
+        assert!(text.contains("No model"), "{text}");
+        let (_, text, _) = startup_status(false, false, true, false, "Hold Alt+Super");
+        assert!(text.starts_with("✓ Ready"), "{text}");
+    }
+
+    #[test]
+    fn jobs_finish_in_order_and_one_panic_does_not_stop_the_worker() {
+        let (done_tx, done_rx) = mpsc::channel();
+        let jobs = spawn_worker(move |ms: u64| {
+            assert!(ms != 1, "deliberate panic");
+            thread::sleep(Duration::from_millis(ms));
+            done_tx.send(ms).unwrap();
+        });
+        for ms in [40, 1, 0] {
+            jobs.send(ms).unwrap();
+        }
+        drop(jobs);
+        assert_eq!(done_rx.iter().collect::<Vec<_>>(), [40, 0]);
+    }
 }

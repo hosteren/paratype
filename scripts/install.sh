@@ -12,7 +12,7 @@ case "${1:-}" in
 esac
 
 cmake -S core -B core/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPARATYPE_VULKAN="$vulkan"
-cargo build --release -p paratype-app
+PARATYPE_INSTALL_BUILD=1 cargo build --release --locked -p paratype-app
 
 lib_dir="$HOME/.local/lib/paratype"
 bin_dir="$HOME/.local/bin"

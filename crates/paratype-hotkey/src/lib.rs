@@ -39,6 +39,9 @@ impl Default for HotkeyBinding {
 pub enum HotkeyEvent {
     StartRecording,
     StopRecording,
+    /// Toggle mode: the listener does not know whether a recording is running
+    /// (the HUD or `paratype stop` may have ended it), so the app decides.
+    ToggleRecording,
 }
 
 #[derive(Debug, Clone)]
@@ -183,7 +186,6 @@ pub struct HotkeyStateMachine {
     mode: HotkeyMode,
     pressed: HashSet<Key>,
     combo_active: bool,
-    toggled_on: bool,
 }
 
 impl HotkeyStateMachine {
@@ -193,7 +195,6 @@ impl HotkeyStateMachine {
             mode,
             pressed: HashSet::new(),
             combo_active: false,
-            toggled_on: false,
         }
     }
 
@@ -226,12 +227,7 @@ impl HotkeyStateMachine {
             HotkeyMode::Toggle => {
                 if all_down && !self.combo_active {
                     self.combo_active = true;
-                    self.toggled_on = !self.toggled_on;
-                    if self.toggled_on {
-                        Some(HotkeyEvent::StartRecording)
-                    } else {
-                        Some(HotkeyEvent::StopRecording)
-                    }
+                    Some(HotkeyEvent::ToggleRecording)
                 } else if !all_down {
                     self.combo_active = false;
                     None
@@ -414,11 +410,19 @@ mod tests {
     }
 
     #[test]
-    fn toggle_mode_flips_on_each_full_chord() {
+    fn toggle_mode_leaves_start_or_stop_to_the_app() {
         let mut sm = HotkeyStateMachine::new(vec![Key::KEY_F8], HotkeyMode::Toggle);
-        assert_eq!(sm.on_key(Key::KEY_F8, 1), Some(HotkeyEvent::StartRecording));
+        // Every press is the same request, so a recording stopped elsewhere cannot
+        // leave the chord one step behind.
+        assert_eq!(
+            sm.on_key(Key::KEY_F8, 1),
+            Some(HotkeyEvent::ToggleRecording)
+        );
         assert_eq!(sm.on_key(Key::KEY_F8, 0), None);
-        assert_eq!(sm.on_key(Key::KEY_F8, 1), Some(HotkeyEvent::StopRecording));
+        assert_eq!(
+            sm.on_key(Key::KEY_F8, 1),
+            Some(HotkeyEvent::ToggleRecording)
+        );
         assert_eq!(sm.on_key(Key::KEY_F8, 0), None);
     }
 }

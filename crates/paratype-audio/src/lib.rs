@@ -74,14 +74,18 @@ pub fn bluez_card_from_source(source_id: &str) -> Option<String> {
     Some(format!("bluez_card.{}", base.replace(':', "_")))
 }
 
+/// `pactl` translates its field names, so it is always read in the C locale.
+fn pactl() -> Command {
+    let mut cmd = Command::new("pactl");
+    cmd.env("LC_ALL", "C");
+    cmd
+}
+
 pub fn resolve_default_source_id() -> Option<String> {
     if !command_exists("pactl") {
         return None;
     }
-    let out = Command::new("pactl")
-        .args(["get-default-source"])
-        .output()
-        .ok()?;
+    let out = pactl().args(["get-default-source"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -94,10 +98,7 @@ pub fn resolve_default_source_id() -> Option<String> {
 }
 
 fn query_card_active_profile(card: &str) -> Option<String> {
-    let out = Command::new("pactl")
-        .args(["list", "cards"])
-        .output()
-        .ok()?;
+    let out = pactl().args(["list", "cards"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -119,7 +120,7 @@ fn query_card_active_profile(card: &str) -> Option<String> {
 }
 
 fn set_card_profile(card: &str, profile: &str) -> bool {
-    Command::new("pactl")
+    pactl()
         .args(["set-card-profile", card, profile])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -219,7 +220,7 @@ pub fn parse_pactl_sources(raw: &str, default_source: &str) -> Vec<AudioDeviceIn
 
 pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
     if command_exists("pactl") {
-        let default_source = Command::new("pactl")
+        let default_source = pactl()
             .args(["get-default-source"])
             .output()
             .ok()
@@ -227,7 +228,7 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
 
-        if let Ok(out) = Command::new("pactl").args(["list", "sources"]).output() {
+        if let Ok(out) = pactl().args(["list", "sources"]).output() {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
                 let parsed = parse_pactl_sources(&text, &default_source);
@@ -411,6 +412,19 @@ fn snapshot_shared(shared: &Arc<Mutex<CaptureShared>>) -> MeterSnapshot {
     }
 }
 
+/// How much audio the live preview re-reads. Without a limit every preview copies
+/// and transcribes the whole recording again.
+pub const PREVIEW_SECS: u32 = 30;
+
+fn snapshot_tail(shared: &Arc<Mutex<CaptureShared>>) -> (Vec<f32>, u32) {
+    let Ok(guard) = shared.lock() else {
+        return (Vec::new(), 16_000);
+    };
+    let keep = (guard.sample_rate * PREVIEW_SECS) as usize;
+    let from = guard.pcm.len().saturating_sub(keep);
+    (guard.pcm[from..].to_vec(), guard.sample_rate)
+}
+
 pub struct WarmBluetoothMic {
     device_id: String,
     hfp_profile: BluetoothHfpProfile,
@@ -544,11 +558,9 @@ impl WarmBluetoothMic {
         snapshot_shared(&self.shared)
     }
 
+    /// The last [`PREVIEW_SECS`] of the capture so far.
     pub fn pcm_snapshot(&self) -> (Vec<f32>, u32) {
-        let Ok(guard) = self.shared.lock() else {
-            return (Vec::new(), 16_000);
-        };
-        (guard.pcm.clone(), guard.sample_rate)
+        snapshot_tail(&self.shared)
     }
 
     pub fn shutdown(mut self) {
@@ -719,11 +731,9 @@ impl AudioRecorder {
         snapshot_shared(&self.shared)
     }
 
+    /// The last [`PREVIEW_SECS`] of the capture so far.
     pub fn pcm_snapshot(&self) -> (Vec<f32>, u32) {
-        let Ok(guard) = self.shared.lock() else {
-            return (Vec::new(), 16_000);
-        };
-        (guard.pcm.clone(), guard.sample_rate)
+        snapshot_tail(&self.shared)
     }
 
     pub fn stop(self) -> Result<CapturedAudio, AudioError> {
@@ -881,6 +891,20 @@ mod tests {
         assert_eq!(captured.samples.len(), 2);
         assert!((captured.peak_rms - 0.4).abs() < 1e-6);
         assert!(shared.lock().unwrap().pcm.is_empty());
+    }
+
+    #[test]
+    fn live_preview_reads_only_the_recent_audio() {
+        let shared = Arc::new(Mutex::new(CaptureShared {
+            pcm: (0..400).map(|i| i as f32).collect(),
+            bars: [0.0; METER_BARS],
+            bar_cursor: 0,
+            current_rms: 0.0,
+            peak_rms: 0.0,
+            sample_rate: 10,
+        }));
+        let (tail, rate) = snapshot_tail(&shared);
+        assert_eq!((tail.len(), tail[0], rate), (300, 100.0, 10));
     }
 
     #[test]

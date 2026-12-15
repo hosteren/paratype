@@ -67,15 +67,16 @@ pub fn api_url(base: &str, path: &str) -> String {
 
 /// True when audio or text would cross the network unencrypted.
 pub fn is_cleartext_remote(url: &str) -> bool {
-    let Some(rest) = url.trim().strip_prefix("http://") else {
+    // Parsed exactly as the request will be: the scheme may be upper case, and
+    // `user@host` must not be mistaken for the host.
+    let Ok(url) = reqwest::Url::parse(url.trim()) else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or_default();
-    let host = if let Some(v6) = authority.strip_prefix('[') {
-        v6.split(']').next().unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or_default()
-    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    let host = url.host_str().unwrap_or_default();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     !(host == "localhost"
         || host
             .parse::<std::net::IpAddr>()

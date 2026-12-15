@@ -209,10 +209,10 @@ pub fn diagnose_inject() -> InjectDoctorReport {
 }
 
 pub fn copy_to_clipboard(text: &str) -> Result<&'static str, InjectError> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let Some(clean) = injectable(text.trim()) else {
         return Ok("empty");
-    }
+    };
+    let trimmed = clean.as_str();
     let doc = diagnose_inject();
     if doc.has_wl_copy {
         run_with_stdin("wl-copy", &[], trimmed.as_bytes())?;
@@ -225,16 +225,36 @@ pub fn copy_to_clipboard(text: &str) -> Result<&'static str, InjectError> {
     Err(InjectError::NoBackendAvailable)
 }
 
+/// What may reach another window. The text can come from a server or a language
+/// model, and a newline or escape typed into a terminal runs commands: line breaks
+/// become spaces and other control characters (except tab) are dropped.
 /// Leading whitespace is noise from the models; a trailing space is something the
 /// user can ask for (`append_trailing_space`) and must survive.
-fn injectable(text: &str) -> Option<&str> {
-    Some(text.trim_start()).filter(|t| !t.is_empty())
+fn injectable(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut broken = false;
+    for c in text.trim_start().chars() {
+        match c {
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => broken = true,
+            c if c.is_control() && c != '\t' => {}
+            c => {
+                if broken && !out.is_empty() && !out.ends_with(' ') && c != ' ' {
+                    out.push(' ');
+                }
+                broken = false;
+                out.push(c);
+            }
+        }
+    }
+    let out = out.trim_start();
+    (!out.is_empty()).then(|| out.to_string())
 }
 
 pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str, InjectError> {
-    let Some(trimmed) = injectable(text) else {
+    let Some(clean) = injectable(text) else {
         return Ok("empty");
     };
+    let trimmed = clean.as_str();
 
     let doc = diagnose_inject();
     match doc.display_server {
@@ -246,10 +266,7 @@ pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str,
                 return Ok("wtype");
             }
             if doc.has_xdotool {
-                run_args(
-                    "xdotool",
-                    &["type", "--clearmodifiers", "--delay", "0", trimmed],
-                )?;
+                xdotool_type(trimmed)?;
                 return Ok("xdotool");
             }
             Err(InjectError::NoBackendAvailable)
@@ -312,14 +329,7 @@ fn inject_x11(
     preserve_clipboard: bool,
     doc: &InjectDoctorReport,
 ) -> Result<&'static str, InjectError> {
-    if doc.has_xdotool
-        && text.len() <= 200
-        && run_args(
-            "xdotool",
-            &["type", "--clearmodifiers", "--delay", "0", text],
-        )
-        .is_ok()
-    {
+    if doc.has_xdotool && text.len() <= 200 && xdotool_type(text).is_ok() {
         return Ok("xdotool");
     }
 
@@ -342,6 +352,14 @@ fn inject_x11(
     }
 
     Err(InjectError::NoBackendAvailable)
+}
+
+fn xdotool_type(text: &str) -> Result<(), InjectError> {
+    // `--` keeps text such as "--workspace" from being read as an option.
+    run_args(
+        "xdotool",
+        &["type", "--clearmodifiers", "--delay", "0", "--", text],
+    )
 }
 
 fn run_args(bin: &str, args: &[&str]) -> Result<(), InjectError> {
@@ -931,7 +949,7 @@ mod tests {
 
     #[test]
     fn requested_trailing_space_survives_injection() {
-        assert_eq!(injectable("  hello "), Some("hello "));
+        assert_eq!(injectable("  hello ").as_deref(), Some("hello "));
         assert_eq!(injectable("   "), None);
     }
 
@@ -964,6 +982,8 @@ mod tests {
         assert!(!is_cleartext_remote("http://127.0.0.1:8080"));
         assert!(!is_cleartext_remote("http://[::1]:8080"));
         assert!(!is_cleartext_remote("http://localhost/v1"));
+        assert!(is_cleartext_remote("HTTP://example.com"));
+        assert!(is_cleartext_remote("http://127.0.0.1:80@example.com/v1"));
     }
 
     #[test]

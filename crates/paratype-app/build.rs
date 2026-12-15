@@ -9,5 +9,10 @@ fn main() {
         .expect("workspace root");
     let build_dir = workspace_root.join("core").join("build");
     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", build_dir.display());
+    // So `cargo run` and `cargo test` find the core. `scripts/install.sh` puts the
+    // library beside the binary and leaves the build tree out of it.
+    println!("cargo:rerun-if-env-changed=PARATYPE_INSTALL_BUILD");
+    if env::var_os("PARATYPE_INSTALL_BUILD").is_none() {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", build_dir.display());
+    }
 }

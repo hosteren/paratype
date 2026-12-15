@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -87,6 +87,9 @@ pub struct AppConfig {
     pub whisper_temp_inc: f32,
     pub preserve_clipboard: bool,
     pub min_audio_secs: f32,
+    /// A recording stops by itself after this long (stuck key, forgotten toggle).
+    /// 0 = no limit.
+    pub max_record_secs: u32,
     pub min_peak_rms: f32,
     pub theme: ThemeMode,
     /// HUD theme id: a file stem under `themes/`.
@@ -152,6 +155,7 @@ impl Default for AppConfig {
             whisper_temp_inc: default_whisper_temp_inc(),
             preserve_clipboard: true,
             min_audio_secs: 0.25,
+            max_record_secs: 300,
             min_peak_rms: 0.004,
             theme: ThemeMode::Dark,
             hud_theme: crate::theme::DEFAULT_THEME.to_string(),
@@ -406,22 +410,30 @@ pub fn save(path: &Path, cfg: &AppConfig) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let toml_text = toml::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    let mut file = fs::OpenOptions::new()
+    // Write beside the target and rename, so a crash cannot leave half a config.
+    // A symlinked config (dotfiles) keeps its link.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let temp = target.with_extension(format!("toml.tmp-{}", std::process::id()));
+    let written = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|e| e.to_string())?;
-    file.write_all(toml_text.as_bytes())
-        .map_err(|e| e.to_string())
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(toml_text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temp, &target));
+    written.map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        e.to_string()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     #[test]
     fn default_config_uses_alt_super_and_loopback_flow() {
@@ -524,6 +536,27 @@ mod tests {
             .find(|e| e.file_name().to_string_lossy().contains("toml.bad-"))
             .expect("aside file");
         assert_eq!(fs::read_to_string(kept.path()).unwrap(), "language = sv\n");
+    }
+
+    #[test]
+    fn save_replaces_the_file_in_one_step_and_keeps_a_symlink() {
+        let real = scratch("symlink", "language = \"sv\"\n");
+        let dir = real.parent().unwrap();
+        let link = dir.join("link.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let before = fs::metadata(&real).unwrap().ino();
+        save(&link, &AppConfig::default()).expect("save");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_ne!(
+            fs::metadata(&real).unwrap().ino(),
+            before,
+            "rewritten in place"
+        );
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            2,
+            "temp file left behind"
+        );
     }
 
     #[test]
