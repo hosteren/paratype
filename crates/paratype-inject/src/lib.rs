@@ -255,6 +255,20 @@ fn injectable(text: &str) -> Option<String> {
     (!out.is_empty()).then(|| out.to_string())
 }
 
+/// Text from a server, a model or a file that is about to be printed: control
+/// characters (terminal escape sequences, carriage returns) are dropped and line
+/// breaks and tabs become spaces, so it cannot rewrite what the terminal shows or
+/// set its clipboard.
+pub fn displayable(text: &str) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
 pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str, InjectError> {
     let Some(clean) = injectable(text) else {
         return Ok("empty");
@@ -966,6 +980,14 @@ mod tests {
     fn requested_trailing_space_survives_injection() {
         assert_eq!(injectable("  hello ").as_deref(), Some("hello "));
         assert_eq!(injectable("   "), None);
+    }
+
+    #[test]
+    fn printed_text_cannot_carry_terminal_escapes() {
+        assert_eq!(
+            displayable("ok\u{1b}]52;c;AAAA\u{7}\r\nnext\tline"),
+            "ok]52;c;AAAA  next line"
+        );
     }
 
     #[test]

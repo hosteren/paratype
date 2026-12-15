@@ -191,7 +191,7 @@ pub fn transcribe(args: &[String]) -> i32 {
         match text {
             Ok(text) => {
                 if !as_json {
-                    println!("{text}");
+                    println!("{}", paratype_inject::displayable(&text));
                 }
                 results.push(json!({ "file": file, "text": text }));
             }
@@ -403,7 +403,7 @@ pub fn recordings_command(args: &[String]) -> i32 {
                         "{}  {:>5.1}s  {}",
                         clip_name(wav),
                         note.duration_secs,
-                        note.heard
+                        paratype_inject::displayable(&note.heard)
                     );
                 }
             }
@@ -442,7 +442,7 @@ fn review(clips: &[PathBuf]) -> i32 {
     );
     for wav in todo {
         let note = recordings::read_note(wav);
-        println!("\nheard: {}", note.heard);
+        println!("\nheard: {}", paratype_inject::displayable(&note.heard));
         if Command::new("pw-play").arg(wav).status().is_err() {
             eprintln!("could not play the clip (pw-play)");
         }

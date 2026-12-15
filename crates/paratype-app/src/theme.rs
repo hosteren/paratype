@@ -254,6 +254,13 @@ impl Theme {
     /// Everything that makes a theme unsafe or unreadable.
     fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
+        // Both strings are printed by `theme list` and `theme check`; a control
+        // character in them would be an escape sequence for the user's terminal.
+        for (label, text) in [("name", &self.name), ("description", &self.description)] {
+            if text.chars().any(char::is_control) {
+                out.push(format!("{label} must not contain control characters"));
+            }
+        }
         for (mode, palette) in [("dark", &self.dark), ("light", &self.light)] {
             for (token, value) in palette.tokens() {
                 if rgb(value).is_none() {
@@ -512,6 +519,16 @@ mod tests {
         assert!(Theme::parse(&typo).unwrap_err().contains("unknown field"));
         let faint = base.replacen("text = \"#f1ece3\"", "text = \"#2a2521\"", 1);
         assert!(Theme::parse(&faint).unwrap_err().contains("contrast"));
+    }
+
+    #[test]
+    fn rejects_terminal_escapes_in_the_name_and_description() {
+        let base = BUILTIN[0].1;
+        let name = base.lines().find(|l| l.starts_with("name")).unwrap();
+        let hostile = base.replacen(name, "name = \"Nice\\u001b]52;c;AAAA\\u0007\"", 1);
+        assert!(Theme::parse(&hostile)
+            .unwrap_err()
+            .contains("control characters"));
     }
 
     #[test]

@@ -49,6 +49,14 @@ fn resolve(spec: &str) -> Result<Theme, String> {
     }
 }
 
+/// An error message with its line breaks but without terminal control characters:
+/// it can quote text from a theme file that someone else wrote.
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect()
+}
+
 /// Returns the process exit code.
 pub fn theme_command(args: &[String]) -> i32 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -57,7 +65,11 @@ pub fn theme_command(args: &[String]) -> i32 {
             let dir = theme::user_theme_dir();
             for id in theme::list_ids(&dir) {
                 match theme::load(&id, &dir) {
-                    Ok(t) => println!("{id:<16} {} — {}", t.name, t.description),
+                    Ok(t) => println!(
+                        "{id:<16} {} — {}",
+                        paratype_inject::displayable(&t.name),
+                        paratype_inject::displayable(&t.description)
+                    ),
                     Err(_) => println!("{id:<16} (invalid: run `paratype theme check {id}`)"),
                 }
             }
@@ -65,11 +77,11 @@ pub fn theme_command(args: &[String]) -> i32 {
         }
         ["check", spec] => match resolve(spec) {
             Ok(t) => {
-                println!("ok: {}", t.name);
+                println!("ok: {}", paratype_inject::displayable(&t.name));
                 0
             }
             Err(err) => {
-                eprintln!("{err}");
+                eprintln!("{}", printable(&err));
                 1
             }
         },
@@ -79,7 +91,7 @@ pub fn theme_command(args: &[String]) -> i32 {
         }) {
             Ok(()) => 0,
             Err(err) => {
-                eprintln!("{err}");
+                eprintln!("{}", printable(&err));
                 1
             }
         },
@@ -126,12 +138,12 @@ pub fn replay(model: Option<&str>) -> i32 {
         );
         match heard {
             Ok(heard) => {
-                println!("  now : {heard}");
+                println!("  now : {}", paratype_inject::displayable(&heard));
                 if heard != note.heard {
-                    println!("  was : {}", note.heard);
+                    println!("  was : {}", paratype_inject::displayable(&note.heard));
                 }
                 if !note.said.is_empty() {
-                    println!("  said: {}", note.said);
+                    println!("  said: {}", paratype_inject::displayable(&note.said));
                     let (e, n) = crate::score::word_errors(&note.said, &heard);
                     errors += e;
                     total += n;
