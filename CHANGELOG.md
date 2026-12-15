@@ -5,6 +5,15 @@ and command output may change between minor versions.
 
 ## 0.1.0 - 2026-12-15
 
+Security: a scan of the code before release found 19 issues, now fixed except
+where noted. Model files can no longer make the speech or cleanup engines write or
+read out of bounds through header values; typed text goes to `xdotool`, `wtype`
+and `ydotool` on stdin, tabs become spaces, and `ydotool` escapes are off; text
+from servers, notes and theme files is stripped of terminal escapes before it is
+printed. Not changed: the "auto" cleanup backend still tries `127.0.0.1:8080`;
+`docs/TRUST.md` says what that means on a shared machine. The scan did not follow
+72 of the places its researchers noted, and it read the code without running it.
+
 First public release. Source only: build it with `scripts/install.sh`.
 
 - Local speech recognition with Parakeet or Whisper models, or any

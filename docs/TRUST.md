@@ -11,10 +11,14 @@ account and no update check.
 | Connects when | To | Sends |
 |---|---|---|
 | you choose a voice API (**off** by default) | the URL you entered | your audio |
-| you turn cleanup on **and** use the HTTP backend, or "auto" with no local model loaded | the endpoint you entered (default: this machine) | your text |
+| you turn cleanup on **and** use the HTTP backend, or "auto" with no local model loaded | the endpoint you entered (default: this machine, port 8080) | your text |
 | you run `scripts/setup-models.sh` | huggingface.co, pinned versions, checksums verified | nothing of yours |
 | you build from source | crates.io | nothing of yours |
 | you run the [model factory](FACTORY.md) | huggingface.co | nothing of yours |
+
+On a machine with other accounts, "auto" can reach whatever listens on port 8080
+if you have no local cleanup model: another user could bind it and read, or add to,
+your text. Choose "On this computer" or switch cleanup off there.
 
 While audio goes to a server the HUD says **Sending to server**, and
 `paratype doctor` shows the address. Local mode never falls back to a server.
