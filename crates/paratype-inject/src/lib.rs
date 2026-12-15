@@ -226,17 +226,22 @@ pub fn copy_to_clipboard(text: &str) -> Result<&'static str, InjectError> {
 }
 
 /// What may reach another window. The text can come from a server or a language
-/// model, and a newline or escape typed into a terminal runs commands: line breaks
-/// become spaces and other control characters (except tab) are dropped.
+/// model, and a newline, escape or tab typed into a terminal can run commands (zsh
+/// expands the word under the cursor on Tab): line breaks and tabs become spaces and
+/// other control characters are dropped.
 /// Leading whitespace is noise from the models; a trailing space is something the
 /// user can ask for (`append_trailing_space`) and must survive.
 fn injectable(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut broken = false;
-    for c in text.trim_start().chars() {
+    for c in text
+        .trim_start()
+        .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+    {
         match c {
             '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => broken = true,
-            c if c.is_control() && c != '\t' => {}
+            c if c.is_control() => {}
             c => {
                 if broken && !out.is_empty() && !out.ends_with(' ') && c != ' ' {
                     out.push(' ');
@@ -293,7 +298,12 @@ fn inject_wayland(
     preserve_clipboard: bool,
     doc: &InjectDoctorReport,
 ) -> Result<&'static str, InjectError> {
-    if doc.has_wtype && text.len() <= 200 && run_args("wtype", &["--", text]).is_ok() {
+    // The text goes in on stdin, never in argv: argv is readable by other local users
+    // through /proc, and ydotool would read backslash sequences in an argument as keys.
+    if doc.has_wtype
+        && text.len() <= 200
+        && run_with_stdin("wtype", &["-"], text.as_bytes()).is_ok()
+    {
         return Ok("wtype");
     }
 
@@ -317,7 +327,11 @@ fn inject_wayland(
     }
 
     if doc.has_ydotool {
-        run_args("ydotool", &["type", "--", text])?;
+        run_with_stdin(
+            "ydotool",
+            &["type", "--escape", "0", "--file", "-"],
+            text.as_bytes(),
+        )?;
         return Ok("ydotool");
     }
 
@@ -355,10 +369,11 @@ fn inject_x11(
 }
 
 fn xdotool_type(text: &str) -> Result<(), InjectError> {
-    // `--` keeps text such as "--workspace" from being read as an option.
-    run_args(
+    // On stdin, so text such as "--workspace" is never read as an option.
+    run_with_stdin(
         "xdotool",
-        &["type", "--clearmodifiers", "--delay", "0", "--", text],
+        &["type", "--clearmodifiers", "--delay", "0", "--file", "-"],
+        text.as_bytes(),
     )
 }
 
@@ -951,6 +966,13 @@ mod tests {
     fn requested_trailing_space_survives_injection() {
         assert_eq!(injectable("  hello ").as_deref(), Some("hello "));
         assert_eq!(injectable("   "), None);
+    }
+
+    #[test]
+    fn tabs_become_spaces_and_backslashes_stay_text() {
+        assert_eq!(injectable("a\tb").as_deref(), Some("a b"));
+        assert_eq!(injectable("\t$(id)\t.").as_deref(), Some("$(id) ."));
+        assert_eq!(injectable("x\\n").as_deref(), Some("x\\n"));
     }
 
     #[test]
