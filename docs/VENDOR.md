@@ -8,7 +8,7 @@ comparing git blob hashes with upstream.
 |---|---|---|---|
 | `core/third_party/ggml/` | [ggml-org/ggml](https://github.com/ggml-org/ggml) | `v0.22.0` | unmodified (one extra build script file) |
 | `core/whisper/` | [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp) | `v1.9.6` | `include/whisper.h` and `src/whisper.cpp` changed |
-| `core/parakeet/` | [mudler/parakeet.cpp](https://github.com/mudler/parakeet.cpp) | closest match `c79ab44` | 49 files identical; `backend`, `conformer`, `fft`, `ggml_graph`, `joint`, `mel`, `model`, `model_loader`, `prediction`, `prompt_kernel`, `relpos_attention` and `subsampling` (`.cpp`) differ, as does `model_loader.hpp` |
+| `core/parakeet/` | [mudler/parakeet.cpp](https://github.com/mudler/parakeet.cpp) | closest match `c79ab44` | 50 files identical; `backend`, `conformer`, `fft`, `ggml_graph`, `joint`, `mel`, `model`, `model_loader`, `prediction`, `prompt_kernel`, `relpos_attention` and `subsampling` (`.cpp`) differ, as does `model_loader.hpp` |
 
 `core/bonsai/` is this project's own code.
 
