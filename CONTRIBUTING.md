@@ -12,6 +12,7 @@ This is a spare-time project, so reviews are best effort.
   cmake --build core/build --parallel
   cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
   ```
+  If you touch a model loader, also run `scripts/sanitize-loader.sh`.
 - A bug fix comes with a test that fails without it, or says why it cannot.
 - Keep it to one change. Smaller is merged sooner.
 
@@ -29,3 +30,4 @@ This is a spare-time project, so reviews are best effort.
 Themes are the easiest place to start: [docs/THEMES.md](docs/THEMES.md).
 Security problems go through [SECURITY.md](SECURITY.md), not public issues.
 AI agents: also follow [AGENTS.md](AGENTS.md).
+Everyone follows the [code of conduct](CODE_OF_CONDUCT.md).

@@ -62,7 +62,7 @@ gate](FACTORY.md). Numbers: [BENCHMARKS.md](BENCHMARKS.md#held-out-results-start
 
 These compare speed across methods and quantisations on two clips. They predate the recipe above: heavy decoder blending hurt English badly on a larger set (see [BENCHMARKS.md](BENCHMARKS.md)).
 
-All sweeps used `--encoder-alpha 0.75 --decoder-alpha 0.45` over `ggml-large-v3-turbo.bin` + `ggml-edda-v0.2-f16.bin` on `/tmp/paratype-last.wav` (3.60s DA) and `/tmp/paratype-en-jfk.wav` (11.00s EN).
+All sweeps used `--encoder-alpha 0.75 --decoder-alpha 0.45` over `ggml-large-v3-turbo.bin` + `ggml-edda-v0.2-f16.bin` on a 3.6 s Danish dictation and the 11 s English JFK sample.
 
 ### 5-Method Sweep (`q5_0`, `547.4 MiB`)
 
@@ -85,11 +85,6 @@ All sweeps used `--encoder-alpha 0.75 --decoder-alpha 0.45` over `ggml-large-v3-
 | `q8_0` | `833.7 MiB` | `305.2ms` / `1753.3ms` (`0.487x`) | `323.5ms` / `528.3ms` (`0.048x`) | `18.2%` |
 
 `q5_0` is the clear Vulkan0 speed and size sweet spot (~1.8–2.7x faster than K-quants/`q8_0` on EN and ~7–11x faster on DA with equal or better WER).
-
-## Notes for TTS & Bluetooth Headsets
-
-- **TTS weight merging:** The same task-vector recipes (`dare_ties`, `della`, `ties`) transfer directly to same-architecture TTS backbones (for example, blending multilingual acoustic clarity with Danish/English voice checkpoints when tensor names and shapes match).
-- **Bluetooth headsets (Shokz OpenRun):** PipeWire Bluetooth sources can drop/re-negotiate when rapidly opening/closing `pw-record` on each hotkey press. Keep `bluetooth_keep_warm = true` in Settings -> General so Paratype holds the BT source warm in `media.role=Communication` mode between dictations and uses graceful `SIGTERM` teardown.
 
 ## License & Attribution
 

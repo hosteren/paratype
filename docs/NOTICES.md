@@ -4,6 +4,8 @@
 
 ## Vendored Native Source (`core/`)
 
+Upstream revisions and local changes: [VENDOR.md](VENDOR.md).
+
 | Component | Path | License | Notes |
 |---|---|---|---|
 | **ggml** | `core/third_party/ggml/` | MIT | Tensor math and CPU/Vulkan/CUDA execution runtime |
@@ -24,7 +26,12 @@ No GPL-only binaries or libraries (`eSpeak NG`, `ffmpeg-gpl`, etc.) are compiled
 
 ## Rust Crates (`crates/`)
 
-All Rust workspace dependencies (`cpal`, `evdev`, `gtk4`, `gtk4-layer-shell`, `reqwest`, `serde`, `serde_json`, `toml`, `thiserror`) are dual-licensed MIT / Apache-2.0 or MIT.
+The direct dependencies (`cpal`, `dirs`, `evdev`, `gtk4`, `gtk4-layer-shell`, `reqwest`, `serde`, `serde_json`, `toml`, `thiserror`) are MIT, Apache-2.0 or both. `Cargo.lock` also pulls in, transitively, crates under other permissive licences (ISC, BSD-3-Clause, Unicode-3.0, Zlib) and two worth naming:
+
+- `option-ext` (via `dirs`): MPL-2.0, used unmodified
+- `webpki-roots` (via `reqwest`): CDLA-Permissive-2.0, the root certificate list
+
+No crate in the lock file is GPL-licensed.
 
 ## Optional Downloadable Models (User-Fetched at Runtime)
 

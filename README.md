@@ -1,5 +1,7 @@
 # Paratype
 
+[![ci](https://github.com/hosteren/paratype/actions/workflows/ci.yml/badge.svg)](https://github.com/hosteren/paratype/actions/workflows/ci.yml) [![security-gate](https://github.com/hosteren/paratype/actions/workflows/security-gate.yml/badge.svg)](https://github.com/hosteren/paratype/actions/workflows/security-gate.yml)
+
 Local-first voice dictation for Linux, Wayland and X11. Hold **Alt+Super**, speak, release: the text lands in the window you were already in.
 
 Rust + C++17/GGML + GTK4. Speech is recognised on your machine by default; a remote voice API is an explicit opt-in.
@@ -88,6 +90,15 @@ paratype
 
 Everything also works from the [command line](docs/CLI.md), for scripts and agents.
 
+## What it types
+
+One line of text. Line breaks become spaces and other control characters except
+tab are dropped, so a transcript or a cleanup reply cannot press Enter for you.
+
+A recording stops by itself after five minutes, in case a key sticks or a toggle
+is forgotten. Change `max_record_secs` in Settings or with
+`paratype config set max_record_secs <seconds>` (`0` removes the limit).
+
 ## Voice API instead of a local model
 
 In **Settings → Speech**, or in `~/.config/paratype/config.toml`:
@@ -163,6 +174,7 @@ Write what you really said into a clip's `.json` (`"said"`), or correct it in th
 ## Known limits
 
 - **GNOME Wayland has no layer-shell.** The HUD is an ordinary window there and can take focus.
+- **Terminals.** Where Paratype has to paste (KDE and GNOME Wayland, and long text elsewhere) it sends Ctrl+V, which most terminals do not treat as paste. To dictate into one, turn off **Restore clipboard after pasting** and press Ctrl+Shift+V.
 - The default model (Parakeet v3) gets 13.3% of words wrong on 1,577 held-out FLEURS clips: 5.9% in English, 18.6% in Danish. For Danish a Whisper model does much better; see [benchmarks](docs/BENCHMARKS.md). Ekko is experimental and currently unreliable.
 - Logs hold timings and lengths, not your words. Set `PARATYPE_LOG_TRANSCRIPTS=1` to include text while debugging.
 

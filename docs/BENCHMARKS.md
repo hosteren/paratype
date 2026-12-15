@@ -145,13 +145,16 @@ Parakeet rows were measured after December 2026, when blank transcripts on quiet
 
 ---
 
-## 7. Recommended Production Combinations
+## 7. Best combinations on the tuning clips
 
 | Profile | ASR Model & Decoding | Flow LLM & Prompt | E2E WER | Co-resident VRAM |
 |---|---|---|---:|---:|
-| **#1 Bilingual EN+DA (Default)** | `ggml-edda-turbo-en-da-q5_0.bin` (`enc=0.60/dec=0.25`, `beam=1, ti=0.0`) | `Qwen3.5-9B-Q4_K_M.gguf` (`routed_3shot`, `dynamic_cap`, `fast_path=true`) | **6.18%** (`DA 5.18% / EN 7.09%`) | ~6.9 GiB |
+| **#1 Bilingual EN+DA** | `ggml-edda-turbo-en-da-q5_0.bin` (`enc=0.60/dec=0.25`, `beam=1, ti=0.0`) | `Qwen3.5-9B-Q4_K_M.gguf` (`routed_3shot`, `dynamic_cap`, `fast_path=true`) | **6.18%** (`DA 5.18% / EN 7.09%`) | ~6.9 GiB |
 | **#2 English-First / 99-Lang** | `ggml-large-v3-turbo-q5_0.bin` (`PARATYPE_WHISPER_BEAM_SIZE=5 PARATYPE_WHISPER_TEMP_INC=0.2`) | `Qwen3.5-9B-Q4_K_M.gguf` (`routed_3shot`, `dynamic_cap`) | **6.67%** (`DA 7.77% / EN 5.67%`) | ~7.0 GiB |
 | **#3 Fast / 4 GiB Budget** | `ggml-edda-turbo-en-da-q5_0.bin` or `ggml-large-v3-turbo-q5_0.bin` | `Qwen3.5-4B-Q4_K_M.gguf` | **7.17%–7.42%** (~800 ms E2E) | **~4.0 GiB** |
+
+None of these is the shipped default: out of the box speech recognition is
+Parakeet and cleanup is off.
 
 ## 8. Reproduce
 
