@@ -3,22 +3,31 @@
 #include "ggml_graph.hpp"
 #include "ggml.h"
 #include <cassert>
+#include <stdexcept>
 #include <cstring>
 #include <vector>
 
 namespace pk {
 
+// Shapes come from the model file; assert() is compiled out of release builds.
+static void require(bool ok, const char* what) {
+    if (!ok) throw std::runtime_error(std::string("joint network: ") + what);
+}
+
 Joint::Joint(const ModelLoader& ml) : ml_(ml) {
     // Read joint_hidden from the enc weight shape: ne[1] (ggml) = joint_hidden.
     ggml_tensor* ew = ml.tensor("joint.enc.weight");
-    assert(ew && "missing joint.enc.weight");
+    require(ew, "missing joint.enc.weight");
     joint_hidden_ = (int)ew->ne[1];
     enc_hidden_   = (int)ew->ne[0];
 
     ggml_tensor* pw = ml.tensor("joint.pred.weight");
-    assert(pw && "missing joint.pred.weight");
+    require(pw, "missing joint.pred.weight");
     pred_hidden_ = (int)pw->ne[0];
-    assert((int)pw->ne[1] == joint_hidden_ && "pred/enc joint_hidden mismatch");
+    require((int)pw->ne[1] == joint_hidden_, "pred/enc joint_hidden mismatch");
+    require(joint_hidden_ > 0 && enc_hidden_ > 0 && pred_hidden_ > 0, "empty weight");
+    require(enc_hidden_ == (int)ml.config().d_model, "encoder width differs from d_model");
+    require(pred_hidden_ == (int)ml.config().pred_hidden, "predictor width differs from the header");
 
     vocab_size_    = (int)ml.config().vocab_size;
     num_durations_ = (int)ml.config().tdt_durations.size();
@@ -28,16 +37,22 @@ Joint::Joint(const ModelLoader& ml) : ml_(ml) {
     // converter; enc/pred projections are quantization-allowlisted and may be
     // f16/q8_0 — ggml_mul_mat dequantizes those on the fly in the graphs below).
     ggml_tensor* wout = ml.tensor("joint.joint_net.2.weight");
-    assert(wout && "missing joint.joint_net.2.weight");
-    assert((int)wout->ne[0] == joint_hidden_ && (int)wout->ne[1] == V_plus_ &&
-           "joint_net.2 weight shape mismatch");
-    (void)wout;
+    require(wout, "missing joint.joint_net.2.weight");
+    require((int)wout->ne[0] == joint_hidden_ && (int)wout->ne[1] == V_plus_,
+            "joint_net.2 weight shape mismatch");
+    auto elems = [&](const char* name, int64_t want) {
+        ggml_tensor* b = ml.tensor(name);
+        require(b && ggml_nelements(b) == want, "a bias tensor has the wrong size");
+    };
+    elems("joint.enc.bias", joint_hidden_);
+    elems("joint.pred.bias", joint_hidden_);
+    elems("joint.joint_net.2.bias", V_plus_);
 }
 
 void Joint::precompute_enc_proj(const std::vector<float>& enc, int T, int enc_hidden,
                                 std::vector<float>& enc_proj) const {
-    assert((int)enc.size() == T * enc_hidden);
-    assert(enc_hidden == enc_hidden_ && "enc_hidden mismatch");
+    require(T >= 0 && (int)enc.size() == T * enc_hidden, "encoder output has the wrong size");
+    require(enc_hidden == enc_hidden_, "enc_hidden mismatch");
     const int H = joint_hidden_;
 
     // enc_proj[t][h] = enc.weight·enc[t] + enc.bias, over ALL T frames in ONE
@@ -65,7 +80,7 @@ void Joint::precompute_enc_proj(const std::vector<float>& enc, int T, int enc_hi
 void Joint::step_logits(const float* enc_proj_t,
                         const float* g, int pred_hidden,
                         std::vector<float>& logits) const {
-    assert(pred_hidden == pred_hidden_ && "pred_hidden mismatch");
+    require(pred_hidden == pred_hidden_, "pred_hidden mismatch");
     const int H = joint_hidden_;
 
     // Per-step joint on the PERSISTENT backend (one reused graph; no per-call
@@ -106,7 +121,7 @@ void Joint::step_logits(const float* enc_proj_t,
 void Joint::step_logits_batch(const float* enc_proj_gathered,
                               const float* g, int pred_hidden, int n,
                               std::vector<float>& logits) const {
-    assert(pred_hidden == pred_hidden_ && "pred_hidden mismatch");
+    require(pred_hidden == pred_hidden_, "pred_hidden mismatch");
     const int H = joint_hidden_;
 
     // Batched per-step joint over N items on the PERSISTENT backend. Mirrors
@@ -145,8 +160,8 @@ void Joint::step_logits_batch(const float* enc_proj_gathered,
 void Joint::forward(const std::vector<float>& enc,  int T, int enc_hidden,
                     const std::vector<float>& pred, int U, int pred_hidden,
                     std::vector<float>& logits, int& V_plus_out) const {
-    assert((int)enc.size()  == T * enc_hidden);
-    assert((int)pred.size() == U * pred_hidden);
+    require((int)enc.size() == T * enc_hidden, "encoder output has the wrong size");
+    require((int)pred.size() == U * pred_hidden, "predictor output has the wrong size");
 
     const int V = V_plus_;
     V_plus_out = V;

@@ -54,7 +54,12 @@ double elapsed_ms(std::chrono::steady_clock::time_point start) {
 void whisper_quiet_log(enum ggml_log_level level, const char* text, void* /*user_data*/) {
     if (level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN ||
         std::getenv("PARATYPE_WHISPER_DEBUG") != nullptr) {
-        std::fputs(text, stderr);
+        // Messages can quote bytes from a model file (a tensor name, say): keep
+        // control characters out of the user's terminal and logs.
+        for (const char* p = text; *p; ++p) {
+            const unsigned char c = (unsigned char)*p;
+            std::fputc((c < 0x20 && c != '\n') || c == 0x7f ? '?' : c, stderr);
+        }
     }
 }
 

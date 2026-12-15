@@ -223,7 +223,34 @@ bool ModelLoader::load(const std::string& path){
     const int64_t nt = gguf_get_n_tensors(gguf_);
     for(int64_t i=0;i<nt;++i){ const char* nm = gguf_get_tensor_name(gguf_,i);
         ggml_tensor* t = ggml_get_tensor(ctx_, nm); if(t) tensors_[nm]=t; }
-    return cfg_.d_model>0 && cfg_.vocab_size>0;
+    return cfg_.d_model>0 && cfg_.vocab_size>0 && header_is_sane();
+}
+
+// Header values come from the model file and size buffers later, so they are
+// checked here with real tests (an assert() is compiled out of the release build).
+bool ModelLoader::header_is_sane() const {
+    auto bad = [](const char* what) { PK_LOG("rejecting model: %s", what); return false; };
+    const ParakeetConfig& c = cfg_;
+    const auto pow2 = [](uint32_t v) { return v != 0 && (v & (v - 1)) == 0; };
+    if (!pow2(c.n_fft) || c.n_fft < 16 || c.n_fft > 16384) return bad("n_fft must be a power of two from 16 to 16384");
+    if (c.win_length < 1 || c.win_length > c.n_fft) return bad("win_length must be from 1 to n_fft");
+    if (c.hop_length < 1 || c.hop_length > c.n_fft) return bad("hop_length must be from 1 to n_fft");
+    if (c.n_mels < 1 || c.n_mels > 1024) return bad("n_mels must be from 1 to 1024");
+    if (c.sample_rate < 1000 || c.sample_rate > 384000) return bad("sample_rate is out of range");
+    if (c.vocab_size > (1u << 20)) return bad("vocab_size is out of range");
+    bool advances = false;
+    for (int32_t d : c.tdt_durations) {
+        if (d < 0 || d > (1 << 16)) return bad("a TDT duration is negative or too large");
+        advances = advances || d > 0;
+    }
+    if (!c.tdt_durations.empty() && !advances) return bad("no TDT duration moves forward");
+    if (c.prompt.present) {
+        if (c.prompt.num_prompts < 1 || c.prompt.num_prompts > 4096) return bad("num_prompts is out of range");
+        if (c.prompt.dict_keys.size() != c.prompt.dict_vals.size()) return bad("prompt dictionary keys and values differ in length");
+        for (int32_t v : c.prompt.dict_vals)
+            if (v < 0 || (uint32_t)v >= c.prompt.num_prompts) return bad("a prompt dictionary value is out of range");
+    }
+    return true;
 }
 
 ggml_tensor* ModelLoader::tensor(const std::string& n) const {

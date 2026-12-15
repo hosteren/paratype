@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include "prompt_kernel.hpp"
 #include "backend.hpp"
 #include "ggml_graph.hpp"
@@ -17,8 +18,8 @@ PromptKernel::PromptKernel(const ModelLoader& ml) : ml_(ml) {
 void PromptKernel::apply(const std::vector<float>& enc_out, int d_model, int T,
                          int prompt_index, std::vector<float>& out) const {
     if (!present_) { out = enc_out; return; }
-    assert((int)enc_out.size() == d_model * T && "enc_out size mismatch");
-    assert(prompt_index >= 0 && prompt_index < num_prompts_ && "prompt_index out of range");
+    if ((int)enc_out.size() != d_model * T) throw std::runtime_error("prompt kernel: encoder output has the wrong size");
+    if (prompt_index < 0 || prompt_index >= num_prompts_) throw std::runtime_error("prompt kernel: prompt index out of range");
 
     // Build the input in row-major [T, IN] (ggml ne0 = IN, the fastest axis):
     // rows [0, d_model) hold the encoder features (transposed from the

@@ -1,5 +1,5 @@
 #include "fft.hpp"
-#include <cassert>
+#include <stdexcept>
 #ifndef _USE_MATH_DEFINES
 #define _USE_MATH_DEFINES
 #endif
@@ -16,7 +16,7 @@ namespace pk {
 // n must be a power of 2.
 static void fft_inplace(std::vector<double>& re, std::vector<double>& im) {
     const int n = static_cast<int>(re.size());
-    assert(n > 0 && (n & (n - 1)) == 0); // must be power of 2
+    if (n <= 0 || (n & (n - 1)) != 0) throw std::runtime_error("fft size must be a power of two");
 
     // Bit-reversal permutation
     for (int i = 1, j = 0; i < n; ++i) {
@@ -57,7 +57,7 @@ static void fft_inplace(std::vector<double>& re, std::vector<double>& im) {
 
 void rfft(const std::vector<float>& in, std::vector<float>& re, std::vector<float>& im) {
     const int n = static_cast<int>(in.size());
-    assert(n > 0 && (n & (n - 1)) == 0);
+    if (n <= 0 || (n & (n - 1)) != 0) throw std::runtime_error("fft size must be a power of two");
 
     // Build complex buffer from real input (imag = 0)
     std::vector<double> buf_re(n), buf_im(n);

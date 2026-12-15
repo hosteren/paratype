@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include "mel.hpp"
 #include "fft.hpp"
 #include "backend.hpp"
@@ -17,7 +18,7 @@ MelKernel::MelKernel(const ModelLoader& ml) {
     const ParakeetConfig& c = ml.config();
     n_fft_     = (int)c.n_fft;
     hop_       = (int)c.hop_length;
-    assert((n_fft_ & (n_fft_ - 1)) == 0 && "n_fft must be a power of two for rfft");
+    if (n_fft_ <= 0 || (n_fft_ & (n_fft_ - 1)) != 0) throw std::runtime_error("n_fft must be a power of two for rfft");
     n_mels_    = (int)c.n_mels;
     n_bins_    = n_fft_ / 2 + 1;
     preemph_   = c.preemph;
@@ -33,6 +34,8 @@ MelKernel::MelKernel(const ModelLoader& ml) {
         std::vector<float> wbuf;
         pk::weight_to_host_f32(ml, w->name, wbuf);
         const int wlen = (int)w->ne[0];
+        if (wlen < 1 || (size_t)wlen > wbuf.size())
+            throw std::runtime_error("mel window tensor has the wrong size");
         const float* wd = wbuf.data();
         if (wlen == n_fft_) {
             std::memcpy(window_.data(), wd, sizeof(float) * n_fft_);
@@ -61,6 +64,8 @@ MelKernel::MelKernel(const ModelLoader& ml) {
     if (fb) {
         std::vector<float> fbuf;
         pk::weight_to_host_f32(ml, fb->name, fbuf);
+        if (fbuf.size() != (size_t)n_mels_ * n_bins_)
+            throw std::runtime_error("mel filterbank tensor does not match n_mels and n_fft");
         const float* fd = fbuf.data();
         std::memcpy(fb_.data(), fd, sizeof(float) * (size_t)n_mels_ * n_bins_);
     } else {

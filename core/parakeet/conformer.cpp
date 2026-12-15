@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include "conformer.hpp"
 #include "relpos_attention.hpp"
 #include "ggml_graph.hpp"
@@ -141,6 +142,9 @@ static ggml_tensor* build_conv_module(ggml_context* ctx, const ModelLoader& ml,
         pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.bias").c_str(), bb);
         pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_mean").c_str(), m);
         pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_var").c_str(), var);
+        if (g.size() != (size_t)D || bb.size() != (size_t)D || m.size() != (size_t)D ||
+            var.size() != (size_t)D)
+            throw std::runtime_error("conformer: a batch-norm tensor does not have d_model elements");
         for (int cc = 0; cc < D; ++cc) {
             sc[cc] = g[cc] / std::sqrt(var[cc] + bn_eps);
             sh[cc] = bb[cc] - m[cc] * sc[cc];
@@ -246,6 +250,9 @@ static ggml_tensor* build_conv_module(ggml_context* ctx, const ModelLoader& ml,
         pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.bias").c_str(), bb);
         pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_mean").c_str(), m);
         pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_var").c_str(), var);
+        if (g.size() != (size_t)D || bb.size() != (size_t)D || m.size() != (size_t)D ||
+            var.size() != (size_t)D)
+            throw std::runtime_error("conformer: a batch-norm tensor does not have d_model elements");
         for (int cc = 0; cc < D; ++cc) {
             sc[cc] = g[cc] / std::sqrt(var[cc] + bn_eps);
             sh[cc] = bb[cc] - m[cc] * sc[cc];

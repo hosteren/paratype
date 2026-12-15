@@ -118,6 +118,14 @@ set_target_properties(paratype-bench PROPERTIES
     INSTALL_RPATH "$ORIGIN"
 )
 
+# Built on request: cmake --build core/build --target parakeet-header-test
+add_executable(parakeet-header-test EXCLUDE_FROM_ALL tests/parakeet_header_test.cpp)
+target_include_directories(parakeet-header-test PRIVATE parakeet)
+target_link_libraries(parakeet-header-test PRIVATE paratype_core ggml ggml-base)
+set_target_properties(parakeet-header-test PROPERTIES
+    BUILD_RPATH "$ORIGIN"
+)
+
 add_executable(bonsai-bench src/bonsai_bench.cpp)
 target_link_libraries(bonsai-bench PRIVATE paratype_core)
 set_target_properties(bonsai-bench PROPERTIES

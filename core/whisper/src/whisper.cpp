@@ -1529,7 +1529,19 @@ static bool whisper_model_load(struct whisper_model_loader * loader, whisper_con
         read_safe(loader, hparams.n_mels);
         read_safe(loader, hparams.ftype);
 
-        assert(hparams.n_text_state == hparams.n_audio_state);
+        // These values come from the model file and size buffers below and at run time.
+        auto in = [](int32_t v, int32_t lo, int32_t hi) { return v >= lo && v <= hi; };
+        if (!in(hparams.n_vocab, 1, 1 << 20) || !in(hparams.n_audio_ctx, 1, 8192) ||
+            !in(hparams.n_text_ctx, 64, 8192) || !in(hparams.n_audio_state, 1, 8192) ||
+            !in(hparams.n_text_state, 1, 8192) || !in(hparams.n_audio_head, 1, 128) ||
+            !in(hparams.n_text_head, 1, 128) || !in(hparams.n_audio_layer, 1, 128) ||
+            !in(hparams.n_text_layer, 1, 128) || !in(hparams.n_mels, 1, 256) ||
+            hparams.n_text_state != hparams.n_audio_state ||
+            hparams.n_audio_state % hparams.n_audio_head != 0 ||
+            hparams.n_text_state % hparams.n_text_head != 0) {
+            WHISPER_LOG_ERROR("%s: rejecting model: header values are out of range\n", __func__);
+            return false;
+        }
 
         std::string mver = "";
 
@@ -1591,8 +1603,19 @@ static bool whisper_model_load(struct whisper_model_loader * loader, whisper_con
         read_safe(loader, filters.n_mel);
         read_safe(loader, filters.n_fft);
 
-        filters.data.resize(filters.n_mel * filters.n_fft);
-        loader->read(loader->context, filters.data.data(), filters.data.size() * sizeof(float));
+        if (filters.n_mel != model.hparams.n_mels || filters.n_fft != 1 + WHISPER_N_FFT / 2) {
+            WHISPER_LOG_ERROR("%s: rejecting model: mel filter size does not match its header\n", __func__);
+            return false;
+        }
+
+        filters.data.resize((size_t) filters.n_mel * (size_t) filters.n_fft);
+        const size_t filter_bytes = filters.data.size() * sizeof(float);
+        // The file loader reports the size it was asked for, so a short read shows only as EOF.
+        if (loader->read(loader->context, filters.data.data(), filter_bytes) != filter_bytes ||
+            loader->eof(loader->context)) {
+            WHISPER_LOG_ERROR("%s: rejecting model: file ends inside the mel filters\n", __func__);
+            return false;
+        }
         BYTESWAP_FILTERS(filters);
     }
 

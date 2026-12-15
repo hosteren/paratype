@@ -437,6 +437,17 @@ bool Model::load(const char* gguf_path, std::string& err) {
             lw.ssm_conv1d = req_tensor(meta_ctx, name("ssm_conv1d.weight").c_str(), err);
             lw.ssm_norm = req_tensor(meta_ctx, name("ssm_norm.weight").c_str(), err);
             lw.ssm_out = req_tensor(meta_ctx, name("ssm_out.weight").c_str(), err);
+            // ggml's conv op accepts any kernel width, but the graph slices its output
+            // as if the width were the header's: a mismatch reads past the result.
+            if (err.empty()) {
+                const int64_t conv_rows = 2 * static_cast<int64_t>(hp.ssm_group_count) * hp.ssm_state_size +
+                                          static_cast<int64_t>(hp.ssm_dt_rank) * hp.ssm_state_size;
+                const ggml_tensor* c = lw.ssm_conv1d;
+                if (c->type != GGML_TYPE_F32 || c->ne[0] != hp.ssm_conv_kernel ||
+                    c->ne[1] != conv_rows || c->ne[2] != 1 || c->ne[3] != 1) {
+                    err = "ssm_conv1d.weight does not match the header's kernel width and state sizes";
+                }
+            }
         }
         if (!err.empty()) return false;
     }

@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include "subsampling.hpp"
 #include "ggml_graph.hpp"
 #include "backend.hpp"
@@ -422,8 +423,9 @@ void Subsampling::forward(const std::vector<float>& mel, int n_mels, int T,
         [&](ggml_context* ctx) -> ggml_tensor* {
             return build_graph(ctx, mel, n_mels, T, pool, Tp, valid, in_valid_frames);
         }, out);
-    assert(ok && "subsampling graph failed");
-    (void)ok;
+    if (!ok) throw std::runtime_error("subsampling graph failed");
+    if (Tp < 1 || out.size() < (size_t)Tp * d_model_)
+        throw std::runtime_error("subsampling output has the wrong size");
     Tout = Tp;
     d_model = d_model_;
     valid_len = valid;
@@ -476,14 +478,15 @@ void Subsampling::forward_tiled(const std::vector<float>& mel, int n_mels, int T
             [&](ggml_context* ctx) -> ggml_tensor* {
                 return build_graph(ctx, win, n_mels, Lw, pool, Tpw, valid_w, Lw);
             }, win_out);
-        assert(ok && "subsampling tile graph failed");
-        (void)ok;
+        if (!ok) throw std::runtime_error("subsampling tile graph failed");
+        if (Tpw < 1 || win_out.size() < (size_t)Tpw * d_model_)
+            throw std::runtime_error("subsampling tile output has the wrong size");
 
         // Window-output frame j has mel center ws+8*j -> global o = j + ws/8.
         const int j0 = ws / 8; // exact: ws is a multiple of 8
         for (int o = os; o < oe; ++o) {
             const int j = o - j0;
-            assert(j >= 0 && j < Tpw && "tile frame out of window range");
+            if (j < 0 || j >= Tpw) throw std::runtime_error("subsampling tile frame out of range");
             std::memcpy(&out[(size_t)o * d_model_],
                         &win_out[(size_t)j * d_model_],
                         (size_t)d_model_ * sizeof(float));
