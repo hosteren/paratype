@@ -49,6 +49,7 @@ Rust 1.88 or newer is required. If your distribution's is older, use [rustup](ht
 ```bash
 git clone https://github.com/hosteren/paratype && cd paratype
 scripts/install.sh                  # installs to ~/.local
+scripts/install.sh --autostart      # also start it when you log in (options combine: --vulkan --autostart)
 scripts/setup-models.sh --starter   # ~740 MB, checksum verified
 ```
 

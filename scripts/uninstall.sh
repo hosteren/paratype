@@ -20,7 +20,8 @@ if command -v pgrep >/dev/null && pgrep -x paratype >/dev/null; then
   exit 1
 fi
 
-rm -f "$HOME/.local/bin/paratype" "$data/applications/tech.trolle.Paratype.desktop"
+rm -f "$HOME/.local/bin/paratype" "$data/applications/tech.trolle.Paratype.desktop" \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/tech.trolle.Paratype.desktop"
 rm -rf "$HOME/.local/lib/paratype"
 echo "Removed the program."
 

@@ -32,6 +32,7 @@ Debian 13 or Arch-family for the package names below. Rust 1.88+.
    ```bash
    scripts/install.sh            # builds from source into ~/.local, no root
    scripts/install.sh --vulkan   # instead, if they have a GPU and Vulkan headers
+   # add --autostart to either to start Paratype at login (only if the user asks)
    ```
 4. Download a speech model *(ask: size)*:
    ```bash
