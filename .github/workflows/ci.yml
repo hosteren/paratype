@@ -19,7 +19,7 @@ jobs:
     name: Build C++ core and Rust workspace
     runs-on: ubuntu-latest
     # gtk4-layer-shell is not packaged for the 24.04 runner image.
-    container: ubuntu:26.04
+    container: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -53,8 +53,73 @@ jobs:
           rustup default stable
           rustup component add clippy rustfmt
           cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
 
       - name: The model factory's gate still refuses bad results
         run: python3 -m unittest discover -s factory
+
+  minimum-rust:
+    name: Builds with the oldest supported Rust
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install native build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl rustup cmake ninja-build pkg-config \
+            libasound2-dev libgtk-4-dev libgtk4-layer-shell-dev
+
+      - name: Check with the rust-version from Cargo.toml
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
+          rustup toolchain install "$msrv" --profile minimal
+          cargo "+$msrv" check --workspace --all-targets --locked
+
+  sanitizers:
+    name: Model loader under ASan and UBSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Hostile model files must be rejected cleanly
+        run: scripts/sanitize-loader.sh
+
+  lint:
+    name: Shell and workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh
+
+      - name: actionlint 1.7.12
+        env:
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          url=https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          curl -fsSL "$url" -o "$tmp/actionlint.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint
+          "$tmp/actionlint"

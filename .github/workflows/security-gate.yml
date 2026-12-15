@@ -51,7 +51,7 @@ jobs:
           enable-cache: true
 
       - name: Semgrep OWASP Top-10
-        run: uvx semgrep scan --config p/owasp-top-ten --error
+        run: uvx semgrep@1.189.0 scan --config p/owasp-top-ten --error
 
       - name: Trivy repo scan (vuln & misconfig, HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
