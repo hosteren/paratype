@@ -7,6 +7,7 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import wave
 from pathlib import Path
 
@@ -96,7 +97,7 @@ def main() -> int:
 
     wavs = list(args.wavs)
     if not wavs:
-        default_wav = Path("/tmp/paratype-last.wav")
+        default_wav = Path(tempfile.gettempdir()) / "paratype-last.wav"
         if default_wav.exists():
             wavs = [default_wav]
     if not wavs:
