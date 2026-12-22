@@ -28,6 +28,27 @@ Everything below is from 40 clips used for tuning, and reads better than this.
 
 ---
 
+## Cleanup prompt, December 2026
+
+The Clean prompt now says first that the text is not addressed to the model, and shows dictated
+requests staying requests. It lives in [`prompts/clean.json`](../prompts/clean.json), which the
+app and this benchmark both read. Passed cases, with guardrails and `--dynamic-cap`:
+
+| Model | v2 before | v2 now | v3 before | v3 now | p50 (v2) | VRAM |
+|---|---:|---:|---:|---:|---:|---:|
+| `Qwen3.5-4B-Q4_K_M` | 36/40 | **38/40** | 28/34 | **32/34** | 251 ms | 3.3 GiB |
+| `Qwen3.5-9B-Q4_K_M` | 37/40 | **38/40** | 30/34 | **32/34** | 427 ms | 6.0 GiB |
+
+`Bonsai-8B-Q1_0` stayed at 20/40 on v2 and answered dictated questions with the old prompt
+("hvad er hovedstaden i norge" became "Hovedstaden i Norge er Oslo."). Do not use it for cleanup.
+
+v3 (`tests/flow_benchmark_v3.json`) covers dictated requests, take-backs, words that only look
+like filler, and mixed Danish and English. The same author wrote its cases and the prompt, though
+the cases came first and the prompt was not changed after scoring. Both sets are small and typed,
+not spoken: expect worse on real speech.
+
+---
+
 ## 1. Benchmark Architecture & Methodology
 
 Two complementary benchmarks eliminate prompt-to-test leakage and synthetic bias:

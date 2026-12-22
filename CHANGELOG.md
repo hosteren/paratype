@@ -7,6 +7,8 @@ and command output may change between minor versions.
 
 - Dictating into a terminal works where Paratype has to paste (KDE and GNOME
   Wayland, and long text elsewhere): it presses Shift+Insert instead of Ctrl+V.
+- Cleanup keeps dictated questions and requests as text instead of answering them,
+  and handles more spoken corrections. Its prompt is one file, `prompts/clean.json`.
 - A Bluetooth headset returns to music mode as soon as you stop talking when
   **Keep the Bluetooth mic open** is off. It used to stay in call mode for a minute.
 

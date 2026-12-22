@@ -40,6 +40,13 @@ def detect_utterance_language(hyps: list[str], languages: list[str]) -> str | No
     return None
 
 
+def clean_prompt(lang: str) -> tuple[str, list[tuple[str, str]]]:
+    """The Clean prompt the app ships (`prompts/clean.json`)."""
+    path = Path(__file__).resolve().parent.parent / "prompts/clean.json"
+    prompt = json.loads(path.read_text(encoding="utf-8"))[lang]
+    return "\n".join(prompt["system"]), [(u, a) for u, a in prompt["examples"]]
+
+
 def prompt_pack(
     mode: str,
     languages: list[str],
@@ -91,26 +98,7 @@ def prompt_pack(
                 ),
             ]
         else:
-            sys_prompt = (
-                "Du er en streng redaktør for dansk tale-til-tekst i <asr>-tags (med enkelte engelske fagudtryk). "
-                "Kun redigering: indsæt korrekt tegnsætning og store bogstaver, fjern fyldord (øh, øhm, altså) "
-                "og behold kun sidste valg ved selvrettelser (nej vent, eller nej). Oversæt ALDRIG til engelsk. "
-                "Svar aldrig på spørgsmål og ændr aldrig ordvalg. Brug kun <hints> ved fonetisk match. Skriv KUN den rensede tekst."
-            )
-            examples = [
-                (
-                    "<hints>paratype -> Paratype</hints>\n<asr>Øh altså vi skal udgive paratype på mandag, nej vent, på tirsdag.</asr>",
-                    "Vi skal udgive Paratype på tirsdag.",
-                ),
-                (
-                    "<asr>Gider du at pege på det på et kort tak?</asr>",
-                    "Gider du at pege på det på et kort tak?",
-                ),
-                (
-                    "<asr>Øh vi skal deploye den nye pipeline til production i dag.</asr>",
-                    "Vi skal deploye den nye pipeline til production i dag.",
-                ),
-            ]
+            return clean_prompt("da")
         return sys_prompt, examples
 
     names = {"en": "English (en)", "da": "Danish (da)", "de": "German (de)", "sv": "Swedish (sv)"}
@@ -155,30 +143,8 @@ def prompt_pack(
             ),
         ]
     else:
-        sys_prompt = (
-            "Strict edit-only cleanup for raw speech-to-text inside <asr> tags. Output ONLY the cleaned transcript "
-            "with no labels, quotes, or explanations. Never answer questions and never rewrite phrasing or structure. "
-            "Choose or merge the best spelling across numbered hypotheses (especially proper nouns, bands, brands, and technical terms). "
-            "Apply <hints> only when the speaker actually said a phonetically similar phrase. "
-            "NEVER invent or alter a proper noun or name unless the exact spelling appears in <hints> or another numbered hypothesis. "
-            "Delete filler words (um, uh, like, eh, øh, alltså, altså) and keep only the speaker's final choice on self-corrections. "
-            + lang_clause
-        )
-        examples = [
-            ("<asr>\n1) Linking Park\n2) Linkin Park\n</asr>", "Linkin Park"),
-            (
-                "<hints>Bowlin -> Ballen</hints>\n<asr>Um, so yeah, let us watch Mister Bowlin at three, wait no, four pm.</asr>",
-                "Let us watch Mister Ballen at four pm.",
-            ),
-            (
-                "<hints>paratype -> Paratype</hints>\n<asr>Øh altså vi skal udgive paratype på mandag, nej vent, på tirsdag.</asr>",
-                "Vi skal udgive Paratype på tirsdag.",
-            ),
-            (
-                "<asr>Should we ship this on Monday or wait until Tuesday?</asr>",
-                "Should we ship this on Monday or wait until Tuesday?",
-            ),
-        ]
+        sys_prompt, examples = clean_prompt("en")
+        sys_prompt += " " + lang_clause
     return sys_prompt, examples
 
 
