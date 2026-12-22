@@ -20,6 +20,12 @@ and command output may change between minor versions.
   pictures of every theme, and rarely used options under Advanced.
 - **Prompts** can be read, changed and tried out in Settings. Your changes live in
   `~/.config/paratype/prompts.toml`; what you leave alone follows new versions.
+- **Cloud models** for speech and cleanup: choose a provider, paste a key, pick from the
+  models it offers, and test it. Works with models that always think.
+- If the chosen microphone is not connected, the bar names the one used instead. With a
+  Bluetooth headset that is switched off, dictation now falls back to the default microphone
+  instead of failing, and saving Settings no longer forgets the missing one.
+- When cleanup on a server fails, the bar says why.
 - Models leave memory after 10 minutes without a dictation and load again while you
   speak. Change it in Settings → Advanced, or set `unload_after_mins` to `0`.
 - Ternary Bonsai 4B and 9B run several times faster on Vulkan.

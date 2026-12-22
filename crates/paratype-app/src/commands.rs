@@ -118,6 +118,12 @@ pub fn doctor(args: &[String]) -> i32 {
         "model_path": cfg.model_path,
         "model_found": model_found,
         "audio_sent_to": (cfg.stt.provider == SttProvider::Api).then_some(&cfg.stt.url),
+        "text_sent_to": crate::text_leaves(&cfg, Path::new(&cfg.flow_model_path).is_file())
+            .then_some(&cfg.flow.endpoint),
+        "microphone_missing": (!cfg.audio_device.is_empty())
+            .then(|| crate::mic_instead_of(&cfg.audio_device, &devices))
+            .flatten()
+            .map(|_| &cfg.audio_device),
         "display_server": format!("{:?}", inject.display_server),
         "paste_tools": tools.iter().filter(|t| t.1).map(|t| t.0).collect::<Vec<_>>(),
         "keyboards_readable": keys.readable_keyboards,

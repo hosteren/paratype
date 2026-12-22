@@ -4,11 +4,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+
 use thiserror::Error;
 
+pub mod cloud;
 pub mod guardrails;
 pub mod phonetic;
 pub mod prompts;
@@ -21,7 +21,8 @@ pub use guardrails::{
 pub use phonetic::{double_metaphone, retrieve_phonetic_hints, PhoneticHint};
 pub use prompts::PromptSet;
 pub use remote::{
-    api_url, is_cleartext_remote, resolve_api_key, transcribe_via_api, SttConfig, SttProvider,
+    api_url, is_cleartext_remote, leaves_this_machine, resolve_api_key, transcribe_via_api,
+    SttConfig, SttProvider,
 };
 
 #[derive(Debug, Error)]
@@ -34,6 +35,9 @@ pub enum InjectError {
     CommandFailed(String),
     #[error("http error: {0}")]
     Http(String),
+    /// Already in words a person can act on.
+    #[error("{0}")]
+    Server(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +178,8 @@ pub struct FlowOutcome {
     pub cleaned: bool,
     pub elapsed_ms: f64,
     pub fallback_reason: Option<String>,
+    /// The server could not be used, in words for the person dictating.
+    pub problem: Option<String>,
 }
 
 pub fn detect_display_server() -> DisplayServer {
@@ -672,6 +678,7 @@ pub fn clean_hypotheses_with_http_fail_open(
             cleaned: false,
             elapsed_ms: 0.0,
             fallback_reason: None,
+            problem: None,
         };
     }
 
@@ -689,6 +696,7 @@ pub fn clean_hypotheses_with_http_fail_open(
             cleaned: false,
             elapsed_ms: 0.0,
             fallback_reason: Some("fast_path_bypass".to_string()),
+            problem: None,
         };
     }
 
@@ -697,7 +705,7 @@ pub fn clean_hypotheses_with_http_fail_open(
     let max_tokens = compute_flow_max_tokens(cfg, &fallback);
 
     let t0 = Instant::now();
-    match call_flow_endpoint(cfg, &pack, &user_prompt, max_tokens) {
+    match cloud::chat(cfg, &pack, &user_prompt, max_tokens) {
         Ok(raw_llm) => {
             let decision = verify_llm_output(&hyp_refs, &raw_llm, cfg.mode);
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -710,6 +718,7 @@ pub fn clean_hypotheses_with_http_fail_open(
                 } else {
                     Some(decision.reason.to_string())
                 },
+                problem: None,
             }
         }
         Err(err) => FlowOutcome {
@@ -717,6 +726,7 @@ pub fn clean_hypotheses_with_http_fail_open(
             cleaned: false,
             elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
             fallback_reason: Some(err.to_string()),
+            problem: Some(err.to_string()),
         },
     }
 }
@@ -728,63 +738,7 @@ pub fn ask_server(
     user_prompt: &str,
     max_tokens: usize,
 ) -> Result<String, InjectError> {
-    call_flow_endpoint(cfg, pack, user_prompt, max_tokens)
-}
-
-fn call_flow_endpoint(
-    cfg: &FlowConfig,
-    pack: &FlowPromptPack,
-    user_prompt: &str,
-    max_tokens: usize,
-) -> Result<String, InjectError> {
-    let url = api_url(&cfg.endpoint, "chat/completions");
-    let client = Client::builder()
-        .timeout(Duration::from_millis(cfg.timeout_ms.max(300)))
-        .build()
-        .map_err(|e| InjectError::Http(e.to_string()))?;
-
-    let mut messages = vec![json!({ "role": "system", "content": pack.system })];
-    for (u, a) in &pack.examples {
-        messages.push(json!({ "role": "user", "content": u }));
-        messages.push(json!({ "role": "assistant", "content": a }));
-    }
-    messages.push(json!({ "role": "user", "content": user_prompt }));
-
-    let payload = json!({
-        "model": cfg.model,
-        "temperature": 0.0,
-        "min_p": 0.0,
-        "max_tokens": max_tokens,
-        "chat_template_kwargs": { "enable_thinking": false },
-        "messages": messages,
-    });
-
-    let key = resolve_api_key(&cfg.api_key, &cfg.api_key_env);
-    let send = |body: &serde_json::Value| {
-        let mut req = client.post(&url).json(body);
-        if let Some(k) = &key {
-            req = req.bearer_auth(k);
-        }
-        req.send().map_err(|e| InjectError::Http(e.to_string()))
-    };
-
-    let mut resp = send(&payload)?;
-    if matches!(resp.status().as_u16(), 400 | 422) {
-        // llama.cpp extensions are rejected by stricter OpenAI-compatible APIs.
-        resp = send(&json!({
-            "model": cfg.model,
-            "max_completion_tokens": max_tokens,
-            "messages": payload["messages"],
-        }))?;
-    }
-    if !resp.status().is_success() {
-        return Err(InjectError::Http(format!("status {}", resp.status())));
-    }
-    let body: serde_json::Value = resp.json().map_err(|e| InjectError::Http(e.to_string()))?;
-    let content = body["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or_default();
-    Ok(content.to_string())
+    cloud::chat(cfg, pack, user_prompt, max_tokens)
 }
 
 pub fn encode_wav_pcm16(samples: &[f32], sample_rate: u32) -> Vec<u8> {

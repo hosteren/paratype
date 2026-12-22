@@ -201,6 +201,7 @@ pub(crate) fn run_pipeline(
         .unwrap_or(raw_asr.as_str())
         .to_string();
 
+    let mut problem = None;
     let (cleaned_text, flow_ms) = if cfg.flow.mode == CleanupMode::Off {
         (alias_fallback, 0.0)
     } else {
@@ -259,6 +260,7 @@ pub(crate) fn run_pipeline(
                 "[paratype] flow=http cleaned={} ms={:.1} fallback={:?}",
                 flow_res.cleaned, flow_res.elapsed_ms, flow_res.fallback_reason
             );
+            problem = flow_res.problem;
             (flow_res.text, flow_res.elapsed_ms)
         }
     };
@@ -287,6 +289,7 @@ pub(crate) fn run_pipeline(
                 stt_ms,
                 flow_ms,
                 backend: backend.to_string(),
+                problem,
             });
         }
         Err(err) => {

@@ -58,11 +58,34 @@ pub fn resolve_api_key(api_key: &str, api_key_env: &str) -> Option<String> {
         .find(|k| !k.is_empty())
 }
 
-/// `base` + `/v1/` + `path`, tolerating a base that already ends in `/v1`.
+/// `base` + `/v1/` + `path`. A base that already names a version (`/v1`, or Google's
+/// `/v1beta/openai`) is used as it is.
 pub fn api_url(base: &str, path: &str) -> String {
     let base = base.trim().trim_end_matches('/');
-    let base = base.strip_suffix("/v1").unwrap_or(base);
-    format!("{base}/v1/{path}")
+    let after_host = base.split_once("://").map_or(base, |(_, rest)| rest);
+    let versioned = after_host.split('/').skip(1).any(|part| {
+        part.strip_prefix('v')
+            .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+    });
+    if versioned {
+        format!("{base}/{path}")
+    } else {
+        format!("{base}/v1/{path}")
+    }
+}
+
+/// True unless the address is certainly this computer.
+pub fn leaves_this_machine(url: &str) -> bool {
+    !reqwest::Url::parse(url.trim()).is_ok_and(|url| is_this_machine(&url))
+}
+
+fn is_this_machine(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// True when audio or text would cross the network unencrypted.
@@ -72,15 +95,7 @@ pub fn is_cleartext_remote(url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(url.trim()) else {
         return false;
     };
-    if url.scheme() != "http" {
-        return false;
-    }
-    let host = url.host_str().unwrap_or_default();
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    !(host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback()))
+    url.scheme() == "http" && !is_this_machine(&url)
 }
 
 pub fn transcribe_via_api(
@@ -110,9 +125,9 @@ pub fn transcribe_via_api(
     if let Some(key) = resolve_api_key(&cfg.api_key, &cfg.api_key_env) {
         req = req.bearer_auth(key);
     }
-    let resp = req.send().map_err(|e| InjectError::Http(e.to_string()))?;
+    let resp = req.send().map_err(|e| crate::cloud::unreachable(&e))?;
     if !resp.status().is_success() {
-        return Err(InjectError::Http(format!("voice API {}", resp.status())));
+        return Err(crate::cloud::refused(resp.status().as_u16()));
     }
     let body: serde_json::Value = resp.json().map_err(|e| InjectError::Http(e.to_string()))?;
     body["text"]

@@ -10,6 +10,7 @@ mod pipeline;
 mod prompts_page;
 mod recordings;
 mod score;
+mod server_rows;
 mod settings;
 mod sleeper;
 mod theme;
@@ -31,7 +32,8 @@ use gtk4::{
 };
 use paratype_audio::{
     is_bluetooth_source, list_input_devices, passes_noise_gate, resolve_default_source_id,
-    AudioRecorder, BluetoothHfpProfile, CapturedAudio, WarmBluetoothMic, METER_BARS,
+    AudioDeviceInfo, AudioRecorder, BluetoothHfpProfile, CapturedAudio, WarmBluetoothMic,
+    METER_BARS,
 };
 use paratype_core_sys::{CoreError, Engine, FlowEngine, TranscribeOutput};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
@@ -39,7 +41,7 @@ use paratype_inject::{
     apply_exact_aliases, ask_server, build_whisper_initial_prompt,
     clean_hypotheses_with_http_fail_open, collapse_loop, compute_flow_max_tokens,
     copy_to_clipboard, diagnose_inject, encode_wav_pcm16, format_flow_user_prompt, inject_text,
-    is_cleartext_remote, learn_correction, log_text, retrieve_phonetic_hints,
+    is_cleartext_remote, learn_correction, leaves_this_machine, log_text, retrieve_phonetic_hints,
     should_skip_llm_fast_path_with_limit, strip_thinking_blocks, transcribe_via_api,
     verify_llm_output, CleanupMode, FlowBackend, FlowConfig, FlowPromptPack, GuardrailDecision,
     PhoneticHint, SttProvider,
@@ -52,6 +54,7 @@ use crate::config::{
 use crate::pill::{PillPhase, PillWidgets};
 pub(crate) use crate::pipeline::recognise;
 use crate::pipeline::{keep_recording, run_pipeline, spawn_worker, write_debug_wav, Job};
+use crate::server_rows::Server;
 use crate::settings::{resting_state, show_settings_window};
 use crate::sleeper::Sleeper;
 
@@ -63,7 +66,11 @@ pub(crate) enum WorkerMsg {
         stt_ms: f64,
         flow_ms: f64,
         backend: String,
+        /// Cleanup did not happen, and why.
+        problem: Option<String>,
     },
+    /// The chosen microphone is gone; this one is being used.
+    MicInstead(String),
     ModelSwitched {
         profile_idx: usize,
         profile_name: String,
@@ -92,6 +99,8 @@ pub(crate) struct RuntimeState {
     pub(crate) engine: Option<Arc<Sleeper<Engine>>>,
     pub(crate) flow_engine: Option<Arc<Sleeper<FlowEngine>>>,
     pub(crate) recording: bool,
+    /// The microphone in use when it is not the chosen one.
+    pub(crate) mic_instead: Option<String>,
     pub(crate) last_preview_poll: Instant,
     pub(crate) last_raw_asr: String,
     pub(crate) last_final_text: String,
@@ -128,6 +137,53 @@ fn resolve_toggle(event: HotkeyEvent, recording: bool) -> HotkeyEvent {
         HotkeyEvent::ToggleRecording => HotkeyEvent::StartRecording,
         other => other,
     }
+}
+
+/// What the bar says while recording. Another microphone than the chosen one is worth
+/// knowing for as long as it listens.
+fn listening(mic_instead: Option<&str>) -> String {
+    match mic_instead {
+        Some(mic) => format!("● Chosen mic missing · using {}", clip_chars(mic, 28)),
+        None => "● Listening…".to_string(),
+    }
+}
+
+/// The name of the microphone that is used when `chosen` is not there.
+pub(crate) fn mic_instead_of(chosen: &str, devices: &[AudioDeviceInfo]) -> Option<String> {
+    if devices.iter().any(|d| d.id == chosen || d.name == chosen) {
+        return None;
+    }
+    let default = devices.iter().find(|d| d.is_default);
+    Some(default.map_or_else(|| "the system default".to_string(), |d| d.name.clone()))
+}
+
+/// Records with the system's microphone after the chosen headset did not answer.
+fn start_fallback(st: &mut RuntimeState) -> bool {
+    // Another headset would need the same slow switch that just failed.
+    if resolve_default_source_id().is_some_and(|id| is_bluetooth_source(&id)) {
+        return false;
+    }
+    let Ok(recorder) = AudioRecorder::start(None) else {
+        return false;
+    };
+    let devices = list_input_devices().unwrap_or_default();
+    let mic = mic_instead_of("", &devices).unwrap_or_default();
+    eprintln!("[paratype] chosen microphone missing; recording with {mic:?}");
+    st.recorder = Some(recorder);
+    st.mic_instead = Some(mic);
+    st.recording = true;
+    st.last_preview_poll = Instant::now();
+    true
+}
+
+/// True when this dictation's words, not its sound, will go to another machine.
+pub(crate) fn text_leaves(cfg: &AppConfig, has_local_model: bool) -> bool {
+    let server = match cfg.flow.backend {
+        FlowBackend::Http => true,
+        FlowBackend::Auto => !has_local_model,
+        FlowBackend::InProcess => false,
+    };
+    cfg.flow.mode != CleanupMode::Off && server && leaves_this_machine(&cfg.flow.endpoint)
 }
 
 fn over_limit(active_secs: f32, max_record_secs: u32) -> bool {
@@ -486,6 +542,7 @@ fn build_ui(app: &Application) {
                         continue;
                     }
                     wake_models(&st);
+                    st.mic_instead = None;
                     let preferred = if st.cfg.audio_device.is_empty() {
                         None
                     } else {
@@ -545,6 +602,17 @@ fn build_ui(app: &Application) {
                             st.last_preview_poll = Instant::now();
                             pill_tick.set_preview(style, &prefix, None, true);
                             pill_tick.set_state(PillPhase::Recording, "● Listening…", "0.0 s");
+                            // The sound system quietly picks another microphone when the
+                            // chosen one is gone. Checked after the start, not to delay it.
+                            if let Some(chosen) = preferred {
+                                let tx = work_tx.clone();
+                                thread::spawn(move || {
+                                    let devices = list_input_devices().unwrap_or_default();
+                                    if let Some(mic) = mic_instead_of(&chosen, &devices) {
+                                        let _ = tx.send(WorkerMsg::MicInstead(mic));
+                                    }
+                                });
+                            }
                         }
                         Err(err) => {
                             eprintln!("[paratype] mic error: {err}");
@@ -645,6 +713,8 @@ fn build_ui(app: &Application) {
                             // Say so whenever the audio leaves this machine.
                             let status = if cfg_snap.stt.provider == SttProvider::Api {
                                 "● Sending to server…"
+                            } else if text_leaves(&cfg_snap, flow_snap.is_some()) {
+                                "● Sending text to server…"
                             } else {
                                 "● Transcribing…"
                             };
@@ -705,7 +775,7 @@ fn build_ui(app: &Application) {
                     }
                     pill_tick.set_state(
                         PillPhase::Recording,
-                        "● Listening…",
+                        &listening(st.mic_instead.as_deref()),
                         &format!("{:.1} s", snap.active_secs),
                     );
                     if live_enabled
@@ -786,6 +856,7 @@ fn build_ui(app: &Application) {
                     stt_ms,
                     flow_ms,
                     backend,
+                    problem,
                 } => {
                     {
                         let mut st_mut = state_tick.borrow_mut();
@@ -806,9 +877,19 @@ fn build_ui(app: &Application) {
                         &ms_tag,
                     );
                     // A successful paste needs no popup. Clipboard-only does.
-                    if backend != "wl-copy" {
+                    if let Some(problem) = problem {
+                        pill_tick.set_state(
+                            PillPhase::Done,
+                            &format!("⚠ Typed without cleanup: {}", clip_chars(&problem, 48)),
+                            &ms_tag,
+                        );
+                    } else if backend != "wl-copy" {
                         pill_tick.hide_status();
                     }
+                }
+                WorkerMsg::MicInstead(mic) => {
+                    eprintln!("[paratype] chosen microphone missing; recording with {mic:?}");
+                    state_tick.borrow_mut().mic_instead = Some(mic);
                 }
                 WorkerMsg::ModelSwitched {
                     profile_idx,
@@ -916,7 +997,7 @@ fn build_ui(app: &Application) {
                             if st_mut.bt_pending_capture {
                                 st_mut.bt_pending_capture = false;
                                 st_mut.recording = false;
-                                was_pending = true;
+                                was_pending = !start_fallback(&mut st_mut);
                             }
                         }
                         eprintln!("[paratype] bluetooth warm error ({device_id}): {err}");
@@ -1080,6 +1161,43 @@ mod tests {
         assert_eq!(resolve_toggle(toggle, true), HotkeyEvent::StopRecording);
         let stop = HotkeyEvent::StopRecording;
         assert_eq!(resolve_toggle(stop, false), stop);
+    }
+
+    #[test]
+    fn a_missing_microphone_is_named_only_when_missing() {
+        let mic = |id: &str, name: &str, is_default| AudioDeviceInfo {
+            id: id.into(),
+            name: name.into(),
+            is_default,
+        };
+        let devices = [
+            mic("usb-1", "Desk mic", true),
+            mic("bt-1", "Headset", false),
+        ];
+        assert_eq!(mic_instead_of("bt-1", &devices), None);
+        assert_eq!(mic_instead_of("Headset", &devices), None);
+        assert_eq!(
+            mic_instead_of("gone", &devices).as_deref(),
+            Some("Desk mic")
+        );
+        assert!(listening(Some("Desk mic")).contains("using Desk mic"));
+    }
+
+    #[test]
+    fn text_is_announced_when_it_leaves() {
+        let mut cfg = AppConfig::default();
+        cfg.flow.mode = CleanupMode::Clean;
+        cfg.flow.backend = FlowBackend::Http;
+        assert!(
+            !text_leaves(&cfg, true),
+            "the default address is this machine"
+        );
+        cfg.flow.endpoint = "https://api.mistral.ai/v1".into();
+        assert!(text_leaves(&cfg, true));
+        cfg.flow.backend = FlowBackend::Auto;
+        assert!(!text_leaves(&cfg, true) && text_leaves(&cfg, false));
+        cfg.flow.mode = CleanupMode::Off;
+        assert!(!text_leaves(&cfg, false));
     }
 
     #[test]

@@ -54,6 +54,15 @@ pub(crate) fn show_settings_window(
             selected_mic = (mic_ids.len() - 1) as u32;
         }
     }
+    if selected_mic == 0 && !cfg.audio_device.is_empty() {
+        // Still the choice: saving other settings must not forget it.
+        mic_labels.push(format!(
+            "{} (not connected)",
+            clip_chars(&cfg.audio_device, 30)
+        ));
+        mic_ids.push(cfg.audio_device.clone());
+        selected_mic = (mic_ids.len() - 1) as u32;
+    }
     let mic_label_refs: Vec<&str> = mic_labels.iter().map(String::as_str).collect();
     let mic_dropdown = DropDown::from_strings(&mic_label_refs);
     mic_dropdown.set_selected(selected_mic);
@@ -165,7 +174,8 @@ pub(crate) fn show_settings_window(
     // --- Speech: where recognition happens ---
     let speech = page(&stack, "speech", "Speech");
     let speech_card = card(&speech, "Turning speech into words");
-    let provider_dropdown = DropDown::from_strings(&["On this computer", "A voice server"]);
+    let provider_dropdown =
+        DropDown::from_strings(&["On this computer", "In the cloud or on a server"]);
     provider_dropdown.set_selected(match cfg.stt.provider {
         SttProvider::Local => 0,
         SttProvider::Api => 1,
@@ -173,7 +183,7 @@ pub(crate) fn show_settings_window(
     row(
         &speech_card,
         "Where",
-        "On this computer: your voice never leaves it. A voice server: every recording is sent there.",
+        "On this computer: your voice never leaves it. Otherwise every recording is sent to the provider you choose.",
         &provider_dropdown,
     );
     let local_box = make_group(&speech_card);
@@ -193,29 +203,15 @@ pub(crate) fn show_settings_window(
         &prof_dropdown,
     );
     let api_box = make_group(&speech_card);
-    let api_url_entry = entry_row(
+    let stt_server = server_rows::build(
         &api_box,
-        "Server address",
-        "Any server that speaks the OpenAI audio format.",
-        &cfg.stt.url,
-    );
-    let api_model_entry = entry_row(
-        &api_box,
-        "Model name",
-        "As the server calls it.",
-        &cfg.stt.model,
-    );
-    let api_key_entry = secret_row(
-        &api_box,
-        "API key",
-        "Saved in your settings file, which only you can read.",
-        &cfg.stt.api_key,
-    );
-    let api_key_env_entry = entry_row(
-        &api_box,
-        "Or: key from a variable",
-        "The name of an environment variable that holds the key. It wins over the field above.",
-        &cfg.stt.api_key_env,
+        Server {
+            url: cfg.stt.url.clone(),
+            model: cfg.stt.model.clone(),
+            key: cfg.stt.api_key.clone(),
+            key_env: cfg.stt.api_key_env.clone(),
+        },
+        true,
     );
     show_when(&provider_dropdown, &local_box, |i| i == 0);
     show_when(&provider_dropdown, &api_box, |i| i == 1);
@@ -238,8 +234,11 @@ pub(crate) fn show_settings_window(
         &flow_mode_dropdown,
     );
     let cleanup_box = make_group(&clean_card);
-    let flow_backend_dropdown =
-        DropDown::from_strings(&["Automatic", "On this computer", "On a server"]);
+    let flow_backend_dropdown = DropDown::from_strings(&[
+        "Automatic",
+        "On this computer",
+        "In the cloud or on a server",
+    ]);
     flow_backend_dropdown.set_selected(match cfg.flow.backend {
         FlowBackend::Auto => 0,
         FlowBackend::InProcess => 1,
@@ -282,24 +281,59 @@ pub(crate) fn show_settings_window(
         flow_model_dropdown.connect_selected_notify(show);
     }
     let server_box = make_group(&cleanup_box);
-    let flow_endpoint_entry = entry_row(
+    let flow_server = server_rows::build(
         &server_box,
-        "Server address",
-        "Any server that speaks the OpenAI chat format, such as llama-server or Ollama.",
-        &cfg.flow.endpoint,
+        Server {
+            url: cfg.flow.endpoint.clone(),
+            model: cfg.flow.model.clone(),
+            key: cfg.flow.api_key.clone(),
+            key_env: cfg.flow.api_key_env.clone(),
+        },
+        false,
     );
-    let flow_model_name_entry = entry_row(
-        &server_box,
-        "Model name",
-        "As the server calls it.",
-        &cfg.flow.model,
-    );
-    let flow_key_entry = secret_row(
-        &server_box,
-        "API key",
-        "Leave empty if the server needs none.",
-        &cfg.flow.api_key,
-    );
+    let test = Button::with_label("Test it");
+    test.add_css_class("paratype-icon-btn");
+    test.set_halign(gtk4::Align::End);
+    test.set_tooltip_text(Some("Sends one made-up sentence to the server above."));
+    server_box.append(&test);
+    let test_result = note(&server_box, "");
+    {
+        let test_result = test_result.clone();
+        flow_server.on_change(move || test_result.set_text(""));
+    }
+    {
+        let (server, cfg) = (Rc::clone(&flow_server), cfg.flow.clone());
+        test.connect_clicked(move |test| {
+            let mut trial = cfg.clone();
+            server.read().put_in(&mut trial);
+            trial.mode = CleanupMode::Clean;
+            trial.fast_path_bypass = false;
+            test.set_sensitive(false);
+            test_result.set_text("Sending…");
+            let (test, result) = (test.clone(), test_result.clone());
+            gtk4::glib::spawn_future_local(async move {
+                let said = "um so let's meet at three no wait four";
+                let done = gio::spawn_blocking(move || {
+                    clean_hypotheses_with_http_fail_open(&trial, &[said], &[])
+                })
+                .await;
+                test.set_sensitive(true);
+                result.set_text(&match done {
+                    Ok(out) if out.cleaned => {
+                        format!(
+                            "\u{201c}{said}\u{201d} became \u{201c}{}\u{201d} in {:.0} ms.",
+                            out.text, out.elapsed_ms
+                        )
+                    }
+                    Ok(out) => format!(
+                        "It did not work: {}.",
+                        out.fallback_reason.unwrap_or_default()
+                    ),
+                    Err(_) => "Something went wrong.".to_string(),
+                });
+            });
+        });
+    }
     show_when(&flow_backend_dropdown, &flow_local_box, |i| i != 2);
     show_when(&flow_backend_dropdown, &server_box, |i| i == 2);
     show_when(&flow_mode_dropdown, &cleanup_box, |i| i != 0);
@@ -732,17 +766,16 @@ pub(crate) fn show_settings_window(
             _ => FlowBackend::Auto,
         };
         next.flow_model_path = flow_model_entry.text().trim().to_string();
-        next.flow.endpoint = flow_endpoint_entry.text().trim().to_string();
-        next.flow.api_key = flow_key_entry.text().trim().to_string();
-        next.flow.model = flow_model_name_entry.text().trim().to_string();
+        flow_server.read().put_in(&mut next.flow);
         next.stt.provider = match provider_dropdown.selected() {
             1 => SttProvider::Api,
             _ => SttProvider::Local,
         };
-        next.stt.url = api_url_entry.text().trim().to_string();
-        next.stt.model = api_model_entry.text().trim().to_string();
-        next.stt.api_key = api_key_entry.text().trim().to_string();
-        next.stt.api_key_env = api_key_env_entry.text().trim().to_string();
+        let server = stt_server.read();
+        next.stt.url = server.url;
+        next.stt.model = server.model;
+        next.stt.api_key = server.key;
+        next.stt.api_key_env = server.key_env;
         warn_cleartext(&next);
         next.flow.vocabulary = vocab_entry
             .text()
@@ -895,6 +928,7 @@ pub(crate) fn resting_state(cfg: AppConfig) -> RuntimeState {
         engine: None,
         flow_engine: None,
         recording: false,
+        mic_instead: None,
         last_preview_poll: Instant::now(),
         last_raw_asr: String::new(),
         last_final_text: String::new(),
@@ -972,7 +1006,7 @@ pub(crate) fn card(page: &GtkBox, title: &str) -> GtkBox {
 }
 
 /// A sub-section that can be hidden as one.
-fn make_group(parent: &GtkBox) -> GtkBox {
+pub(crate) fn make_group(parent: &GtkBox) -> GtkBox {
     let group = GtkBox::new(Orientation::Vertical, 10);
     parent.append(&group);
     group
@@ -1019,13 +1053,13 @@ pub(crate) fn row(parent: &GtkBox, text: &str, tip: &str, control: &impl IsA<gtk
     parent.append(&row);
 }
 
-fn entry_row(parent: &GtkBox, text: &str, tip: &str, value: &str) -> Entry {
+pub(crate) fn entry_row(parent: &GtkBox, text: &str, tip: &str, value: &str) -> Entry {
     let entry = Entry::builder().text(value).width_chars(26).build();
     row(parent, text, tip, &entry);
     entry
 }
 
-fn secret_row(parent: &GtkBox, text: &str, tip: &str, value: &str) -> Entry {
+pub(crate) fn secret_row(parent: &GtkBox, text: &str, tip: &str, value: &str) -> Entry {
     let entry = entry_row(parent, text, tip, value);
     entry.set_visibility(false);
     entry

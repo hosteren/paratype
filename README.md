@@ -101,9 +101,29 @@ A recording stops by itself after five minutes, in case a key sticks or a toggle
 is forgotten. Change `max_record_secs` in Settings or with
 `paratype config set max_record_secs <seconds>` (`0` removes the limit).
 
-## Voice API instead of a local model
+## Cloud models
 
-In **Settings → Speech**, or in `~/.config/paratype/config.toml`:
+Everything runs on your computer unless you choose otherwise. If you do, pick a provider in
+**Settings → Speech** or **Settings → Cleanup**, paste your API key and press **Show models**:
+
+| Provider | Speech | Cleanup |
+|---|:---:|:---:|
+| Anthropic | | ✓ |
+| Google Gemini | | ✓ |
+| Groq | ✓ | ✓ |
+| Mistral | ✓ | ✓ |
+| OpenAI | ✓ | ✓ |
+| OpenRouter | | ✓ |
+| Any server that speaks the OpenAI format | ✓ | ✓ |
+
+The bar says so whenever your voice or text leaves the computer. If cleanup in the cloud
+fails, your words are typed as they were heard and the bar tells you why. These services
+charge your account, and a chat subscription does not include them. The key is saved in your
+settings file (readable only by you), or name an environment variable that holds it.
+
+## Voice API in the settings file
+
+In in `~/.config/paratype/config.toml`:
 
 ```toml
 [stt]
@@ -115,7 +135,7 @@ api_key_env = "OPENAI_API_KEY"      # or api_key = "..." (the file is mode 0600)
 
 Your audio is then sent to that URL. There is no silent fallback between local and remote. Use `https://` for anything that is not on your own machine.
 
-## Flow cleanup
+## Cleanup
 
 Choose a mode (Clean, Concise or Code) in Settings. Run a local model in-process:
 

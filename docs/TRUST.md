@@ -10,8 +10,9 @@ account and no update check.
 
 | Connects when | To | Sends |
 |---|---|---|
-| you choose a voice API (**off** by default) | the URL you entered | your audio |
-| you turn cleanup on **and** use the HTTP backend, or "auto" with no local model loaded | the endpoint you entered (default: this machine, port 8080) | your text |
+| you choose a cloud provider or server for speech (**off** by default) | that provider | your audio |
+| you choose a cloud provider or server for cleanup, or "Automatic" with no local model | that provider (default: this machine, port 8080) | your text, your word list where it fits, and the prompt |
+| you press **Show models** or **Test it** in Settings | the provider on screen | your API key; one made-up sentence |
 | you run `scripts/setup-models.sh` | huggingface.co, pinned versions, checksums verified | nothing of yours |
 | you build from source | crates.io | nothing of yours |
 | you run the [model factory](FACTORY.md) | huggingface.co | nothing of yours |
@@ -20,8 +21,9 @@ On a machine with other accounts, "auto" can reach whatever listens on port 8080
 if you have no local cleanup model: another user could bind it and read, or add to,
 your text. Choose "On this computer" or switch cleanup off there.
 
-While audio goes to a server the HUD says **Sending to server**, and
-`paratype doctor` shows the address. Local mode never falls back to a server.
+While audio goes to a server the HUD says **Sending to server**, and **Sending text to
+server** when only text does. `paratype doctor` shows the addresses. A key is only sent to the
+provider you entered it for: choosing another one in Settings clears it. Local mode never falls back to a server.
 
 **Check it:** this runs recognition with no network at all.
 
@@ -31,7 +33,8 @@ unshare --user --map-root-user --net paratype transcribe some.wav
 
 ## Microphone
 
-Opened while you dictate. One exception: with a Bluetooth microphone and **Keep
+Opened while you dictate. If the one you chose is not connected, Paratype uses the system's
+default and the bar names it for as long as it listens. One exception: with a Bluetooth microphone and **Keep
 the Bluetooth mic open** on, the first dictation switches the headset to call
 mode and it stays open until a minute of silence.
 
