@@ -180,7 +180,13 @@ If CVSD wins, choose it in **Settings → Advanced → Bluetooth call codec**. P
 
 ### Music pauses or sounds worse while dictating
 
-Classic Bluetooth cannot play high-quality sound and use the headset's microphone at the same time. To keep the music untouched, choose another microphone in **Settings → General → Microphone**; the headset then never leaves music mode.
+Paratype pauses music and video while you dictate and continues what was playing. Turn that
+off in **Settings → General → Music and video**.
+
+Classic Bluetooth cannot play high-quality sound and use the headset's microphone at the same
+time, so with a headset's own microphone the sound always stops for a moment. To keep the
+music untouched, turn the pause off and choose another microphone; the headset then never
+leaves music mode.
 
 ### A popup each time the headset switches
 

@@ -5,6 +5,7 @@ mod commands;
 mod config;
 mod look_page;
 mod maker;
+mod media;
 mod pill;
 mod pipeline;
 mod prompts_page;
@@ -51,6 +52,7 @@ use crate::config::{
     config_path, discover_flow_models, flair_css_path, load, prompts_path, save, save_prompts,
     AppConfig, PillPosition, PreviewSize, PreviewStyle, ThemeMode,
 };
+use crate::media::Media;
 use crate::pill::{PillPhase, PillWidgets};
 pub(crate) use crate::pipeline::recognise;
 use crate::pipeline::{keep_recording, run_pipeline, spawn_worker, write_debug_wav, Job};
@@ -120,8 +122,15 @@ pub(crate) fn effective_bt_device_id(audio_device: &str) -> Option<String> {
     }
 }
 
-fn spawn_bt_warm(tx: mpsc::Sender<WorkerMsg>, device_id: String, hfp_profile: BluetoothHfpProfile) {
+fn spawn_bt_warm(
+    tx: mpsc::Sender<WorkerMsg>,
+    device_id: String,
+    hfp_profile: BluetoothHfpProfile,
+    hushed: mpsc::Receiver<()>,
+) {
     thread::spawn(move || {
+        // Players must be paused before their output disappears.
+        let _ = hushed.recv_timeout(Duration::from_millis(400));
         let res = WarmBluetoothMic::open(&device_id, hfp_profile).map_err(|e| e.to_string());
         let _ = tx.send(WorkerMsg::BluetoothMicReady {
             device_id,
@@ -525,9 +534,18 @@ fn build_ui(app: &Application) {
 
     let pill_tick = Rc::clone(&pill);
     let state_tick = Rc::clone(&state);
+    let media = Rc::new(Media::new());
+    let media_at_exit = Rc::clone(&media);
+    app.connect_shutdown(move |_| media_at_exit.finish());
+    let busy = Cell::new(false);
     gtk4::glib::timeout_add_local(Duration::from_millis(35), move || {
         let _keep = &_hk_handle;
         let now_recording = state_tick.borrow().recording;
+        // A headset that is still switching gets to finish first.
+        let now_busy = now_recording || state_tick.borrow().bt_warming;
+        if busy.replace(now_busy) && !now_busy {
+            media.resume();
+        }
         if remote_recording.replace(now_recording) != now_recording {
             recording_state.set_state(&now_recording.to_variant());
         }
@@ -542,6 +560,8 @@ fn build_ui(app: &Application) {
                         continue;
                     }
                     wake_models(&st);
+                    // Set here too: a quick tap starts and stops within one tick.
+                    busy.set(true);
                     st.mic_instead = None;
                     let preferred = if st.cfg.audio_device.is_empty() {
                         None
@@ -559,6 +579,7 @@ fn build_ui(app: &Application) {
                             if let Some(bt) = st.warm_bt.as_mut() {
                                 bt.begin_capture();
                             }
+                            media.hush(st.cfg.pause_media, false);
                             eprintln!("[paratype] recording started (device={bt_dev})");
                             let style = st.cfg.preview_style;
                             let prefix = st.cfg.preview_prefix.clone();
@@ -576,7 +597,8 @@ fn build_ui(app: &Application) {
                             st.last_preview_poll = Instant::now();
                             if !st.bt_warming {
                                 st.bt_warming = true;
-                                spawn_bt_warm(work_tx.clone(), bt_dev, hfp_profile);
+                                let hushed = media.hush(st.cfg.pause_media, true);
+                                spawn_bt_warm(work_tx.clone(), bt_dev, hfp_profile, hushed);
                             }
                             pill_tick.set_state(
                                 PillPhase::Recording,
@@ -592,6 +614,7 @@ fn build_ui(app: &Application) {
                     }
                     match AudioRecorder::start(preferred.as_deref()) {
                         Ok(rec) => {
+                            media.hush(st.cfg.pause_media, false);
                             let label = rec.device_label().to_string();
                             st.recorder = Some(rec);
                             eprintln!("[paratype] recording started (device={label})");
@@ -830,7 +853,12 @@ fn build_ui(app: &Application) {
                 if expired {
                     if let Some(bt) = st.warm_bt.take() {
                         drop(st);
+                        // Leaving call mode makes the output disappear once more.
+                        let _ = media
+                            .hush(false, true)
+                            .recv_timeout(Duration::from_millis(400));
                         bt.shutdown();
+                        media.resume();
                     }
                 }
             }

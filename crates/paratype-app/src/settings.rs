@@ -157,6 +157,14 @@ pub(crate) fn show_settings_window(
     }
     lang_card.append(&lang_grid);
 
+    let media_card = card(&general, "Music and video");
+    let media_switch = switch_row(
+        &media_card,
+        "Pause while I dictate",
+        "What was playing continues when you stop talking. What you had paused stays paused.",
+        cfg.pause_media,
+    );
+
     let type_card = card(&general, "Typing");
     let space_switch = switch_row(
         &type_card,
@@ -706,6 +714,7 @@ pub(crate) fn show_settings_window(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        next.pause_media = media_switch.is_active();
         next.preserve_clipboard = clip_switch.is_active();
         next.save_recordings = record_switch.is_active();
         next.append_trailing_space = space_switch.is_active();

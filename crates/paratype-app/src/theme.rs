@@ -577,7 +577,7 @@ stacksidebar.paratype-sidebar row:focus-visible { outline: 2px solid @text ; out
 .paratype-settings-body dropdown popover row:selected { background-color: @accent; color: @accent_ink; }
 .paratype-settings-body switch { background-image: none; background-color: @chip; border: 1px solid @muted ; }
 .paratype-settings-body switch:checked { background-color: @accent; border-color: @accent; }
-.paratype-settings-body switch > slider { background-image: none; background-color: @text; border-color: transparent; }
+.paratype-settings-body switch > slider { background-image: none; min-width: 22px; min-height: 22px; margin: 0; background-color: @text; border-color: transparent; }
 .paratype-settings-body switch:checked > slider { background-color: @accent_ink; }
 .paratype-settings-body checkbutton check { background-image: none; background-color: @chip; border: 1px solid @muted ; color: @accent_ink; }
 .paratype-settings-body checkbutton check:checked { background-color: @accent; border-color: @accent; }

@@ -218,6 +218,21 @@ pub fn parse_pactl_sources(raw: &str, default_source: &str) -> Vec<AudioDeviceIn
     out
 }
 
+/// The output sound goes to right now.
+pub fn default_sink() -> Option<String> {
+    let out = pactl().arg("get-default-sink").output().ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
+pub fn sink_exists(name: &str) -> bool {
+    let out = pactl().args(["list", "short", "sinks"]).output();
+    out.is_ok_and(|out| {
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.lines().any(|l| l.split('\t').nth(1) == Some(name))
+    })
+}
+
 pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
     if command_exists("pactl") {
         let default_source = pactl()

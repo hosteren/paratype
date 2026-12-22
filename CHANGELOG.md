@@ -22,6 +22,8 @@ and command output may change between minor versions.
   `~/.config/paratype/prompts.toml`; what you leave alone follows new versions.
 - **Cloud models** for speech and cleanup: choose a provider, paste a key, pick from the
   models it offers, and test it. Works with models that always think.
+- Music and video pause while you dictate and continue afterwards, also when a Bluetooth
+  headset switches to call mode. Turn it off in Settings → General.
 - If the chosen microphone is not connected, the bar names the one used instead. With a
   Bluetooth headset that is switched off, dictation now falls back to the default microphone
   instead of failing, and saving Settings no longer forgets the missing one.

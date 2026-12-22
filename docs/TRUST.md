@@ -38,6 +38,11 @@ default and the bar names it for as long as it listens. One exception: with a Bl
 the Bluetooth mic open** on, the first dictation switches the headset to call
 mode and it stays open until a minute of silence.
 
+## Media players
+
+While you dictate, Paratype asks the players on your desktop whether they are playing, and
+tells them to pause and continue. It does not read what is playing.
+
 ## Keyboard
 
 - The built-in hold-to-talk hotkey reads `/dev/input`, which means the `input`
