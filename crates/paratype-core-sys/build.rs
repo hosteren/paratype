@@ -19,7 +19,13 @@ fn main() {
         "cargo:rerun-if-changed={}",
         core_dir.join("include/paratype_core.h").display()
     );
-    for dir in ["src", "parakeet", "bonsai", "whisper"] {
+    for dir in [
+        "src",
+        "parakeet",
+        "bonsai",
+        "whisper",
+        "third_party/ggml/src",
+    ] {
         println!("cargo:rerun-if-changed={}", core_dir.join(dir).display());
     }
 

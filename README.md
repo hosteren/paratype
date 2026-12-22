@@ -54,6 +54,9 @@ scripts/install.sh --autostart      # also start it when you log in (options com
 scripts/setup-models.sh --starter   # ~740 MB, checksum verified
 ```
 
+After changing the code or pulling a new version, `scripts/rebuild.sh` builds and installs it
+again and restarts Paratype if it was running.
+
 ### 3. Choose how to start dictating
 
 **A desktop shortcut (least access).** Start `paratype`, then bind a shortcut to
