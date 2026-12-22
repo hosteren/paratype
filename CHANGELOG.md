@@ -3,6 +3,13 @@
 Versions follow [semantic versioning](https://semver.org). Before 1.0, settings
 and command output may change between minor versions.
 
+## Unreleased
+
+- Dictating into a terminal works where Paratype has to paste (KDE and GNOME
+  Wayland, and long text elsewhere): it presses Shift+Insert instead of Ctrl+V.
+- A Bluetooth headset returns to music mode as soon as you stop talking when
+  **Keep the Bluetooth mic open** is off. It used to stay in call mode for a minute.
+
 ## 0.1.0 - 2026-12-15
 
 Security: a scan of the code before release found 19 issues, now fixed except

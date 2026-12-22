@@ -581,9 +581,17 @@ fn build_ui(app: &Application) {
                     let stop_res = if let Some(rec) = st.recorder.take() {
                         drop(st);
                         rec.stop()
-                    } else if let Some(bt) = st.warm_bt.as_mut() {
+                    } else if let Some(mut bt) = st.warm_bt.take() {
                         let res = bt.end_capture();
-                        drop(st);
+                        if cfg_snap.bluetooth_keep_warm {
+                            st.warm_bt = Some(bt);
+                            drop(st);
+                        } else {
+                            // Not in the background: a quick next dictation would open the
+                            // headset while this one still switches it back.
+                            drop(st);
+                            bt.shutdown();
+                        }
                         res
                     } else {
                         continue;

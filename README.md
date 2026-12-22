@@ -145,7 +145,11 @@ Some adapter and headset pairs produce noise with mSBC, the wideband call codec.
 scripts/bt-check.sh   # records you twice, transcribes and plays back
 ```
 
-If CVSD wins, choose it in **Settings → General → Bluetooth codec** (shown when the microphone is a Bluetooth one). The choice only applies while **Keep the Bluetooth mic open between dictations** is on. Paratype only switches the headset to call mode when you press the hotkey, and back after a minute of silence.
+If CVSD wins, choose it in **Settings → General → Bluetooth codec** (shown when the microphone is a Bluetooth one). Paratype switches the headset to call mode when you press the hotkey. It switches back as soon as you stop, or after a minute without dictation while **Keep the Bluetooth mic open between dictations** is on.
+
+### Music pauses or sounds worse while dictating
+
+Classic Bluetooth cannot play high-quality sound and use the headset's microphone at the same time. To keep the music untouched, choose another microphone in **Settings → General → Microphone**; the headset then never leaves music mode.
 
 ### A popup each time the headset switches
 
@@ -175,7 +179,7 @@ Write what you really said into a clip's `.json` (`"said"`), or correct it in th
 ## Known limits
 
 - **GNOME Wayland has no layer-shell.** The HUD is an ordinary window there and can take focus.
-- **Terminals.** Where Paratype has to paste (KDE and GNOME Wayland, and long text elsewhere) it sends Ctrl+V, which most terminals do not treat as paste. To dictate into one, turn off **Restore clipboard after pasting** and press Ctrl+Shift+V.
+- **Pasting.** Where Paratype has to paste (KDE and GNOME Wayland, and long text elsewhere) it presses Shift+Insert, which works in terminals as well as ordinary windows. If you have bound that key to something else, turn off **Restore clipboard after pasting** and paste by hand.
 - The default model (Parakeet v3) gets 13.3% of words wrong on 1,577 held-out FLEURS clips: 5.9% in English, 18.6% in Danish. For Danish a Whisper model does much better; see [benchmarks](docs/BENCHMARKS.md). Ekko is experimental and currently unreliable.
 - Logs hold timings and lengths, not your words. Set `PARATYPE_LOG_TRANSCRIPTS=1` to include text while debugging.
 
