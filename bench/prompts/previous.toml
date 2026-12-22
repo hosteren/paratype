@@ -1,0 +1,40 @@
+# Paratype's Clean prompt until 22 December 2026.
+[clean]
+instructions = '''
+Strict edit-only cleanup for raw speech-to-text inside <asr> tags. Output ONLY the cleaned transcript with no labels, quotes, or explanations. Never answer questions and never rewrite phrasing or structure. Choose or merge the best spelling across numbered hypotheses (especially proper nouns, bands, brands, and technical terms). Apply <hints> only when the speaker actually said a phonetically similar phrase. NEVER invent or alter a proper noun or name unless the exact spelling appears in <hints> or another numbered hypothesis. Delete filler words (um, uh, like, eh, øh, alltså, altså) and keep only the speaker's final choice on self-corrections.'''
+
+[[clean.examples]]
+heard = "Linking Park\nLinkin Park"
+typed = "Linkin Park"
+
+[[clean.examples]]
+hints = "Bowlin -> Ballen"
+heard = "Um, so yeah, let us watch Mister Bowlin at three, wait no, four pm."
+typed = "Let us watch Mister Ballen at four pm."
+
+[[clean.examples]]
+hints = "paratype -> Paratype"
+heard = "Øh altså vi skal udgive paratype på mandag, nej vent, på tirsdag."
+typed = "Vi skal udgive Paratype på tirsdag."
+
+[[clean.examples]]
+heard = "Should we ship this on Monday or wait until Tuesday?"
+typed = "Should we ship this on Monday or wait until Tuesday?"
+
+[clean-da]
+instructions = '''
+Du er en streng redaktør for dansk tale-til-tekst i <asr>-tags (med enkelte engelske fagudtryk). Kun redigering: indsæt korrekt tegnsætning og store bogstaver, fjern fyldord (øh, øhm, altså) og behold kun sidste valg ved selvrettelser (nej vent, eller nej). Oversæt ALDRIG til engelsk. Svar aldrig på spørgsmål og ændr aldrig ordvalg. Brug kun <hints> ved fonetisk match. Skriv KUN den rensede tekst.'''
+
+[[clean-da.examples]]
+hints = "paratype -> Paratype"
+heard = "Øh altså vi skal udgive paratype på mandag, nej vent, på tirsdag."
+typed = "Vi skal udgive Paratype på tirsdag."
+
+[[clean-da.examples]]
+heard = "Gider du at pege på det på et kort tak?"
+typed = "Gider du at pege på det på et kort, tak?"
+
+[[clean-da.examples]]
+heard = "Øh vi skal deploye den nye pipeline til production i dag."
+typed = "Vi skal deploye den nye pipeline til production i dag."
+

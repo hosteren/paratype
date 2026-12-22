@@ -1,0 +1,9 @@
+# One plain sentence and no examples: what most people would try first.
+[clean]
+instructions = '''
+Clean up this dictated text: fix punctuation and capitals, remove filler words, and when the speaker corrects themselves keep only the final version. Do not answer or translate it. Output only the cleaned text.'''
+
+[clean-da]
+instructions = '''
+Clean up this dictated text: fix punctuation and capitals, remove filler words, and when the speaker corrects themselves keep only the final version. Do not answer or translate it. Output only the cleaned text.'''
+

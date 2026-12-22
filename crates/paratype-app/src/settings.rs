@@ -911,7 +911,36 @@ fn tested(path: &str) -> &'static str {
         .map_or("", |(_, verdict)| verdict)
 }
 
-const TESTED: &[(&str, &str)] = &[];
+const TESTED: &[(&str, &str)] = &[
+    (
+        "Qwen3.5-4B",
+        "Recommended. Leaves 7% wrong words in our messy speech test, where no cleanup leaves 27%.",
+    ),
+    (
+        "Qwen3.5-9B",
+        "The most accurate we tested: 5% wrong words, where no cleanup leaves 27%. Needs 6 GB of graphics memory.",
+    ),
+    (
+        "Ternary-Bonsai-2-9B",
+        "10% wrong words in our messy speech test, where no cleanup leaves 27%.",
+    ),
+    (
+        "munin-qwen3.5-9B",
+        "14% wrong words in our messy speech test. Qwen3.5-9B is the same size and does better.",
+    ),
+    (
+        "Ternary-Bonsai-2-4B",
+        "15% wrong words in our messy speech test. Qwen3.5-4B does better.",
+    ),
+    (
+        "Bonsai-8B",
+        "Not recommended: 20% wrong words in our messy speech test, where no cleanup leaves 27%.",
+    ),
+    (
+        "Ternary-Bonsai-2-2B",
+        "Not recommended: 24% wrong words in our messy speech test, where no cleanup leaves 27%.",
+    ),
+];
 
 /// One entry in the sidebar, with its own scrolling.
 fn page(stack: &Stack, name: &str, title: &str) -> GtkBox {

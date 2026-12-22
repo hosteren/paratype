@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 538" font-family="system-ui, sans-serif" role="img" aria-label="Wrong words after cleanup, by model and prompt. The numbers are in docs/BENCHMARKS.md.">
+<rect width="920" height="538" rx="8" fill="#ffffff"/>
+<text x="24" y="34" font-size="18" fill="#191919" text-anchor="start" font-weight="600">Wrong words left after cleanup of messy speech</text>
+<text x="24" y="56" font-size="13" fill="#666666" text-anchor="start" font-weight="400">200 Danish and English sentences with fillers, repeats and take-backs. Further left is better; lines show 95% ranges.</text>
+<circle cx="30" cy="79" r="5" fill="#257de0"/>
+<text x="41" y="84" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Paratype's prompt</text>
+<circle cx="200" cy="79" r="5" fill="#f47230"/>
+<text x="211" y="84" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Previous prompt</text>
+<circle cx="354" cy="79" r="5" fill="#00b894"/>
+<text x="365" y="84" font-size="13" fill="#191919" text-anchor="start" font-weight="400">One sentence</text>
+<line x1="230" x2="230" y1="112" y2="476" stroke="#e6e6e6"/>
+<text x="230" y="496" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0%</text>
+<line x1="341" x2="341" y1="112" y2="476" stroke="#e6e6e6"/>
+<text x="341" y="496" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">5%</text>
+<line x1="453" x2="453" y1="112" y2="476" stroke="#e6e6e6"/>
+<text x="453" y="496" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">10%</text>
+<line x1="564" x2="564" y1="112" y2="476" stroke="#e6e6e6"/>
+<text x="564" y="496" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">15%</text>
+<line x1="676" x2="676" y1="112" y2="476" stroke="#e6e6e6"/>
+<text x="676" y="496" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">20%</text>
+<line x1="787" x2="787" y1="112" y2="476" stroke="#e6e6e6"/>
+<text x="787" y="496" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">25%</text>
+<text x="216" y="142" font-size="13" fill="#191919" text-anchor="end" font-weight="400">Qwen3.5-9B-Q4_K_M</text>
+<line x1="324.5" x2="370.1" y1="125.0" y2="125.0" stroke="#257de0" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="346.0" cy="125.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<line x1="355.8" x2="409.1" y1="138.0" y2="138.0" stroke="#f47230" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="381.6" cy="138.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<line x1="375.0" x2="435.2" y1="151.0" y2="151.0" stroke="#00b894" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="405.5" cy="151.0" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="216" y="194" font-size="13" fill="#191919" text-anchor="end" font-weight="400">Qwen3.5-4B-Q4_K_M</text>
+<line x1="360.9" x2="418.6" y1="177.0" y2="177.0" stroke="#257de0" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="388.3" cy="177.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<line x1="407.4" x2="474.8" y1="190.0" y2="190.0" stroke="#f47230" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="438.7" cy="190.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<line x1="445.9" x2="520.8" y1="203.0" y2="203.0" stroke="#00b894" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="481.0" cy="203.0" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="216" y="246" font-size="13" fill="#191919" text-anchor="end" font-weight="400">Ternary-Bonsai-2-9B-Q2_0</text>
+<line x1="413.7" x2="493.4" y1="229.0" y2="229.0" stroke="#257de0" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="449.1" cy="229.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<line x1="443.9" x2="506.3" y1="242.0" y2="242.0" stroke="#f47230" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="474.9" cy="242.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<line x1="599.7" x2="707.9" y1="255.0" y2="255.0" stroke="#00b894" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="651.0" cy="255.0" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="216" y="298" font-size="13" fill="#191919" text-anchor="end" font-weight="400">munin-qwen3.5-9B.Q4_K_M</text>
+<line x1="498.1" x2="608.1" y1="281.0" y2="281.0" stroke="#257de0" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="550.4" cy="281.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<line x1="488.9" x2="596.1" y1="294.0" y2="294.0" stroke="#f47230" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="539.3" cy="294.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<line x1="444.5" x2="521.9" y1="307.0" y2="307.0" stroke="#00b894" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="479.8" cy="307.0" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="216" y="350" font-size="13" fill="#191919" text-anchor="end" font-weight="400">Ternary-Bonsai-2-4B-Q2_0</text>
+<line x1="524.7" x2="600.9" y1="333.0" y2="333.0" stroke="#257de0" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="563.3" cy="333.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<line x1="614.1" x2="718.0" y1="346.0" y2="346.0" stroke="#f47230" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="663.9" cy="346.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<line x1="644.5" x2="766.2" y1="359.0" y2="359.0" stroke="#00b894" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="698.9" cy="359.0" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="216" y="402" font-size="13" fill="#191919" text-anchor="end" font-weight="400">Bonsai-8B-Q1_0</text>
+<line x1="635.7" x2="725.4" y1="385.0" y2="385.0" stroke="#257de0" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="679.9" cy="385.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<line x1="662.9" x2="764.6" y1="398.0" y2="398.0" stroke="#f47230" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="711.8" cy="398.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<line x1="674.4" x2="778.6" y1="411.0" y2="411.0" stroke="#00b894" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="723.5" cy="411.0" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="216" y="454" font-size="13" fill="#191919" text-anchor="end" font-weight="400">Ternary-Bonsai-2-2B-Q2_0</text>
+<line x1="713.9" x2="831.6" y1="437.0" y2="437.0" stroke="#257de0" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="770.7" cy="437.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<line x1="719.7" x2="839.5" y1="450.0" y2="450.0" stroke="#f47230" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="779.3" cy="450.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<line x1="710.8" x2="828.7" y1="463.0" y2="463.0" stroke="#00b894" stroke-width="2" stroke-opacity="0.45"/>
+<circle cx="767.0" cy="463.0" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<line x1="834" x2="834" y1="106" y2="476" stroke="#191919" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="834" y="518" font-size="12" fill="#191919" text-anchor="middle" font-weight="600">No cleanup: 27.1%</text>
+</svg>

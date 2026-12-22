@@ -13,7 +13,18 @@ and command output may change between minor versions.
 - Dictating into a terminal works where Paratype has to paste (KDE and GNOME
   Wayland, and long text elsewhere): it presses Shift+Insert instead of Ctrl+V.
 - Cleanup keeps dictated questions and requests as text instead of answering them,
-  and handles more spoken corrections. Its prompt is one file, `prompts/clean.json`.
+  and handles more spoken corrections.
+- **Describe a look:** type a sentence in Settings and your own cleanup model makes three
+  themes to try on. Also `paratype theme describe`.
+- **Settings** has a new layout: a sidebar, a "?" on what needs explaining, moving
+  pictures of every theme, and rarely used options under Advanced.
+- **Prompts** can be read, changed and tried out in Settings. Your changes live in
+  `~/.config/paratype/prompts.toml`; what you leave alone follows new versions.
+- Models leave memory after 10 minutes without a dictation and load again while you
+  speak. Change it in Settings → Advanced, or set `unload_after_mins` to `0`.
+- Ternary Bonsai 4B and 9B run several times faster on Vulkan.
+- A new benchmark compares cleanup models and prompts with the app's own code
+  (`paratype clean`, `scripts/bench-cleanup.py`), with every answer in the repo.
 - A Bluetooth headset returns to music mode as soon as you stop talking when
   **Keep the Bluetooth mic open** is off. It used to stay in call mode for a minute.
 

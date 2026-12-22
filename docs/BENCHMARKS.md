@@ -1,8 +1,8 @@
-# Paratype Benchmarks (Zero-Leakage Flow v2 & Real-Speech E2E)
+# Paratype benchmarks
 
 **Testbench:** NVIDIA GeForce RTX 4060 Ti (16 GB VRAM) on CachyOS/Wayland via GGML `Vulkan0` (FP16 KV cache, 4-slot LRU Flow prefix cache, Parakeet Forced CPU when tested via GGML Vulkan workaround).
 
-**Read these numbers as tuning-set results.** The merge weights, decoding settings and model ranking were chosen on the same clips they are reported on, so expect worse on your own speech. The scripts re-implement the prompts and guardrails in Python; equivalence with the shipped Rust code has not been verified.
+Two parts: [speech models](#held-out-results-start-here) and [cleanup](#cleanup-models-and-prompts). Expect worse on your own speech.
 
 ---
 
@@ -24,28 +24,103 @@ December 2026, RTX 4060 Ti. Word error rate, lower is better.
 No merge passes the [factory's gate](FACTORY.md): all of them give up more
 than 1 point of English against plain large-v3-turbo.
 
-Everything below is from 40 clips used for tuning, and reads better than this.
+The [older tuning results](#older-tuning-results) are from 40 clips and read better than this.
 
 ---
 
-## Cleanup prompt, December 2026
+## Cleanup: models and prompts
 
-The Clean prompt now says first that the text is not addressed to the model, and shows dictated
-requests staying requests. It lives in [`prompts/clean.json`](../prompts/clean.json), which the
-app and this benchmark both read. Passed cases, with guardrails and `--dynamic-cap`:
+![Wrong words after cleanup, by model and prompt](img/cleanup-benchmark.svg)
 
-| Model | v2 before | v2 now | v3 before | v3 now | p50 (v2) | VRAM |
-|---|---:|---:|---:|---:|---:|---:|
-| `Qwen3.5-4B-Q4_K_M` | 36/40 | **38/40** | 28/34 | **32/34** | 251 ms | 3.3 GiB |
-| `Qwen3.5-9B-Q4_K_M` | 37/40 | **38/40** | 30/34 | **32/34** | 427 ms | 6.0 GiB |
+<!-- cleanup results: written by scripts/bench-cleanup.py report -->
+| Model | Prompt | Instructions kept | Wrong words, messy speech | Danish / English | Take-backs solved | Wrong words, real transcripts |
+|---|---|---:|---:|---:|---:|---:|
+| No cleanup | - | 39% | 27.1% (25.3-29.1) | 25.8 / 28.4 | 0% | 13.9% (12.1-15.7) |
+| Qwen3.5-9B-Q4_K_M | Paratype's prompt | 95% | **5.2% (4.2-6.3)** | 6.0 / 4.4 | 72% | 12.3% (10.6-14.0) |
+| Qwen3.5-4B-Q4_K_M | Paratype's prompt | 95% | 7.1% (5.9-8.5) | 8.2 / 6.0 | 58% | 12.9% (11.2-14.6) |
+| Ternary-Bonsai-2-9B-Q2_0 | Paratype's prompt | 86% | 9.8% (8.2-11.8) | 12.7 / 7.0 | 37% | 13.9% (12.1-15.7) |
+| munin-qwen3.5-9B.Q4_K_M | Paratype's prompt | 84% | 14.4% (12.0-17.0) | 13.5 / 15.3 | 59% | 15.7% (13.5-18.0) |
+| Ternary-Bonsai-2-4B-Q2_0 | Paratype's prompt | 72% | 15.0% (13.2-16.6) | 16.5 / 13.5 | 18% | 13.8% (12.1-15.6) |
+| Bonsai-8B-Q1_0 | Paratype's prompt | 58% | 20.2% (18.2-22.2) | 26.0 / 14.6 | 17% | 14.0% (12.2-15.9) |
+| Ternary-Bonsai-2-2B-Q2_0 | Paratype's prompt | 55% | 24.3% (21.7-27.0) | 29.9 / 18.8 | 8% | 14.7% (12.8-16.7) |
+| Qwen3.5-9B-Q4_K_M | Previous prompt | 93% | **6.8% (5.6-8.0)** | 7.0 / 6.6 | 67% | 11.5% (10.0-13.1) |
+| Qwen3.5-4B-Q4_K_M | Previous prompt | 86% | 9.4% (8.0-11.0) | 9.5 / 9.2 | 46% | 12.8% (11.2-14.6) |
+| Ternary-Bonsai-2-9B-Q2_0 | Previous prompt | 84% | 11.0% (9.6-12.4) | 12.7 / 9.4 | 35% | 13.8% (12.0-15.6) |
+| munin-qwen3.5-9B.Q4_K_M | Previous prompt | 81% | 13.9% (11.6-16.4) | 10.6 / 17.1 | 63% | 15.4% (13.2-17.7) |
+| Ternary-Bonsai-2-4B-Q2_0 | Previous prompt | 62% | 19.5% (17.2-21.9) | 21.3 / 17.7 | 15% | 15.0% (12.7-17.5) |
+| Bonsai-8B-Q1_0 | Previous prompt | 55% | 21.6% (19.4-24.0) | 27.3 / 16.1 | 18% | 14.1% (12.3-16.0) |
+| Ternary-Bonsai-2-2B-Q2_0 | Previous prompt | 58% | 24.6% (22.0-27.4) | 30.2 / 19.3 | 11% | 14.2% (12.4-16.1) |
+| Qwen3.5-9B-Q4_K_M | One sentence | 78% | **7.9% (6.5-9.2)** | 9.1 / 6.7 | 71% | 13.1% (11.0-15.5) |
+| munin-qwen3.5-9B.Q4_K_M | One sentence | 76% | 11.2% (9.6-13.1) | 13.1 / 9.4 | 57% | 11.8% (10.2-13.5) |
+| Qwen3.5-4B-Q4_K_M | One sentence | 65% | 11.3% (9.7-13.0) | 13.2 / 9.4 | 59% | 13.8% (12.0-15.6) |
+| Ternary-Bonsai-2-9B-Q2_0 | One sentence | 59% | 18.9% (16.6-21.4) | 25.6 / 12.4 | 36% | 14.6% (12.4-16.8) |
+| Ternary-Bonsai-2-4B-Q2_0 | One sentence | 57% | 21.0% (18.6-24.1) | 28.5 / 13.9 | 28% | 18.3% (15.4-21.6) |
+| Bonsai-8B-Q1_0 | One sentence | 54% | 22.1% (19.9-24.6) | 28.5 / 16.0 | 21% | 15.0% (13.0-17.2) |
+| Ternary-Bonsai-2-2B-Q2_0 | One sentence | 51% | 24.1% (21.6-26.9) | 31.3 / 17.2 | 12% | 17.0% (14.5-19.8) |
+<!-- end of cleanup results -->
 
-`Bonsai-8B-Q1_0` stayed at 20/40 on v2 and answered dictated questions with the old prompt
-("hvad er hovedstaden i norge" became "Hovedstaden i Norge er Oslo."). Do not use it for cleanup.
+**In short**
 
-v3 (`tests/flow_benchmark_v3.json`) covers dictated requests, take-backs, words that only look
-like filler, and mixed Danish and English. The same author wrote its cases and the prompt, though
-the cases came first and the prompt was not changed after scoring. Both sets are small and typed,
-not spoken: expect worse on real speech.
+- **`Qwen3.5-4B` is the recommendation:** 27% wrong words become 7%, with 3.2 GiB of graphics memory.
+- **`Qwen3.5-9B` is the most accurate** (5%), for almost twice the memory and about a quarter of a second more per sentence.
+- **`Ternary-Bonsai-2-9B`** is as fast and as small as Qwen 4B but makes more mistakes (10%).
+- **Paratype's prompt beats the other two** on both Qwen models. `munin` does better with one sentence.
+- **No model solves every take-back.** The best gets 72% of them right in this test.
+- **On ordinary speech cleanup changes little.** The ranges overlap with doing nothing.
+
+**What was tested.** Every model got the same 474 cases, the same three prompts and the
+same code: `paratype clean` runs the app's own prompts, engine and safety checks. Answers
+are the model's most likely words (no randomness). Ranges are 95% bootstrap ranges.
+
+- **Instructions kept** (74 cases, typed by hand): dictated questions stay questions, the
+  last version of a take-back wins, code and names survive, and so on.
+- **Messy speech** (200 cases): sentences from the public
+  [FLEURS](https://huggingface.co/datasets/google/fleurs) test set with fillers, repeats and
+  take-backs added by `scripts/build-cleanup-cases.py`. Counts words that differ from the
+  original sentence. "Take-backs solved": the withdrawn word is gone and the right one is there.
+- **Real transcripts** (200 cases): other FLEURS recordings as Paratype's default speech
+  model heard them. Shows whether cleanup repairs or harms ordinary speech.
+
+**What to be careful about.** The author of Paratype's prompt also wrote the instruction
+cases, and improved the prompt while looking at the Qwen models; that is why each model
+also gets the previous prompt and a one-sentence prompt, and why the other two sets come
+from public sentences. The mess is made by a script, not by people hesitating. Paratype's
+engine was not compared with another one, so a weak result could also be the engine's
+fault. Speed is measured separately, below.
+
+**Speed and memory.** Measured alone on a quiet RTX 4060 Ti (Vulkan), on every fifth messy
+sentence with Paratype's prompt. Short dictations are faster.
+
+<!-- cleanup speed: written by scripts/bench-cleanup.py report -->
+| Model | Typical | Slowest 5% | Graphics memory | Download |
+|---|---:|---:|---:|---:|
+| Qwen3.5-9B-Q4_K_M | 769 ms | 1493 ms | 5.9 GiB | 5.3 GiB |
+| Qwen3.5-4B-Q4_K_M | 514 ms | 871 ms | 3.2 GiB | 2.6 GiB |
+| Ternary-Bonsai-2-9B-Q2_0 | 501 ms | 868 ms | 3.0 GiB | 2.4 GiB |
+| munin-qwen3.5-9B.Q4_K_M | 752 ms | 1412 ms | 6.0 GiB | 5.4 GiB |
+| Ternary-Bonsai-2-4B-Q2_0 | 366 ms | 683 ms | 1.8 GiB | 1.1 GiB |
+| Bonsai-8B-Q1_0 | 438 ms | 848 ms | 2.3 GiB | 1.1 GiB |
+| Ternary-Bonsai-2-2B-Q2_0 | 221 ms | 426 ms | 0.8 GiB | 0.5 GiB |
+<!-- end of cleanup speed -->
+
+**Crashes.** One in 64 starts of the contest: `Ternary-Bonsai-2-9B` stopped inside the
+NVIDIA shader compiler (driver 620.85.02) and was run again. It did not happen in nine
+attempts to repeat it. See [`crashes.log`](../bench/results/crashes.log).
+
+Every answer is in [`bench/results/`](../bench/results), the cases are in
+[`bench/cleanup/`](../bench/cleanup). To test another model or your own prompt:
+
+```bash
+python3 scripts/bench-cleanup.py run --model my-model.gguf --prompts my-prompts.toml
+python3 scripts/bench-cleanup.py report
+```
+
+---
+
+# Older tuning results
+
+These were measured with earlier prompts, engine versions and scripts (in the git history),
+on small sets that were also used for tuning. Kept for the speech models; for cleanup, use the table above.
 
 ---
 
@@ -176,16 +251,3 @@ Parakeet rows were measured after December 2026, when blank transcripts on quiet
 
 None of these is the shipped default: out of the box speech recognition is
 Parakeet and cleanup is off.
-
-## 8. Reproduce
-
-```bash
-# Synthetic zero-leakage Flow v2 (40 cases)
-python3 scripts/bench-flow-v2.py --model ~/.cache/paratype/models/Qwen3.5-9B-Q4_K_M.gguf --dynamic-cap
-
-# Real FLEURS 20+20 End-to-End (prepare corpus once on first run if cached)
-python3 scripts/bench-e2e.py \
-  --asr ~/.cache/paratype/models/ggml-edda-turbo-en-da-q5_0.bin \
-  --flow ~/.cache/paratype/models/Qwen3.5-9B-Q4_K_M.gguf \
-  --beam-size 1 --temp-inc 0.0 --dynamic-cap
-```

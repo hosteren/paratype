@@ -123,7 +123,13 @@ Choose a mode (Clean, Concise or Code) in Settings. Run a local model in-process
 scripts/setup-models.sh --qwen35-4b
 ```
 
-or point `[flow]` at an OpenAI-compatible server, which receives your transcript text:
+![Wrong words after cleanup, by model and prompt](docs/img/cleanup-benchmark.svg)
+
+Seven models, three prompts, the same 474 cases: [method, numbers and every
+answer](docs/BENCHMARKS.md#cleanup-models-and-prompts). You can change the prompts in
+**Settings → Prompts** and test your own the same way.
+
+Or point `[flow]` at an OpenAI-compatible server, which receives your transcript text:
 
 ```toml
 [flow]

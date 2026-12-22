@@ -33,6 +33,13 @@ The direct dependencies (`cpal`, `dirs`, `evdev`, `gtk4`, `gtk4-layer-shell`, `r
 
 No crate in the lock file is GPL-licensed.
 
+## Test data
+
+`bench/cleanup/messy.jsonl` and `real.jsonl` contain sentences from the test split of
+[FLEURS](https://huggingface.co/datasets/google/fleurs) (Google, CC-BY-4.0). In `messy.jsonl`
+fillers, repeats and take-backs were added; `real.jsonl` pairs the sentences with machine
+transcripts of the recordings. No audio is included.
+
 ## Optional Downloadable Models (User-Fetched at Runtime)
 
 `paratype` does not redistribute model weights in git. When configured, users download models directly from upstream hubs and remain bound by those upstream licenses:
@@ -44,6 +51,6 @@ No crate in the lock file is GPL-licensed.
 - **Ekko v1 Tiny** (`RyeAI/ekko-v1-tiny`) — NVIDIA Open Model License
 - **Qwen3.5 4B / 9B** (Flow cleanup) — Apache-2.0
 - **munin-qwen3.5-9B** (Flow cleanup) — Apache-2.0 on its model card
-- **Ternary-Bonsai-2-2B, Bonsai-8B** (PrismML, Flow cleanup) — Apache-2.0
+- **Ternary-Bonsai-2 2B / 4B / 9B, Bonsai-8B** (PrismML, Flow cleanup) — Apache-2.0
 
 `scripts/setup-models.sh` pins each download to a revision and SHA-256.

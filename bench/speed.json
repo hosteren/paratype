@@ -1,0 +1,44 @@
+{
+ "Qwen3.5-4B-Q4_K_M": {
+  "median_ms": 514,
+  "p95_ms": 871,
+  "gpu_mib": 3259,
+  "file_mib": 2614
+ },
+ "Qwen3.5-9B-Q4_K_M": {
+  "median_ms": 769,
+  "p95_ms": 1493,
+  "gpu_mib": 6064,
+  "file_mib": 5417
+ },
+ "Ternary-Bonsai-2-9B-Q2_0": {
+  "median_ms": 501,
+  "p95_ms": 868,
+  "gpu_mib": 3091,
+  "file_mib": 2438
+ },
+ "Ternary-Bonsai-2-2B-Q2_0": {
+  "median_ms": 221,
+  "p95_ms": 426,
+  "gpu_mib": 838,
+  "file_mib": 521
+ },
+ "Ternary-Bonsai-2-4B-Q2_0": {
+  "median_ms": 366,
+  "p95_ms": 683,
+  "gpu_mib": 1793,
+  "file_mib": 1156
+ },
+ "Bonsai-8B-Q1_0": {
+  "median_ms": 438,
+  "p95_ms": 848,
+  "gpu_mib": 2399,
+  "file_mib": 1105
+ },
+ "munin-qwen3.5-9B.Q4_K_M": {
+  "median_ms": 752,
+  "p95_ms": 1412,
+  "gpu_mib": 6161,
+  "file_mib": 5512
+ }
+}
