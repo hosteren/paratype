@@ -5,8 +5,8 @@ use super::*;
 /// One recording on its way to text.
 pub(crate) struct Job {
     pub(crate) cfg: AppConfig,
-    pub(crate) engine: Option<Arc<Engine>>,
-    pub(crate) flow_engine: Option<Arc<FlowEngine>>,
+    pub(crate) engine: Option<Arc<Sleeper<Engine>>>,
+    pub(crate) flow_engine: Option<Arc<Sleeper<FlowEngine>>>,
     pub(crate) samples: Vec<f32>,
     pub(crate) sample_rate: u32,
     pub(crate) recording: Option<PathBuf>,
@@ -104,10 +104,10 @@ pub(crate) fn clean_locally(
 /// The cleanup model that is loaded, or a fresh one when cleanup is off.
 pub(crate) fn local_model(
     cfg: &AppConfig,
-    loaded: Option<Arc<FlowEngine>>,
+    loaded: Option<Arc<Sleeper<FlowEngine>>>,
 ) -> Result<Arc<FlowEngine>, String> {
     match loaded {
-        Some(engine) => Ok(engine),
+        Some(engine) => engine.get(),
         None if !std::path::Path::new(&cfg.flow_model_path).exists() => {
             Err("This needs a cleanup model: choose one under Cleanup and save first.".to_string())
         }
@@ -120,7 +120,7 @@ pub(crate) fn local_model(
 /// Three new HUD themes (TOML) from a sentence. Takes a few seconds: call off the UI thread.
 pub(crate) fn describe_look(
     cfg: &AppConfig,
-    loaded: Option<Arc<FlowEngine>>,
+    loaded: Option<Arc<Sleeper<FlowEngine>>>,
     wish: &str,
 ) -> Result<Vec<String>, String> {
     let wish: String = wish.trim().chars().take(300).collect();
@@ -150,14 +150,17 @@ pub(crate) fn describe_look(
 
 pub(crate) fn run_pipeline(
     cfg: AppConfig,
-    engine: Option<Arc<Engine>>,
-    flow_engine: Option<Arc<FlowEngine>>,
+    engine: Option<Arc<Sleeper<Engine>>>,
+    flow_engine: Option<Arc<Sleeper<FlowEngine>>>,
     samples: Vec<f32>,
     sample_rate: u32,
     recording: Option<PathBuf>,
     tx: mpsc::Sender<WorkerMsg>,
 ) {
-    let (hypotheses, stt_ms) = match recognise(&cfg, engine.as_deref(), &samples, sample_rate) {
+    // Both may still be loading after a rest; the recording is safe meanwhile.
+    let engine = engine.map(|e| e.get()).transpose();
+    let heard = engine.and_then(|e| recognise(&cfg, e.as_deref(), &samples, sample_rate));
+    let (hypotheses, stt_ms) = match heard {
         Ok(out) => out,
         Err(err) => {
             eprintln!("[paratype] STT failed: {err}");
@@ -217,7 +220,17 @@ pub(crate) fn run_pipeline(
             (alias_fallback, 0.0)
         } else if cfg.flow.backend != FlowBackend::Http && flow_engine.is_some() {
             let flow = flow_engine.as_ref().expect("checked is_some");
-            match clean_locally(flow, &cfg.flow, &cfg.preferred_languages, &hyp_refs, &hints) {
+            let cleaned = flow.get().and_then(|flow| {
+                clean_locally(
+                    &flow,
+                    &cfg.flow,
+                    &cfg.preferred_languages,
+                    &hyp_refs,
+                    &hints,
+                )
+                .map_err(|e| e.to_string())
+            });
+            match cleaned {
                 Ok((out, decision)) => {
                     eprintln!(
                         "[paratype] flow=in_process ms={:.1} hints={} guardrail={} text={}",

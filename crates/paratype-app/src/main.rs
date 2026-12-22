@@ -11,6 +11,7 @@ mod prompts_page;
 mod recordings;
 mod score;
 mod settings;
+mod sleeper;
 mod theme;
 
 use std::cell::{Cell, RefCell};
@@ -52,6 +53,7 @@ use crate::pill::{PillPhase, PillWidgets};
 pub(crate) use crate::pipeline::recognise;
 use crate::pipeline::{keep_recording, run_pipeline, spawn_worker, write_debug_wav, Job};
 use crate::settings::{resting_state, show_settings_window};
+use crate::sleeper::Sleeper;
 
 pub(crate) enum WorkerMsg {
     LivePreview(String),
@@ -67,11 +69,11 @@ pub(crate) enum WorkerMsg {
         profile_name: String,
         model_path: String,
         language: String,
-        result: Result<Arc<Engine>, String>,
+        result: Result<Arc<Sleeper<Engine>>, String>,
     },
     FlowSwitched {
         model_path: String,
-        result: Result<Arc<FlowEngine>, String>,
+        result: Result<Arc<Sleeper<FlowEngine>>, String>,
     },
     BluetoothMicReady {
         device_id: String,
@@ -87,8 +89,8 @@ pub(crate) struct RuntimeState {
     pub(crate) warm_bt: Option<WarmBluetoothMic>,
     pub(crate) bt_warming: bool,
     pub(crate) bt_pending_capture: bool,
-    pub(crate) engine: Option<Arc<Engine>>,
-    pub(crate) flow_engine: Option<Arc<FlowEngine>>,
+    pub(crate) engine: Option<Arc<Sleeper<Engine>>>,
+    pub(crate) flow_engine: Option<Arc<Sleeper<FlowEngine>>>,
     pub(crate) recording: bool,
     pub(crate) last_preview_poll: Instant,
     pub(crate) last_raw_asr: String,
@@ -269,8 +271,8 @@ fn build_ui(app: &Application) {
     let state = Rc::new(RefCell::new(resting_state(cfg.clone())));
 
     if cfg.stt.provider == SttProvider::Local && std::path::Path::new(&cfg.model_path).exists() {
-        match Engine::open(&cfg.model_path) {
-            Ok(eng) => state.borrow_mut().engine = Some(Arc::new(eng)),
+        match Sleeper::open(&cfg.model_path) {
+            Ok(eng) => state.borrow_mut().engine = Some(eng),
             Err(err) => eprintln!("[paratype] failed initial model load: {err}"),
         }
     }
@@ -278,15 +280,14 @@ fn build_ui(app: &Application) {
         && cfg.flow.backend != FlowBackend::Http
         && std::path::Path::new(&cfg.flow_model_path).exists()
     {
-        match FlowEngine::open(&cfg.flow_model_path) {
+        match Sleeper::open(&cfg.flow_model_path) {
             Ok(flow) => {
-                let arc = Arc::new(flow);
                 spawn_flow_warmup(
-                    Arc::clone(&arc),
+                    Arc::clone(&flow),
                     cfg.flow.clone(),
                     cfg.preferred_languages.clone(),
                 );
-                state.borrow_mut().flow_engine = Some(arc);
+                state.borrow_mut().flow_engine = Some(flow);
             }
             Err(err) => eprintln!("[paratype] failed initial Flow model load: {err}"),
         }
@@ -417,6 +418,7 @@ fn build_ui(app: &Application) {
         .borrow()
         .engine
         .as_ref()
+        .and_then(|e| e.peek())
         .map_or_else(|| "none".to_string(), |e| e.backend_name());
     eprintln!(
         "[paratype] started: stt={} asr_backend={} profiles={} flow={} display={:?} pos={:?} audio={:?} flair={:?} hotkey={}",
@@ -483,6 +485,7 @@ fn build_ui(app: &Application) {
                     if st.recording {
                         continue;
                     }
+                    wake_models(&st);
                     let preferred = if st.cfg.audio_device.is_empty() {
                         None
                     } else {
@@ -677,7 +680,14 @@ fn build_ui(app: &Application) {
             if st.recording {
                 let live_enabled = st.cfg.live_preview && st.cfg.preview_style != PreviewStyle::Off;
                 let lang = st.cfg.effective_asr_language().map(str::to_string);
-                let eng_opt = st.engine.clone();
+                if let Some(engine) = &st.engine {
+                    engine.touch();
+                }
+                if let Some(flow) = &st.flow_engine {
+                    flow.touch();
+                }
+                // No live words until a sleeping model is back.
+                let eng_opt = st.engine.as_ref().and_then(|e| e.peek());
                 let mut should_poll_preview = false;
                 let mut pcm_pair: Option<(Vec<f32>, u32)> = None;
 
@@ -732,12 +742,21 @@ fn build_ui(app: &Application) {
                         preview_busy.store(false, Ordering::Release);
                     }
                 }
-            } else if st.cfg.bluetooth_idle_secs > 0 {
+            } else {
+                if st.cfg.unload_after_mins > 0 {
+                    let limit = Duration::from_secs(st.cfg.unload_after_mins * 60);
+                    let engine = st.engine.as_ref().and_then(|e| e.rest(limit));
+                    let flow = st.flow_engine.as_ref().and_then(|f| f.rest(limit));
+                    if engine.is_some() || flow.is_some() {
+                        thread::spawn(move || drop((engine, flow)));
+                    }
+                }
                 let idle_limit = Duration::from_secs(st.cfg.bluetooth_idle_secs.max(10));
-                let expired = st
-                    .warm_bt
-                    .as_ref()
-                    .is_some_and(|bt| bt.idle_elapsed() >= idle_limit);
+                let expired = st.cfg.bluetooth_idle_secs > 0
+                    && st
+                        .warm_bt
+                        .as_ref()
+                        .is_some_and(|bt| bt.idle_elapsed() >= idle_limit);
                 if expired {
                     if let Some(bt) = st.warm_bt.take() {
                         drop(st);
@@ -799,8 +818,10 @@ fn build_ui(app: &Application) {
                     result,
                 } => match result {
                     Ok(eng) => {
-                        let bname = eng.backend_name();
-                        let load_ms = eng.load_ms;
+                        let (bname, load_ms) = eng
+                            .peek()
+                            .map(|e| (e.backend_name(), e.load_ms))
+                            .unwrap_or_default();
                         {
                             let mut st_mut = state_tick.borrow_mut();
                             st_mut.engine = Some(eng);
@@ -952,8 +973,27 @@ pub(crate) fn warn_cleartext(cfg: &AppConfig) {
     }
 }
 
+/// Starts loading sleeping models as soon as a recording starts, so most of the wait
+/// passes while the person is still talking.
+fn wake_models(st: &RuntimeState) {
+    if let Some(engine) = st.engine.clone().filter(|e| e.asleep()) {
+        thread::spawn(move || {
+            if let Err(err) = engine.get() {
+                eprintln!("[paratype] could not wake the speech model: {err}");
+            }
+        });
+    }
+    if let Some(flow) = st.flow_engine.clone().filter(|f| f.asleep()) {
+        spawn_flow_warmup(
+            flow,
+            st.cfg.flow.clone(),
+            st.cfg.preferred_languages.clone(),
+        );
+    }
+}
+
 pub(crate) fn spawn_flow_warmup(
-    flow: Arc<FlowEngine>,
+    flow: Arc<Sleeper<FlowEngine>>,
     cfg: FlowConfig,
     preferred_languages: Vec<String>,
 ) {
@@ -962,6 +1002,13 @@ pub(crate) fn spawn_flow_warmup(
         return;
     }
     thread::spawn(move || {
+        let flow = match flow.get() {
+            Ok(flow) => flow,
+            Err(err) => {
+                eprintln!("[paratype] could not wake the cleanup model: {err}");
+                return;
+            }
+        };
         let t0 = Instant::now();
         let pack = cfg.prompts.pack(mode, &preferred_languages, &[]);
         match flow.warmup(&pack.system, &pack.examples) {

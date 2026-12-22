@@ -13,6 +13,7 @@ use paratype_inject::{clean_hypotheses_with_http_fail_open, CleanupMode, FlowBac
 use crate::config::AppConfig;
 use crate::pipeline::{clean_locally, local_model};
 use crate::settings::{card, note, row, text_area};
+use crate::sleeper::Sleeper;
 
 const NAMES: [&str; 5] = [
     "Clean",
@@ -126,7 +127,7 @@ impl Editor {
 /// The page's answer when Settings are saved: the prompts, or what is wrong with them.
 pub type Finish = Box<dyn Fn() -> Result<PromptSet, String>>;
 
-pub fn build(page: &GtkBox, cfg: &AppConfig, loaded: Option<Arc<FlowEngine>>) -> Finish {
+pub fn build(page: &GtkBox, cfg: &AppConfig, loaded: Option<Arc<Sleeper<FlowEngine>>>) -> Finish {
     let edit = card(page, "What the model is told");
     let picker = DropDown::from_strings(&NAMES);
     picker.set_selected(match cfg.flow.mode {
@@ -271,7 +272,7 @@ pub fn build(page: &GtkBox, cfg: &AppConfig, loaded: Option<Arc<FlowEngine>>) ->
 /// The cleaned text, and a line on how it went.
 fn try_out(
     cfg: &AppConfig,
-    loaded: Option<Arc<FlowEngine>>,
+    loaded: Option<Arc<Sleeper<FlowEngine>>>,
     words: &str,
 ) -> Result<(String, String), String> {
     let languages = &cfg.preferred_languages;

@@ -138,6 +138,10 @@ api_key_env = ""
 
 `scripts/install.sh --vulkan` builds with Vulkan (install your distribution's Vulkan headers and `glslc`/`shaderc`). Whisper and Flow models use the GPU. Parakeet stays on the CPU by default because its Vulkan output is wrong on this engine.
 
+Models leave memory after 10 minutes without a dictation. They load again as soon as
+you start the next one, while you speak, so a short first sentence can take a second or
+two longer. Change the time in **Settings → Advanced → Memory**; `0` keeps them loaded.
+
 ## Bluetooth headset sounds like static
 
 Some adapter and headset pairs produce noise with mSBC, the wideband call codec. Compare both:

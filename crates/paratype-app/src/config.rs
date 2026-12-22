@@ -83,6 +83,9 @@ pub struct AppConfig {
     pub bluetooth_keep_warm: bool,
     pub bluetooth_hfp_profile: BluetoothHfpProfile,
     pub bluetooth_idle_secs: u64,
+    /// Models leave memory after this long without a dictation, and load again when
+    /// the next one starts. 0 = never.
+    pub unload_after_mins: u64,
     pub whisper_beam_size: u8,
     pub whisper_temp_inc: f32,
     pub preserve_clipboard: bool,
@@ -151,6 +154,7 @@ impl Default for AppConfig {
             bluetooth_keep_warm: true,
             bluetooth_hfp_profile: BluetoothHfpProfile::default(),
             bluetooth_idle_secs: default_bt_idle_secs(),
+            unload_after_mins: 10,
             whisper_beam_size: default_whisper_beam_size(),
             whisper_temp_inc: default_whisper_temp_inc(),
             preserve_clipboard: true,

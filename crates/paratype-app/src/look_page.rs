@@ -16,6 +16,7 @@ use crate::config::{AppConfig, ThemeMode};
 use crate::maker;
 use crate::pipeline::describe_look;
 use crate::settings::{card, note};
+use crate::sleeper::Sleeper;
 use crate::theme::{self, rgb, Theme};
 
 const CARD: (i32, i32) = (184, 64);
@@ -188,7 +189,7 @@ impl LookPage {
 pub fn build(
     page: &GtkBox,
     cfg: &AppConfig,
-    loaded: Option<Arc<FlowEngine>>,
+    loaded: Option<Arc<Sleeper<FlowEngine>>>,
     mode: Rc<dyn Fn() -> ThemeMode>,
     try_on: Rc<dyn Fn(&Theme)>,
 ) -> Rc<LookPage> {

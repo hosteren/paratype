@@ -469,6 +469,14 @@ pub(crate) fn show_settings_window(
         &format!("Saved in {}", recordings::dir().display()),
     );
 
+    let memory_card = card(&advanced, "Memory");
+    let unload_entry = entry_row(
+        &memory_card,
+        "Unload models after (minutes)",
+        "Gives graphics memory back when you have not dictated for a while. The models load again while you speak. 0 keeps them loaded.",
+        &cfg.unload_after_mins.to_string(),
+    );
+
     let rec_model_card = card(&advanced, "Speech recognition");
     let lang_entry = entry_row(
         &rec_model_card,
@@ -642,6 +650,9 @@ pub(crate) fn show_settings_window(
         if let Ok(v) = bt_idle_entry.text().trim().parse::<u64>() {
             next.bluetooth_idle_secs = v.min(3600);
         }
+        if let Ok(v) = unload_entry.text().trim().parse::<u64>() {
+            next.unload_after_mins = v.min(1440);
+        }
         if !next.bluetooth_keep_warm
             || next.audio_device != prev_audio_device
             || next.bluetooth_hfp_profile != prev_hfp_profile
@@ -799,9 +810,7 @@ pub(crate) fn show_settings_window(
             let model_path = next.model_path.clone();
             let language = next.language.clone();
             thread::spawn(move || {
-                let result = Engine::open(&model_path)
-                    .map(Arc::new)
-                    .map_err(|e| e.to_string());
+                let result = Sleeper::open(&model_path);
                 let _ = tx.send(WorkerMsg::ModelSwitched {
                     profile_idx,
                     profile_name,
@@ -821,9 +830,7 @@ pub(crate) fn show_settings_window(
             let flow_path = next.flow_model_path.clone();
             let tx = tx_flow.clone();
             thread::spawn(move || {
-                let res = FlowEngine::open(&flow_path)
-                    .map(Arc::new)
-                    .map_err(|e| e.to_string());
+                let res = Sleeper::open(&flow_path);
                 let _ = tx.send(WorkerMsg::FlowSwitched {
                     model_path: flow_path,
                     result: res,
