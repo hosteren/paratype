@@ -9,10 +9,10 @@ use gtk4::gdk::Display;
 use gtk4::gio::ApplicationFlags;
 use gtk4::prelude::*;
 use gtk4::{Application, CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION};
-use paratype_audio::METER_BARS;
 use paratype_core_sys::Engine;
 
 use crate::config::{config_path, load, PillPosition, PreviewSize, PreviewStyle, ThemeMode};
+use crate::look_page::sample_bars;
 use crate::pill::{PillPhase, PillWidgets};
 use crate::recordings;
 use crate::theme::{self, Theme};
@@ -28,12 +28,15 @@ paratype models list
 paratype recordings list | review | delete <name|all>
 paratype replay [model]      transcribe kept recordings again and score them
 paratype score <clips.jsonl> [--model m]    word error rates for a model
+paratype clean <cases.jsonl> [--model m] [--prompts p]    run cleanup on test cases
+paratype settings --png <folder>            pictures of every Settings page
 
 Add --json for machine-readable output. See docs/CLI.md.
 
 paratype theme list                  built-in and user themes
 paratype theme new <id> [name]       copy a theme to your theme folder to edit
 paratype theme add <file.toml>       check a theme file and add it to Settings
+paratype theme describe <sentence>   have your cleanup model make three themes
 paratype theme check <file|name>     validate a theme (syntax, colours, contrast)
 paratype theme preview <file|name>   show the HUD; follows your edits as you save
     --light                          use the light palette
@@ -59,7 +62,7 @@ fn add(id: &str, raw: Result<String, String>) -> i32 {
         Ok(file) => {
             println!("wrote {}", file.display());
             println!("look: paratype theme preview {id} --state all");
-            println!("use:  Settings → Look → Theme");
+            println!("use:  Settings → Look");
             0
         }
         Err(err) => {
@@ -67,6 +70,23 @@ fn add(id: &str, raw: Result<String, String>) -> i32 {
             1
         }
     }
+}
+
+fn describe(wish: &str, cfg: &crate::config::AppConfig) -> i32 {
+    let made = match crate::pipeline::describe_look(cfg, None, wish) {
+        Ok(made) => made,
+        Err(err) => {
+            eprintln!("{}", printable(&err));
+            return 1;
+        }
+    };
+    made.into_iter()
+        .map(|raw| {
+            let id = crate::maker::free_id(&raw, &theme::list_ids(&theme::user_theme_dir()));
+            add(&id, Ok(raw))
+        })
+        .max()
+        .unwrap_or(1)
 }
 
 /// A path to a `.toml` file, otherwise a theme name.
@@ -112,6 +132,13 @@ pub fn theme_command(args: &[String]) -> i32 {
             let id = path.file_stem().unwrap_or_default().to_string_lossy();
             let raw = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"));
             add(&id, raw)
+        }
+        ["describe", wish] => describe(wish, &load(&config_path()).0),
+        ["describe", wish, "--model", model] => {
+            let mut cfg = load(&config_path()).0;
+            cfg.flow.backend = paratype_inject::FlowBackend::InProcess;
+            cfg.flow_model_path = (*model).to_string();
+            describe(wish, &cfg)
         }
         ["check", spec] => match resolve(spec) {
             Ok(t) => {
@@ -245,14 +272,6 @@ fn preview_options(mut words: &[&str]) -> Result<PreviewOptions, String> {
             [other, ..] => return Err(format!("unknown option {other:?}")),
         }
     }
-}
-
-/// Sample speech: a loudness that rises and falls like a voice.
-fn sample_bars(time: f32) -> [f32; METER_BARS] {
-    std::array::from_fn(|i| {
-        let t = time * 6.0 + i as f32 * 0.9;
-        0.15 + 0.75 * (t.sin() * (t * 0.41).cos()).abs()
-    })
 }
 
 fn sample_pill(app: &Application, phase: PillPhase) -> PillWidgets {
@@ -392,6 +411,67 @@ fn preview(spec: &str, theme: Theme, opts: PreviewOptions) -> Result<(), String>
     } else {
         Ok(())
     }
+}
+
+/// `paratype settings --png <folder>`: a picture of every Settings page, for the
+/// documentation and for checking a change by eye. Nothing is recorded or saved.
+pub fn settings_pictures(args: &[String]) -> i32 {
+    let [flag, folder] = args else {
+        return crate::commands::usage("settings --png <folder>");
+    };
+    if flag != "--png" {
+        return crate::commands::usage("settings --png <folder>");
+    }
+    let folder = PathBuf::from(folder);
+    if let Err(err) = std::fs::create_dir_all(&folder) {
+        eprintln!("{}: {err}", folder.display());
+        return 1;
+    }
+    let app = Application::builder()
+        .flags(ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.connect_activate(move |app| {
+        let cfg = load(&config_path()).0;
+        let provider = CssProvider::new();
+        let theme = crate::active_theme(&cfg).0;
+        provider.load_from_string(&theme.css(cfg.theme));
+        if let Some(display) = Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+        let state = Rc::new(std::cell::RefCell::new(crate::settings::resting_state(cfg)));
+        let (tx, _) = std::sync::mpsc::channel();
+        let no_bar = Rc::new(std::cell::RefCell::new(None));
+        let (window, stack) =
+            crate::settings::show_settings_window(app, state, &provider, no_bar, tx);
+        let pages: Vec<String> = [
+            "general", "speech", "cleanup", "prompts", "look", "advanced",
+        ]
+        .map(String::from)
+        .into();
+        let (app, folder, step) = (app.clone(), folder.clone(), Cell::new(0));
+        gtk4::glib::timeout_add_local(Duration::from_millis(500), move || {
+            let n = step.replace(step.get() + 1);
+            if n > 0 {
+                let path = folder.join(format!("{}.png", pages[n - 1]));
+                match screenshot(&window, &path) {
+                    Ok(()) => println!("wrote {}", path.display()),
+                    Err(err) => eprintln!("{}: {err}", path.display()),
+                }
+            }
+            let Some(page) = pages.get(n) else {
+                app.quit();
+                return gtk4::glib::ControlFlow::Break;
+            };
+            stack.set_visible_child_name(page);
+            gtk4::glib::ControlFlow::Continue
+        });
+    });
+    app.run_with_args::<&str>(&[]);
+    0
 }
 
 fn screenshot(window: &gtk4::Window, path: &Path) -> Result<(), String> {

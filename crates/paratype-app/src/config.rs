@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use paratype_audio::BluetoothHfpProfile;
 use paratype_hotkey::HotkeyBinding;
-use paratype_inject::{FlowConfig, SttConfig, SttProvider};
+use paratype_inject::{FlowConfig, PromptSet, SttConfig, SttProvider};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +348,10 @@ pub fn config_path() -> PathBuf {
         .join("paratype/config.toml")
 }
 
+pub fn prompts_path() -> PathBuf {
+    config_path().with_file_name("prompts.toml")
+}
+
 pub fn flair_css_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from(".config"))
@@ -374,6 +378,13 @@ impl AppConfig {
 /// Loads the config. A file that does not parse is moved aside (never
 /// overwritten) and described in the returned warning.
 pub fn load(path: &Path) -> (AppConfig, Option<String>) {
+    let (mut cfg, warning) = load_settings(path);
+    let (prompts, problem) = PromptSet::load(&path.with_file_name("prompts.toml"));
+    cfg.flow.prompts = prompts;
+    (cfg, warning.or(problem))
+}
+
+fn load_settings(path: &Path) -> (AppConfig, Option<String>) {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == ErrorKind::NotFound => return (AppConfig::default(), None),
@@ -406,12 +417,32 @@ pub fn load(path: &Path) -> (AppConfig, Option<String>) {
 
 /// Writes the config readable by the owner only; it can hold API keys.
 pub fn save(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+    write_private(
+        path,
+        &toml::to_string_pretty(cfg).map_err(|e| e.to_string())?,
+    )
+}
+
+/// Saves the prompts that differ from the defaults, and keeps the previous file as
+/// `prompts.toml.bak`: someone may have written it by hand.
+pub fn save_prompts(path: &Path, prompts: &PromptSet) -> Result<(), String> {
+    if path.exists() {
+        let old = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        write_private(&path.with_extension("toml.bak"), &old)?;
+    }
+    match prompts.overrides_toml() {
+        Some(text) => write_private(path, &text),
+        None if path.exists() => fs::remove_file(path).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let toml_text = toml::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    // Write beside the target and rename, so a crash cannot leave half a config.
-    // A symlinked config (dotfiles) keeps its link.
+    // Write beside the target and rename, so a crash cannot leave half a file.
+    // A symlinked file (dotfiles) keeps its link.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let temp = target.with_extension(format!("toml.tmp-{}", std::process::id()));
     let written = fs::OpenOptions::new()
@@ -420,7 +451,7 @@ pub fn save(path: &Path, cfg: &AppConfig) -> Result<(), String> {
         .mode(0o600)
         .open(&temp)
         .and_then(|mut file| {
-            file.write_all(toml_text.as_bytes())?;
+            file.write_all(text.as_bytes())?;
             file.sync_all()
         })
         .and_then(|()| fs::rename(&temp, &target));

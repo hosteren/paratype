@@ -83,6 +83,71 @@ pub(crate) fn recognise(
     Ok((hypotheses, ms))
 }
 
+/// One cleanup by the model in this process, with the check on what it wrote. The
+/// app, "Try it" in Settings and `paratype clean` all go through here.
+pub(crate) fn clean_locally(
+    flow: &FlowEngine,
+    cfg: &FlowConfig,
+    languages: &[String],
+    hypotheses: &[&str],
+    hints: &[PhoneticHint],
+) -> Result<(TranscribeOutput, GuardrailDecision), CoreError> {
+    let pack = cfg.prompts.pack(cfg.mode, languages, hypotheses);
+    let user_prompt = format_flow_user_prompt(hypotheses, hints);
+    let first = hypotheses.first().copied().unwrap_or_default();
+    let max_tokens = compute_flow_max_tokens(cfg, first) as i32;
+    let out = flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, max_tokens)?;
+    let decision = verify_llm_output(hypotheses, &out.text, cfg.mode);
+    Ok((out, decision))
+}
+
+/// The cleanup model that is loaded, or a fresh one when cleanup is off.
+pub(crate) fn local_model(
+    cfg: &AppConfig,
+    loaded: Option<Arc<FlowEngine>>,
+) -> Result<Arc<FlowEngine>, String> {
+    match loaded {
+        Some(engine) => Ok(engine),
+        None if !std::path::Path::new(&cfg.flow_model_path).exists() => {
+            Err("This needs a cleanup model: choose one under Cleanup and save first.".to_string())
+        }
+        None => FlowEngine::open(&cfg.flow_model_path)
+            .map(Arc::new)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// Three new HUD themes (TOML) from a sentence. Takes a few seconds: call off the UI thread.
+pub(crate) fn describe_look(
+    cfg: &AppConfig,
+    loaded: Option<Arc<FlowEngine>>,
+    wish: &str,
+) -> Result<Vec<String>, String> {
+    let wish: String = wish.trim().chars().take(300).collect();
+    if wish.is_empty() {
+        return Err("Describe the look first, in a few words.".to_string());
+    }
+    let pack = FlowPromptPack {
+        system: maker::INSTRUCTIONS.to_string(),
+        examples: maker::examples(),
+    };
+    let answer = if cfg.flow.backend == FlowBackend::Http {
+        let mut patient = cfg.flow.clone();
+        patient.timeout_ms = patient.timeout_ms.max(60_000);
+        ask_server(&patient, &pack, &wish, maker::MAX_TOKENS as usize).map_err(|e| e.to_string())?
+    } else {
+        local_model(cfg, loaded)?
+            .clean_chat_fewshot(&pack.system, &pack.examples, &wish, maker::MAX_TOKENS)
+            .map_err(|e| e.to_string())?
+            .text
+    };
+    let made = maker::themes(&strip_thinking_blocks(&answer), &wish);
+    if made.is_empty() {
+        return Err("The model's answer had no colours in it. Try other words.".to_string());
+    }
+    Ok(made)
+}
+
 pub(crate) fn run_pipeline(
     cfg: AppConfig,
     engine: Option<Arc<Engine>>,
@@ -152,13 +217,8 @@ pub(crate) fn run_pipeline(
             (alias_fallback, 0.0)
         } else if cfg.flow.backend != FlowBackend::Http && flow_engine.is_some() {
             let flow = flow_engine.as_ref().expect("checked is_some");
-            let pack =
-                build_flow_prompt_pack_for_text(cfg.flow.mode, &cfg.preferred_languages, &hyp_refs);
-            let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
-            let max_tokens = compute_flow_max_tokens(&cfg.flow, &alias_fallback) as i32;
-            match flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, max_tokens) {
-                Ok(out) => {
-                    let decision = verify_llm_output(&hyp_refs, &out.text, cfg.flow.mode);
+            match clean_locally(flow, &cfg.flow, &cfg.preferred_languages, &hyp_refs, &hints) {
+                Ok((out, decision)) => {
                     eprintln!(
                         "[paratype] flow=in_process ms={:.1} hints={} guardrail={} text={}",
                         out.transcribe_ms,

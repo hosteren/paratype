@@ -1,9 +1,13 @@
 mod canvas;
+mod clean;
 mod cli;
 mod commands;
 mod config;
+mod look_page;
+mod maker;
 mod pill;
 mod pipeline;
+mod prompts_page;
 mod recordings;
 mod score;
 mod settings;
@@ -21,32 +25,33 @@ use gtk4::gdk::Display;
 use gtk4::prelude::*;
 use gtk4::{
     gio, Application, Box as GtkBox, Button, CheckButton, CssProvider, DropDown, Entry, FlowBox,
-    Label, Orientation, PolicyType, ScrolledWindow, Stack, StackSwitcher, StackTransitionType,
-    Switch, Window, STYLE_PROVIDER_PRIORITY_APPLICATION, STYLE_PROVIDER_PRIORITY_USER,
+    Label, Orientation, PolicyType, ScrolledWindow, Stack, StackSidebar, StackTransitionType,
+    Switch, TextView, Window, STYLE_PROVIDER_PRIORITY_APPLICATION, STYLE_PROVIDER_PRIORITY_USER,
 };
 use paratype_audio::{
     is_bluetooth_source, list_input_devices, passes_noise_gate, resolve_default_source_id,
     AudioRecorder, BluetoothHfpProfile, CapturedAudio, WarmBluetoothMic, METER_BARS,
 };
-use paratype_core_sys::{Engine, FlowEngine};
+use paratype_core_sys::{CoreError, Engine, FlowEngine, TranscribeOutput};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
-    apply_exact_aliases, build_flow_prompt_pack, build_flow_prompt_pack_for_text,
-    build_whisper_initial_prompt, clean_hypotheses_with_http_fail_open, collapse_loop,
-    compute_flow_max_tokens, copy_to_clipboard, diagnose_inject, encode_wav_pcm16,
-    format_flow_user_prompt, inject_text, is_cleartext_remote, learn_correction, log_text,
-    retrieve_phonetic_hints, should_skip_llm_fast_path_with_limit, transcribe_via_api,
-    verify_llm_output, CleanupMode, FlowBackend, SttProvider,
+    apply_exact_aliases, ask_server, build_whisper_initial_prompt,
+    clean_hypotheses_with_http_fail_open, collapse_loop, compute_flow_max_tokens,
+    copy_to_clipboard, diagnose_inject, encode_wav_pcm16, format_flow_user_prompt, inject_text,
+    is_cleartext_remote, learn_correction, log_text, retrieve_phonetic_hints,
+    should_skip_llm_fast_path_with_limit, strip_thinking_blocks, transcribe_via_api,
+    verify_llm_output, CleanupMode, FlowBackend, FlowConfig, FlowPromptPack, GuardrailDecision,
+    PhoneticHint, SttProvider,
 };
 
 use crate::config::{
-    config_path, discover_flow_models, flair_css_path, load, save, AppConfig, PillPosition,
-    PreviewSize, PreviewStyle, ThemeMode,
+    config_path, discover_flow_models, flair_css_path, load, prompts_path, save, save_prompts,
+    AppConfig, PillPosition, PreviewSize, PreviewStyle, ThemeMode,
 };
 use crate::pill::{PillPhase, PillWidgets};
 pub(crate) use crate::pipeline::recognise;
 use crate::pipeline::{keep_recording, run_pipeline, spawn_worker, write_debug_wav, Job};
-use crate::settings::show_settings_window;
+use crate::settings::{resting_state, show_settings_window};
 
 pub(crate) enum WorkerMsg {
     LivePreview(String),
@@ -145,7 +150,7 @@ fn startup_status(
     } else if config_broken {
         (
             PillPhase::Error,
-            "✕ Config error: using defaults (see log)",
+            "✕ Settings file error: using defaults (see log)",
             "config",
         )
     } else if !model_ready {
@@ -175,6 +180,8 @@ fn main() {
         Some(verb @ ("toggle" | "start" | "stop")) => std::process::exit(commands::control(verb)),
         Some("transcribe") => std::process::exit(commands::transcribe(&args[2..])),
         Some("score") => std::process::exit(score::score(&args[2..])),
+        Some("settings") => std::process::exit(cli::settings_pictures(&args[2..])),
+        Some("clean") => std::process::exit(clean::clean(&args[2..])),
         Some("config") => std::process::exit(commands::config(&args[2..])),
         Some("models") => std::process::exit(commands::models(&args[2..])),
         Some("recordings") => std::process::exit(commands::recordings_command(&args[2..])),
@@ -259,20 +266,7 @@ fn build_ui(app: &Application) {
         }
     }
 
-    let state = Rc::new(RefCell::new(RuntimeState {
-        cfg: cfg.clone(),
-        recorder: None,
-        warm_bt: None,
-        bt_warming: false,
-        bt_pending_capture: false,
-        engine: None,
-        flow_engine: None,
-        recording: false,
-        last_preview_poll: Instant::now(),
-        last_raw_asr: String::new(),
-        last_final_text: String::new(),
-        last_recording: None,
-    }));
+    let state = Rc::new(RefCell::new(resting_state(cfg.clone())));
 
     if cfg.stt.provider == SttProvider::Local && std::path::Path::new(&cfg.model_path).exists() {
         match Engine::open(&cfg.model_path) {
@@ -289,7 +283,7 @@ fn build_ui(app: &Application) {
                 let arc = Arc::new(flow);
                 spawn_flow_warmup(
                     Arc::clone(&arc),
-                    cfg.flow.mode,
+                    cfg.flow.clone(),
                     cfg.preferred_languages.clone(),
                 );
                 state.borrow_mut().flow_engine = Some(arc);
@@ -307,7 +301,7 @@ fn build_ui(app: &Application) {
     let tx_for_settings = work_tx.clone();
 
     let open_settings = Rc::new(move || {
-        show_settings_window(
+        let _ = show_settings_window(
             &app_for_settings,
             Rc::clone(&state_for_settings),
             &provider_for_settings,
@@ -833,13 +827,16 @@ fn build_ui(app: &Application) {
                 },
                 WorkerMsg::FlowSwitched { model_path, result } => match result {
                     Ok(flow) => {
-                        let (mode, langs) = {
+                        let (flow_cfg, langs) = {
                             let mut st_mut = state_tick.borrow_mut();
                             st_mut.flow_engine = Some(Arc::clone(&flow));
                             st_mut.cfg.flow_model_path = model_path.clone();
-                            (st_mut.cfg.flow.mode, st_mut.cfg.preferred_languages.clone())
+                            (
+                                st_mut.cfg.flow.clone(),
+                                st_mut.cfg.preferred_languages.clone(),
+                            )
                         };
-                        spawn_flow_warmup(flow, mode, langs);
+                        spawn_flow_warmup(flow, flow_cfg, langs);
                         let name = std::path::Path::new(&model_path)
                             .file_stem()
                             .and_then(|s| s.to_str())
@@ -957,15 +954,16 @@ pub(crate) fn warn_cleartext(cfg: &AppConfig) {
 
 pub(crate) fn spawn_flow_warmup(
     flow: Arc<FlowEngine>,
-    mode: CleanupMode,
+    cfg: FlowConfig,
     preferred_languages: Vec<String>,
 ) {
+    let mode = cfg.mode;
     if mode == CleanupMode::Off {
         return;
     }
     thread::spawn(move || {
         let t0 = Instant::now();
-        let pack = build_flow_prompt_pack(mode, &preferred_languages);
+        let pack = cfg.prompts.pack(mode, &preferred_languages, &[]);
         match flow.warmup(&pack.system, &pack.examples) {
             Ok(()) => {
                 if matches!(mode, CleanupMode::Clean | CleanupMode::Concise)
@@ -973,11 +971,9 @@ pub(crate) fn spawn_flow_warmup(
                         .iter()
                         .any(|l| l.eq_ignore_ascii_case("da"))
                 {
-                    let da_pack = build_flow_prompt_pack_for_text(
-                        mode,
-                        &preferred_languages,
-                        &["Øh skal vi"],
-                    );
+                    let da_pack = cfg
+                        .prompts
+                        .pack(mode, &preferred_languages, &["Øh skal vi"]);
                     if let Err(err) = flow.warmup(&da_pack.system, &da_pack.examples) {
                         eprintln!("[paratype] danish flow warmup warning: {err}");
                     }

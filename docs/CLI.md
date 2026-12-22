@@ -17,6 +17,9 @@ machine-readable output; errors go to stderr.
 | `paratype recordings list [--json]` \| `review` \| `delete <name\|all>` | your opt-in recordings |
 | `paratype replay [model]` | transcribe the recordings again and score them |
 | `paratype score <clips.jsonl> [--model m]` | word error rate of a model (always JSON) |
+| `paratype clean <cases.jsonl> [--model m] [--prompts p.toml]` | run cleanup on test cases, with the app's own prompts and safety checks (always JSON) |
+| `paratype theme …` | list, copy, check, preview, add and [describe themes](THEMES.md) |
+| `paratype settings --png <folder>` | save a picture of every Settings page; changes nothing |
 
 Exit codes: `0` done, `1` failed (`doctor`: something needed is missing), `2`
 wrong usage, `3` the app is not running.
@@ -42,6 +45,18 @@ start the microphone; the HUD shows when it is recording.
 `stt.url`, `flow.backend`, `flow.endpoint`) unless you add `--allow-remote`.
 API keys cannot be set from the command line: put the key in an environment
 variable and set `stt.api_key_env` to its name.
+
+## Case lists for `clean`
+
+One JSON object per line. `heard` is one guess or several; `mode` (`clean`,
+`concise` or `code`), `languages` and `hints` are optional.
+
+```json
+{"id": "a1", "mode": "clean", "heard": ["um meet at three no wait four"]}
+```
+
+Each answer has `text` (what would be typed), `model_wrote`, `check` (what the safety
+check decided) and `ms`.
 
 ## Clip lists for `score`
 

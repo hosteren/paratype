@@ -52,4 +52,4 @@ for name in "${recorded[@]}"; do
 done
 echo
 echo "If mSBC sounds like static or transcribes badly and CVSD does not, set"
-echo "Settings -> General -> Bluetooth codec to CVSD and keep the mic open between dictations."
+echo "Settings -> General -> Keep the Bluetooth mic open, and Settings -> Advanced -> Bluetooth call codec to CVSD."

@@ -146,7 +146,7 @@ Some adapter and headset pairs produce noise with mSBC, the wideband call codec.
 scripts/bt-check.sh   # records you twice, transcribes and plays back
 ```
 
-If CVSD wins, choose it in **Settings → General → Bluetooth codec** (shown when the microphone is a Bluetooth one). Paratype switches the headset to call mode when you press the hotkey. It switches back as soon as you stop, or after a minute without dictation while **Keep the Bluetooth mic open between dictations** is on.
+If CVSD wins, choose it in **Settings → Advanced → Bluetooth call codec**. Paratype switches the headset to call mode when you press the hotkey. It switches back as soon as you stop, or after a minute without dictation while **Keep the Bluetooth mic open between dictations** is on.
 
 ### Music pauses or sounds worse while dictating
 
@@ -167,7 +167,7 @@ If it still appears, log out and in. Set it back with `true`.
 
 ## Debugging with your own voice
 
-Turn on **Settings → Advanced → Keep recordings** and Paratype stores each clip and what it heard in `~/.local/share/paratype/recordings/`, readable only by you, newest 1000 kept. Then compare models or settings without speaking again:
+Turn on **Settings → Advanced → Keep my recordings** and Paratype stores each clip and what it heard in `~/.local/share/paratype/recordings/`, readable only by you, newest 1000 kept. Then compare models or settings without speaking again:
 
 ```bash
 paratype replay                       # current model
@@ -180,7 +180,7 @@ Write what you really said into a clip's `.json` (`"said"`), or correct it in th
 ## Known limits
 
 - **GNOME Wayland has no layer-shell.** The HUD is an ordinary window there and can take focus.
-- **Pasting.** Where Paratype has to paste (KDE and GNOME Wayland, and long text elsewhere) it presses Shift+Insert, which works in terminals as well as ordinary windows. If you have bound that key to something else, turn off **Restore clipboard after pasting** and paste by hand.
+- **Pasting.** Where Paratype has to paste (KDE and GNOME Wayland, and long text elsewhere) it presses Shift+Insert, which works in terminals as well as ordinary windows. If you have bound that key to something else, turn off **Put my clipboard back afterwards** and paste by hand.
 - The default model (Parakeet v3) gets 13.3% of words wrong on 1,577 held-out FLEURS clips: 5.9% in English, 18.6% in Danish. For Danish a Whisper model does much better; see [benchmarks](docs/BENCHMARKS.md). Ekko is experimental and currently unreliable.
 - Logs hold timings and lengths, not your words. Set `PARATYPE_LOG_TRANSCRIPTS=1` to include text while debugging.
 

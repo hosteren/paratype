@@ -551,30 +551,45 @@ button.paratype-mini-btn:hover, button.paratype-icon-btn:hover { border-color: @
 button.paratype-icon-btn.recording { background-color: @accent; color: @accent_ink; border-color: @accent; }
 button.paratype-quit-btn:hover { border-color: @error; color: @error; }
 
-window.paratype-settings { background-color: @well; color: @text; }
+window.paratype-settings, .paratype-settings-body { background-color: @well; color: @text; }
 .paratype-card { background-color: @surface; border: 1px solid @border ; border-radius: $radius; padding: 12px 14px; }
 .paratype-heading { font-family: $preview_font; font-size: 18px; font-weight: 700; color: @text; }
 .paratype-section { font-family: $preview_font; font-size: 14px; font-weight: 700; color: @accent; }
 button.paratype-primary { background-image: none; background-color: @accent; color: @accent_ink; border-radius: $radius; font-weight: 600; }
 
-stackswitcher.paratype-tabs { border-bottom: 1px solid @border ; padding-bottom: 0px; }
-stackswitcher.paratype-tabs button {
-    background: transparent;
-    background-image: none;
-    box-shadow: none;
-    color: @muted;
-    border: 1px solid transparent;
-    border-bottom: 2px solid transparent;
-    border-radius: 4px 4px 0px 0px;
-    padding: 6px 12px;
-    font-family: $ui_font;
-    font-size: 13px;
-    font-weight: 600;
+stacksidebar.paratype-sidebar { border-right: 1px solid @border ; }
+stacksidebar.paratype-sidebar list { background-color: @surface; color: @text; padding: 8px; }
+stacksidebar.paratype-sidebar row { color: @muted; border-radius: $radius; padding: 8px 12px; margin-bottom: 2px; font-family: $ui_font; font-weight: 600; }
+stacksidebar.paratype-sidebar row:hover { color: @text; background-color: @chip; }
+stacksidebar.paratype-sidebar row:selected { background-color: @accent; color: @accent_ink; }
+stacksidebar.paratype-sidebar row:focus-visible { outline: 2px solid @text ; outline-offset: -3px; }
+
+.paratype-settings-body entry, .paratype-settings-body dropdown > button {
+    background-image: none; background-color: @chip; color: @text; border: 1px solid @border ; border-radius: $radius; box-shadow: none; outline: none;
 }
-stackswitcher.paratype-tabs button:hover { color: @text; background-color: @surface; }
-stackswitcher.paratype-tabs button:focus-visible { outline: 2px solid @accent ; outline-offset: -2px; }
-stackswitcher.paratype-tabs button:checked { background-color: @surface; color: @text; border-color: @border; border-bottom: 2px solid @accent ; }
-.paratype-settings-footer { border-top: 1px solid @border ; padding-top: 10px; }
+.paratype-settings-body entry { caret-color: @text; }
+.paratype-settings-body entry:focus-within, .paratype-settings-body dropdown > button:focus-visible { border-color: @accent; }
+.paratype-settings-body dropdown > button:hover { border-color: @accent; }
+.paratype-settings-body entry placeholder { color: @muted; }
+.paratype-settings-body dropdown popover contents { background-color: @surface; color: @text; border: 1px solid @border ; }
+.paratype-settings-body dropdown popover listview { background-color: transparent; color: @text; }
+.paratype-settings-body dropdown popover row:hover { background-color: @chip; }
+.paratype-settings-body dropdown popover row:selected { background-color: @accent; color: @accent_ink; }
+.paratype-settings-body switch { background-image: none; background-color: @chip; border: 1px solid @muted ; }
+.paratype-settings-body switch:checked { background-color: @accent; border-color: @accent; }
+.paratype-settings-body switch > slider { background-image: none; background-color: @text; border-color: transparent; }
+.paratype-settings-body switch:checked > slider { background-color: @accent_ink; }
+.paratype-settings-body checkbutton check { background-image: none; background-color: @chip; border: 1px solid @muted ; color: @accent_ink; }
+.paratype-settings-body checkbutton check:checked { background-color: @accent; border-color: @accent; }
+.paratype-settings-body button:disabled { opacity: 0.5; }
+.paratype-tip { color: @muted; border: 1px solid @muted ; border-radius: 9px; min-width: 16px; min-height: 16px; font-size: 10px; font-weight: 700; }
+.paratype-note { color: @muted; font-size: 12px; }
+.paratype-problem { color: @error; font-size: 13px; }
+textview.paratype-text, textview.paratype-text text { background-color: @well; color: @text; font-family: $mono_font; font-size: 12px; }
+button.paratype-look { background-image: none; background-color: transparent; color: @text; border: 2px solid transparent; border-radius: 10px; padding: 6px; }
+button.paratype-look:hover { border-color: @border; }
+button.paratype-look.chosen { border-color: @accent; }
+.paratype-settings-footer { border-top: 1px solid @border ; padding: 10px 16px; }
 "#;
 
 #[cfg(test)]

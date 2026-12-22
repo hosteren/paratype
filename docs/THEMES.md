@@ -14,6 +14,20 @@ Give your agent this file and a sentence:
 > Read docs/THEMES.md and make me a Paratype theme that looks like an old radio
 > with a green glow. Show me the picture before I choose it.
 
+## Describe a look
+
+In **Settings → Look**, type a sentence such as "an old radio with a green glow" and
+press **Make three looks**. Your own cleanup model picks the colours, a character, a
+wave and a few words; Paratype builds the themes and makes sure they are readable. Try
+each one on the real bar, and save the one you like. It becomes an ordinary theme file,
+so you can keep editing it. The same from a terminal, which keeps all three:
+
+```bash
+paratype theme describe "an old radio with a green glow"
+```
+
+If cleanup runs on a server, the sentence is sent to that server.
+
 ## Instructions for an agent
 
 1. Start from the closest theme: `paratype theme new <id> [from]`. It writes
@@ -29,7 +43,7 @@ Give your agent this file and a sentence:
    This opens a window for about a second and needs a desktop session.
 5. Ask yourself: with the text covered, can you still tell ready, listening,
    thinking, done and error apart? If not, change the layers.
-6. Show the person the picture. They pick the theme in **Settings → Look → Theme**.
+6. Show the person the picture. They pick the theme in **Settings → Look**.
 
 By hand, leave `paratype theme preview <id> --state all` open: it follows the file
 each time you save. `paratype theme add <file.toml>` checks a theme someone sent you
