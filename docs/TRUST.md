@@ -53,7 +53,8 @@ mode and it stays open until a minute of silence.
 
 Logs contain timings and lengths, not your words, unless you set
 `PARATYPE_LOG_TRANSCRIPTS=1`. `PARATYPE_DEBUG_WAV=1` keeps the last clip in your
-runtime directory. The clipboard is used for pasting and then restored.
+runtime directory. The clipboard and the primary selection (middle click) are used
+for pasting and then restored.
 
 ## Who else can control it
 

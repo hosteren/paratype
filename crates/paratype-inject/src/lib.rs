@@ -307,6 +307,9 @@ pub fn select_wayland_strategy(doc: &InjectDoctorReport) -> &'static str {
     }
 }
 
+/// How long the other window gets to read the text before the old clipboard returns.
+const PASTE_SETTLE: Duration = Duration::from_millis(80);
+
 fn inject_wayland(
     text: &str,
     preserve_clipboard: bool,
@@ -322,22 +325,43 @@ fn inject_wayland(
     }
 
     if doc.has_wl_copy {
-        let prev = if preserve_clipboard && doc.has_wl_paste {
-            save_wayland_clipboard()
+        let can_press = doc.has_wtype || doc.has_ydotool;
+        let keep = preserve_clipboard && doc.has_wl_paste && can_press;
+        let prev = keep.then(|| save_wayland_clipboard(&[])).flatten();
+        let prev_primary = keep
+            .then(|| save_wayland_clipboard(&["--primary"]))
+            .flatten();
+        run_with_stdin("wl-copy", &[], text.as_bytes())?;
+        // Shift+Insert pastes in terminals too, where Ctrl+V does not. Some read the
+        // clipboard for it and some the primary selection, so the text is in both.
+        // Not every compositor has a primary selection; the clipboard still works.
+        if can_press {
+            let _ = run_with_stdin("wl-copy", &["--primary"], text.as_bytes());
+        }
+        let pressed = if doc.has_wtype
+            && run_args("wtype", &["-M", "shift", "-k", "Insert", "-m", "shift"]).is_ok()
+        {
+            Some("wl-copy+wtype")
+        } else if doc.has_ydotool
+            && run_args("ydotool", &["key", "42:1", "110:1", "110:0", "42:0"]).is_ok()
+        {
+            Some("wl-copy+ydotool")
         } else {
             None
         };
-        run_with_stdin("wl-copy", &[], text.as_bytes())?;
-        if doc.has_wtype && run_args("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]).is_ok() {
-            restore_wayland_clipboard(prev);
-            return Ok("wl-copy+wtype");
+        if keep {
+            if pressed.is_some() {
+                std::thread::sleep(PASTE_SETTLE);
+                restore_wayland_clipboard(&[], prev);
+            }
+            // The dictated text must not stay behind on middle click.
+            if prev_primary.is_some() {
+                restore_wayland_clipboard(&["--primary"], prev_primary);
+            } else {
+                let _ = run_args("wl-copy", &["--primary", "--clear"]);
+            }
         }
-        if doc.has_ydotool && run_args("ydotool", &["key", "29:1", "47:1", "47:0", "29:0"]).is_ok()
-        {
-            restore_wayland_clipboard(prev);
-            return Ok("wl-copy+ydotool");
-        }
-        return Ok("wl-copy");
+        return Ok(pressed.unwrap_or("wl-copy"));
     }
 
     if doc.has_ydotool {
@@ -362,17 +386,22 @@ fn inject_x11(
     }
 
     if doc.has_xsel {
-        let prev = if preserve_clipboard {
-            read_stdout("xsel", &["-ob"]).ok()
-        } else {
-            None
-        };
+        let keep = preserve_clipboard && doc.has_xdotool;
+        let prev = keep.then(|| read_stdout("xsel", &["-ob"]).ok()).flatten();
+        let prev_primary = keep.then(|| read_stdout("xsel", &["-op"]).ok()).flatten();
         run_with_stdin("xsel", &["-ib"], text.as_bytes())?;
         if doc.has_xdotool {
-            let _ = run_args("xdotool", &["key", "--clearmodifiers", "ctrl+v"]);
+            // Both selections and Shift+Insert: see `inject_wayland`.
+            let _ = run_with_stdin("xsel", &["-ip"], text.as_bytes());
+            let _ = run_args("xdotool", &["key", "--clearmodifiers", "shift+Insert"]);
+            if keep {
+                std::thread::sleep(PASTE_SETTLE);
+            }
             if let Some(old) = prev {
-                std::thread::sleep(Duration::from_millis(80));
                 let _ = run_with_stdin("xsel", &["-ib"], &old);
+            }
+            if let Some(old) = prev_primary {
+                let _ = run_with_stdin("xsel", &["-ip"], &old);
             }
             return Ok("xsel+xdotool");
         }
@@ -435,17 +464,18 @@ fn pick_clipboard_type(listing: &str) -> Option<&str> {
         .or_else(|| types().next())
 }
 
-fn save_wayland_clipboard() -> Option<(String, Vec<u8>)> {
-    let listing = String::from_utf8(read_stdout("wl-paste", &["-l"]).ok()?).ok()?;
+/// `which` is empty for the clipboard, or `--primary`.
+fn save_wayland_clipboard(which: &[&str]) -> Option<(String, Vec<u8>)> {
+    let paste = |args: &[&str]| read_stdout("wl-paste", &[which, args].concat()).ok();
+    let listing = String::from_utf8(paste(&["-l"])?).ok()?;
     let mime = pick_clipboard_type(&listing)?.to_string();
-    let data = read_stdout("wl-paste", &["-n", "-t", &mime]).ok()?;
+    let data = paste(&["-n", "-t", &mime])?;
     Some((mime, data))
 }
 
-fn restore_wayland_clipboard(saved: Option<(String, Vec<u8>)>) {
+fn restore_wayland_clipboard(which: &[&str], saved: Option<(String, Vec<u8>)>) {
     if let Some((mime, data)) = saved {
-        std::thread::sleep(Duration::from_millis(80));
-        let _ = run_with_stdin("wl-copy", &["-t", &mime], &data);
+        let _ = run_with_stdin("wl-copy", &[which, &["-t", &mime]].concat(), &data);
     }
 }
 
