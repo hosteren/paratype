@@ -134,6 +134,35 @@ struct StateCache {
     }
 };
 
+struct ggml_tensor* hadamard_mul(struct ggml_context* ctx, struct ggml_tensor* h, struct ggml_tensor* x) {
+    struct ggml_tensor* y = ggml_mul_mat(ctx, h, x);
+    y->op_params[1] = GGML_HINT_SRC0_IS_HADAMARD;
+    return y;
+}
+
+// Transforms every block of a [width, n_tokens] tensor.
+struct ggml_tensor* hadamard_blocks(struct ggml_context* ctx,
+                                    const bonsai::Model& m,
+                                    struct ggml_tensor* x,
+                                    int width,
+                                    int n_tokens) {
+    const int64_t lo = m.hadamard_lo->ne[0];
+    struct ggml_tensor* cur = ggml_cont(ctx, x);
+    if (!m.hadamard_hi) {
+        cur = hadamard_mul(ctx, m.hadamard_lo, ggml_reshape_3d(ctx, cur, lo, width / lo, n_tokens));
+        return ggml_reshape_2d(ctx, cur, width, n_tokens);
+    }
+    // Entry (i, j) of H is the parity of i & j, so the low and high bits of the
+    // position transform one after the other.
+    const int64_t hi = m.hadamard_hi->ne[0];
+    const int64_t rest = width / (lo * hi) * n_tokens;
+    cur = hadamard_mul(ctx, m.hadamard_lo, ggml_reshape_3d(ctx, cur, lo, hi, rest));
+    cur = ggml_cont(ctx, ggml_transpose(ctx, cur));
+    cur = hadamard_mul(ctx, m.hadamard_hi, cur);
+    cur = ggml_cont(ctx, ggml_transpose(ctx, cur));
+    return ggml_reshape_2d(ctx, cur, width, n_tokens);
+}
+
 struct ggml_tensor* hadamard_fwd(struct ggml_context* ctx,
                                   const bonsai::Model& m,
                                   const struct ggml_tensor* w,
@@ -143,12 +172,7 @@ struct ggml_tensor* hadamard_fwd(struct ggml_context* ctx,
     if (!m.is_hadamard_weight(w)) return x;
     auto it = m.signs_by_width.find(width);
     if (it == m.signs_by_width.end()) return x;
-    struct ggml_tensor* scaled = ggml_mul(ctx, x, it->second);
-    const int blk = m.hp.hadamard_block_size;
-    struct ggml_tensor* x3 = ggml_reshape_3d(ctx, ggml_cont(ctx, scaled), blk, width / blk, n_tokens);
-    struct ggml_tensor* y3 = ggml_mul_mat(ctx, m.hadamard_blk, x3);
-    y3->op_params[1] = GGML_HINT_SRC0_IS_HADAMARD;
-    return ggml_reshape_2d(ctx, y3, width, n_tokens);
+    return hadamard_blocks(ctx, m, ggml_mul(ctx, x, it->second), width, n_tokens);
 }
 
 struct ggml_tensor* hadamard_inv(struct ggml_context* ctx,
@@ -159,12 +183,7 @@ struct ggml_tensor* hadamard_inv(struct ggml_context* ctx,
     if (!m.hp.has_hadamard) return x;
     auto it = m.signs_by_width.find(width);
     if (it == m.signs_by_width.end()) return x;
-    const int blk = m.hp.hadamard_block_size;
-    struct ggml_tensor* x3 = ggml_reshape_3d(ctx, ggml_cont(ctx, x), blk, width / blk, n_tokens);
-    struct ggml_tensor* y3 = ggml_mul_mat(ctx, m.hadamard_blk, x3);
-    y3->op_params[1] = GGML_HINT_SRC0_IS_HADAMARD;
-    struct ggml_tensor* y2 = ggml_reshape_2d(ctx, y3, width, n_tokens);
-    return ggml_mul(ctx, y2, it->second);
+    return ggml_mul(ctx, hadamard_blocks(ctx, m, x, width, n_tokens), it->second);
 }
 
 bool eval_step(const bonsai::Model& m,

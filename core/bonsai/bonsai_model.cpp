@@ -344,13 +344,16 @@ bool Model::load(const char* gguf_path, std::string& err) {
     if (hp.has_hadamard) {
         // Create auxiliary tensors for Hadamard matrix & explicit sign vectors.
         struct ggml_init_params ep = {
-            /* .mem_size   = */ ggml_tensor_overhead() * (sign_widths.size() + 4),
+            /* .mem_size   = */ ggml_tensor_overhead() * (sign_widths.size() + 5),
             /* .mem_buffer = */ nullptr,
             /* .no_alloc   = */ true,
         };
         extra_ctx = ggml_init(ep);
         const int blk = hp.hadamard_block_size;
-        hadamard_blk = ggml_new_tensor_2d(extra_ctx, GGML_TYPE_F32, blk, blk);
+        const int lo = blk > 512 ? 64 : blk;
+        const int hi = blk / lo;
+        hadamard_lo = ggml_new_tensor_2d(extra_ctx, GGML_TYPE_F32, lo, lo);
+        if (hi > 1) hadamard_hi = ggml_new_tensor_2d(extra_ctx, GGML_TYPE_F32, hi, hi);
         std::vector<struct ggml_tensor*> sign_tensors;
         for (int w : sign_widths) {
             struct ggml_tensor* st = ggml_new_tensor_1d(extra_ctx, GGML_TYPE_F32, w);
@@ -363,15 +366,19 @@ bool Model::load(const char* gguf_path, std::string& err) {
             return false;
         }
 
-        std::vector<float> hmat(static_cast<size_t>(blk) * blk);
-        const float hscale = 1.0f / std::sqrt(static_cast<float>(blk));
-        for (int row = 0; row < blk; ++row) {
-            for (int col = 0; col < blk; ++col) {
-                int parity = __builtin_popcount(static_cast<unsigned int>(row & col)) & 1;
-                hmat[static_cast<size_t>(row) * blk + col] = parity ? -hscale : hscale;
+        for (struct ggml_tensor* factor : {hadamard_lo, hadamard_hi}) {
+            if (!factor) continue;
+            const int n = static_cast<int>(factor->ne[0]);
+            std::vector<float> hmat(static_cast<size_t>(n) * n);
+            const float hscale = 1.0f / std::sqrt(static_cast<float>(n));
+            for (int row = 0; row < n; ++row) {
+                for (int col = 0; col < n; ++col) {
+                    int parity = __builtin_popcount(static_cast<unsigned int>(row & col)) & 1;
+                    hmat[static_cast<size_t>(row) * n + col] = parity ? -hscale : hscale;
+                }
             }
+            ggml_backend_tensor_set(factor, hmat.data(), 0, hmat.size() * sizeof(float));
         }
-        ggml_backend_tensor_set(hadamard_blk, hmat.data(), 0, hmat.size() * sizeof(float));
         for (size_t wi = 0; wi < sign_tensors.size(); ++wi) {
             ggml_backend_tensor_set(
                 sign_tensors[wi], sign_data[wi].data(), 0, sign_data[wi].size() * sizeof(float));

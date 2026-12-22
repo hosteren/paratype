@@ -97,7 +97,10 @@ struct Model {
     struct ggml_tensor* token_embd = nullptr;
     struct ggml_tensor* output_norm = nullptr;
     struct ggml_tensor* output_weight = nullptr;
-    struct ggml_tensor* hadamard_blk = nullptr; // [block_size, block_size]
+    // The block transform. Blocks over 512 are two factors (H_4096 = H_64 x H_64),
+    // because no GPU backend has a fast transform above 512.
+    struct ggml_tensor* hadamard_lo = nullptr;
+    struct ggml_tensor* hadamard_hi = nullptr; // null when one factor is enough
     std::unordered_map<int, struct ggml_tensor*> signs_by_width;
     std::unordered_set<std::string> hadamard_weights;
 
