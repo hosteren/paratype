@@ -6,7 +6,7 @@ Local-first voice dictation for Linux, Wayland and X11. Hold **Alt+Super**, spea
 
 Rust + C++17/GGML + GTK4. Speech is recognised on your machine by default; a remote voice API is an explicit opt-in.
 
-![Six built-in HUD themes](docs/img/themes.png)
+![Six of the built-in HUD themes](docs/img/themes.png)
 
 **Installing with an AI agent?** Give it this line:
 
@@ -20,7 +20,8 @@ What it touches on your machine: [docs/TRUST.md](docs/TRUST.md).
 - **Or your own voice API:** any OpenAI-compatible `/v1/audio/transcriptions` endpoint, with URL and key.
 - **Optional "Flow" cleanup:** a local LLM (or OpenAI-compatible chat endpoint) fixes punctuation and self-corrections. Off by default; if it fails you get the raw transcript.
 - **Keeps your focus:** the floating HUD never takes keyboard focus on compositors with layer-shell.
-- **Themes:** six built in, and [a one-file format](docs/THEMES.md) your AI agent can write for you.
+- **Themes:** seven built in, from plain ink to a UFO that beams up a cow with your voice.
+  [One safe file](docs/THEMES.md) sets colours, pixel art and motion, and your AI agent can write it.
 
 ## Quick start
 

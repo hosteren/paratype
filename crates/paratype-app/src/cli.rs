@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk4::gdk::Display;
 use gtk4::gio::ApplicationFlags;
@@ -32,12 +32,42 @@ paratype score <clips.jsonl> [--model m]    word error rates for a model
 Add --json for machine-readable output. See docs/CLI.md.
 
 paratype theme list                  built-in and user themes
+paratype theme new <id> [name]       copy a theme to your theme folder to edit
+paratype theme add <file.toml>       check a theme file and add it to Settings
 paratype theme check <file|name>     validate a theme (syntax, colours, contrast)
-paratype theme preview <file|name>   show the HUD with sample content
+paratype theme preview <file|name>   show the HUD; follows your edits as you save
     --light                          use the light palette
-    --state ready|recording|error    HUD state to show (default: recording)
+    --state recording                ready, recording, thinking, done, error or all
     --png <out.png>                  write a screenshot and exit
 ";
+
+/// The text of a user theme or built-in, to start a new one from.
+fn source(id: &str) -> Result<String, String> {
+    let file = theme::user_theme_dir().join(format!("{id}.toml"));
+    theme::load(id, &theme::user_theme_dir())?;
+    if file.is_file() {
+        return std::fs::read_to_string(file).map_err(|e| e.to_string());
+    }
+    let builtin = theme::BUILTIN.iter().find(|(name, _)| *name == id);
+    Ok(builtin
+        .map(|(_, raw)| (*raw).to_string())
+        .unwrap_or_default())
+}
+
+fn add(id: &str, raw: Result<String, String>) -> i32 {
+    match raw.and_then(|raw| theme::install(id, &raw, &theme::user_theme_dir())) {
+        Ok(file) => {
+            println!("wrote {}", file.display());
+            println!("look: paratype theme preview {id} --state all");
+            println!("use:  Settings → Look → Theme");
+            0
+        }
+        Err(err) => {
+            eprintln!("{}", printable(&err));
+            1
+        }
+    }
+}
 
 /// A path to a `.toml` file, otherwise a theme name.
 fn resolve(spec: &str) -> Result<Theme, String> {
@@ -75,6 +105,14 @@ pub fn theme_command(args: &[String]) -> i32 {
             }
             0
         }
+        ["new", id] => add(id, source(theme::DEFAULT_THEME)),
+        ["new", id, from] => add(id, source(from)),
+        ["add", file] => {
+            let path = Path::new(file);
+            let id = path.file_stem().unwrap_or_default().to_string_lossy();
+            let raw = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"));
+            add(&id, raw)
+        }
         ["check", spec] => match resolve(spec) {
             Ok(t) => {
                 println!("ok: {}", paratype_inject::displayable(&t.name));
@@ -87,7 +125,7 @@ pub fn theme_command(args: &[String]) -> i32 {
         },
         ["preview", spec, options @ ..] => match preview_options(options).and_then(|opts| {
             let theme = resolve(spec)?;
-            preview(theme, opts)
+            preview(spec, theme, opts)
         }) {
             Ok(()) => 0,
             Err(err) => {
@@ -165,14 +203,14 @@ pub fn replay(model: Option<&str>) -> i32 {
 
 struct PreviewOptions {
     mode: ThemeMode,
-    phase: PillPhase,
+    phases: Vec<PillPhase>,
     png: Option<PathBuf>,
 }
 
 fn preview_options(mut words: &[&str]) -> Result<PreviewOptions, String> {
     let mut opts = PreviewOptions {
         mode: ThemeMode::Dark,
-        phase: PillPhase::Recording,
+        phases: vec![PillPhase::Recording],
         png: None,
     };
     loop {
@@ -183,10 +221,19 @@ fn preview_options(mut words: &[&str]) -> Result<PreviewOptions, String> {
                 words = rest;
             }
             ["--state", state, rest @ ..] => {
-                opts.phase = match *state {
-                    "ready" => PillPhase::Ready,
-                    "recording" => PillPhase::Recording,
-                    "error" => PillPhase::Error,
+                opts.phases = match *state {
+                    "ready" => vec![PillPhase::Ready],
+                    "recording" => vec![PillPhase::Recording],
+                    "thinking" => vec![PillPhase::Transcribing],
+                    "done" => vec![PillPhase::Done],
+                    "error" => vec![PillPhase::Error],
+                    "all" => vec![
+                        PillPhase::Ready,
+                        PillPhase::Recording,
+                        PillPhase::Transcribing,
+                        PillPhase::Done,
+                        PillPhase::Error,
+                    ],
                     other => return Err(format!("unknown state {other:?}")),
                 };
                 words = rest;
@@ -200,17 +247,65 @@ fn preview_options(mut words: &[&str]) -> Result<PreviewOptions, String> {
     }
 }
 
-fn preview(theme: Theme, opts: PreviewOptions) -> Result<(), String> {
+/// Sample speech: a loudness that rises and falls like a voice.
+fn sample_bars(time: f32) -> [f32; METER_BARS] {
+    std::array::from_fn(|i| {
+        let t = time * 6.0 + i as f32 * 0.9;
+        0.15 + 0.75 * (t.sin() * (t * 0.41).cos()).abs()
+    })
+}
+
+fn sample_pill(app: &Application, phase: PillPhase) -> PillWidgets {
+    let pill = PillWidgets::build(
+        app,
+        PillPosition::Floating,
+        Rc::new(|| {}),
+        Rc::new(|| {}),
+        Rc::new(|| {}),
+        Rc::new(|_| {}),
+    );
+    pill.set_flair(PreviewStyle::Theme, PreviewSize::Standard);
+    pill.set_preview(
+        PreviewStyle::Theme,
+        "",
+        Some("Send the invoice before five, and copy in the team."),
+        phase == PillPhase::Recording,
+    );
+    pill
+}
+
+fn sample_state(pill: &PillWidgets, phase: PillPhase) {
+    let (status, telemetry) = match phase {
+        PillPhase::Ready => ("✓ Ready · Hold Alt+Super", "132 ms"),
+        PillPhase::Recording => ("● Listening…", "2.4 s"),
+        PillPhase::Transcribing => ("● Transcribing…", "2.4 s"),
+        PillPhase::Done => ("✓ [wl-copy] Send the invoice…", "132 ms"),
+        PillPhase::Error => ("✕ Mic error: no input device", "audio err"),
+    };
+    pill.set_state(phase, status, telemetry);
+}
+
+/// When the theme's file last changed. `None` for a built-in.
+fn saved_at(spec: &str) -> Option<std::time::SystemTime> {
+    let file = if spec.ends_with(".toml") {
+        PathBuf::from(spec)
+    } else {
+        theme::user_theme_dir().join(format!("{spec}.toml"))
+    };
+    std::fs::metadata(file).ok()?.modified().ok()
+}
+
+fn preview(spec: &str, theme: Theme, opts: PreviewOptions) -> Result<(), String> {
     let app = Application::builder()
         .flags(ApplicationFlags::NON_UNIQUE)
         .build();
     let failed = Rc::new(Cell::new(false));
     let failed_in_app = Rc::clone(&failed);
-    let PreviewOptions { mode, phase, png } = opts;
+    let PreviewOptions { mode, phases, png } = opts;
+    let spec = spec.to_string();
 
     app.connect_activate(move |app| {
         let provider = CssProvider::new();
-        provider.load_from_string(&theme.css(mode));
         if let Some(display) = Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -218,40 +313,68 @@ fn preview(theme: Theme, opts: PreviewOptions) -> Result<(), String> {
                 STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
         }
-        let pill = PillWidgets::build(
-            app,
-            PillPosition::Floating,
-            Rc::new(|| {}),
-            Rc::new(|| {}),
-            Rc::new(|| {}),
-            Rc::new(|_| {}),
-        );
-        pill.apply_theme(&theme, mode);
-        pill.set_flair(PreviewStyle::Theme, PreviewSize::Standard);
-        let (status, telemetry) = match phase {
-            PillPhase::Ready => ("✓ Ready · Hold Alt+Super", "132 ms"),
-            PillPhase::Error => ("✕ Mic error: no input device", "audio err"),
-            _ => ("● Listening…", "2.4 s"),
+        let pills: Vec<(PillPhase, PillWidgets)> = phases
+            .iter()
+            .map(|phase| (*phase, sample_pill(app, *phase)))
+            .collect();
+        let dress = move |theme: &Theme, pills: &[(PillPhase, PillWidgets)]| {
+            provider.load_from_string(&theme.css(mode));
+            for (phase, pill) in pills {
+                pill.apply_theme(theme, mode);
+                sample_state(pill, *phase);
+            }
         };
-        pill.set_state(phase, status, telemetry);
-        pill.set_preview(
-            PreviewStyle::Theme,
-            "",
-            Some("Send the invoice before five, and copy in the team."),
-            phase == PillPhase::Recording,
-        );
-        let mut bars = [0.0f32; METER_BARS];
-        for (i, bar) in bars.iter_mut().enumerate() {
-            *bar = 0.15 + 0.75 * ((i as f32 * 0.9).sin() * (i as f32 * 0.37).cos()).abs();
+        dress(&theme, &pills);
+
+        let window = pills[0].1.window.clone();
+        if pills.len() > 1 {
+            // One picture of every state, so nothing is judged from a single look.
+            let sheet = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+            sheet.set_margin_top(12);
+            sheet.set_margin_bottom(12);
+            sheet.set_margin_start(12);
+            sheet.set_margin_end(12);
+            for (_, pill) in &pills {
+                let child = pill.window.child();
+                pill.window.set_child(None::<&gtk4::Widget>);
+                if let Some(child) = child {
+                    sheet.append(&child);
+                }
+            }
+            window.set_child(Some(&sheet));
         }
-        pill.update_bars(bars);
-        pill.window.present();
+        window.present();
+
+        let started = Instant::now();
+        let still = png.is_some();
+        let mut seen = saved_at(&spec);
+        let spec = spec.clone();
+        gtk4::glib::timeout_add_local(Duration::from_millis(35), move || {
+            let time = started.elapsed().as_secs_f32();
+            for (phase, pill) in &pills {
+                if *phase == PillPhase::Recording {
+                    pill.update_bars(sample_bars(if still { 0.0 } else { time }));
+                }
+                pill.animate();
+            }
+            let now = saved_at(&spec);
+            if now != seen {
+                seen = now;
+                match resolve(&spec) {
+                    Ok(theme) => {
+                        dress(&theme, &pills);
+                        println!("reloaded");
+                    }
+                    Err(err) => eprintln!("{}", printable(&err)),
+                }
+            }
+            gtk4::glib::ControlFlow::Continue
+        });
 
         if let Some(path) = png.clone() {
             let app = app.clone();
-            let window = pill.window.clone();
             let failed = Rc::clone(&failed_in_app);
-            gtk4::glib::timeout_add_local_once(Duration::from_millis(700), move || {
+            gtk4::glib::timeout_add_local_once(Duration::from_millis(1100), move || {
                 if let Err(err) = screenshot(&window, &path) {
                     eprintln!("screenshot failed: {err}");
                     failed.set(true);

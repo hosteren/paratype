@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::canvas::{Kind, Layer, Token};
 use crate::config::ThemeMode;
 
 pub const DEFAULT_THEME: &str = "paper-ink";
 
-const BUILTIN: &[(&str, &str)] = &[
+pub(crate) const BUILTIN: &[(&str, &str)] = &[
     ("paper-ink", include_str!("../../../themes/paper-ink.toml")),
     ("phosphor", include_str!("../../../themes/phosphor.toml")),
     ("dot", include_str!("../../../themes/dot.toml")),
@@ -25,6 +26,7 @@ const BUILTIN: &[(&str, &str)] = &[
         "index-card",
         include_str!("../../../themes/index-card.toml"),
     ),
+    ("moofo", include_str!("../../../themes/moofo.toml")),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,6 +43,11 @@ pub struct Theme {
     pub waveform: Waveform,
     #[serde(default)]
     pub show: Show,
+    #[serde(default)]
+    pub words: Words,
+    /// Drawn in order in the waveform's place. Empty: the plain waveform.
+    #[serde(default)]
+    pub layer: Vec<Layer>,
     pub dark: Palette,
     pub light: Palette,
 }
@@ -112,6 +119,32 @@ impl Default for Waveform {
             width: 92,
             height: 20,
         }
+    }
+}
+
+/// The theme's own words for the three everyday states. The mark in front, the
+/// hotkey, errors and "Sending to server" always stay as they are.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Words {
+    pub ready: String,
+    pub listening: String,
+    pub thinking: String,
+}
+
+impl Words {
+    pub fn apply(&self, status: &str) -> String {
+        for (standard, own) in [
+            ("✓ Ready", &self.ready),
+            ("● Listening…", &self.listening),
+            ("● Transcribing…", &self.thinking),
+        ] {
+            if let Some(rest) = status.strip_prefix(standard).filter(|_| !own.is_empty()) {
+                let mark = standard.split(' ').next().unwrap_or_default();
+                return format!("{mark} {own}{rest}");
+            }
+        }
+        status.to_string()
     }
 }
 
@@ -233,7 +266,26 @@ fn css_font_list(list: &str) -> String {
         .join(", ")
 }
 
+const MAX_LAYERS: usize = 16;
+
 impl Theme {
+    /// What to draw: the theme's layers, or its plain waveform as one layer.
+    pub fn layers(&self) -> Vec<Layer> {
+        if !self.layer.is_empty() {
+            return self.layer.clone();
+        }
+        let kind = match self.waveform.style {
+            WaveStyle::Bars => Kind::Bars,
+            WaveStyle::Line => Kind::Line,
+            WaveStyle::Dots => Kind::Dots,
+        };
+        vec![Layer {
+            kind,
+            color: Token::Accent,
+            ..Layer::default()
+        }]
+    }
+
     pub fn palette(&self, mode: ThemeMode) -> &Palette {
         match mode {
             ThemeMode::Dark => &self.dark,
@@ -297,8 +349,26 @@ impl Theme {
                     .to_string(),
             );
         }
-        if !(24..=320).contains(&self.waveform.width) || !(8..=64).contains(&self.waveform.height) {
-            out.push("[waveform] width must be 24-320 and height 8-64".to_string());
+        if !(24..=320).contains(&self.waveform.width) || !(8..=96).contains(&self.waveform.height) {
+            out.push("[waveform] width must be 24-320 and height 8-96".to_string());
+        }
+        for (key, text) in [
+            ("ready", &self.words.ready),
+            ("listening", &self.words.listening),
+            ("thinking", &self.words.thinking),
+        ] {
+            if text.chars().count() > 32 || text.chars().any(char::is_control) {
+                out.push(format!("[words] {key}: at most 32 plain characters"));
+            }
+        }
+        if self.layer.len() > MAX_LAYERS {
+            out.push(format!("at most {MAX_LAYERS} layers"));
+        }
+        let canvas = (self.waveform.width, self.waveform.height);
+        for (i, layer) in self.layer.iter().enumerate() {
+            for problem in layer.problems(canvas) {
+                out.push(format!("[[layer]] {}: {problem}", i + 1));
+            }
         }
         out
     }
@@ -354,6 +424,20 @@ pub fn user_theme_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from(".config"))
         .join("paratype/themes")
+}
+
+/// Checks a theme and saves it for Settings to list. Never replaces a file.
+pub fn install(id: &str, raw: &str, user_dir: &Path) -> Result<PathBuf, String> {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    if id.is_empty() || !id.chars().all(plain) {
+        return Err(format!("{id:?}: use lowercase letters, digits and dashes"));
+    }
+    Theme::parse(raw)?;
+    fs::create_dir_all(user_dir).map_err(|e| e.to_string())?;
+    let file = user_dir.join(format!("{id}.toml"));
+    let mut out = fs::File::create_new(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    std::io::Write::write_all(&mut out, raw.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
 /// Theme ids (file stems): built-ins first, then the user's own.
@@ -529,6 +613,32 @@ mod tests {
         assert!(Theme::parse(&hostile)
             .unwrap_err()
             .contains("control characters"));
+    }
+
+    #[test]
+    fn own_words_never_hide_the_hotkey_or_where_audio_goes() {
+        let words = Words {
+            ready: "Grazing".into(),
+            listening: "Beaming up".into(),
+            thinking: String::new(),
+        };
+        assert_eq!(words.apply("✓ Ready · Hold F9"), "✓ Grazing · Hold F9");
+        assert_eq!(words.apply("● Listening…"), "● Beaming up");
+        for same in ["● Transcribing…", "● Sending to server…", "✕ Mic error"] {
+            assert_eq!(words.apply(same), same);
+        }
+    }
+
+    #[test]
+    fn install_checks_the_theme_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("paratype-theme-{}", std::process::id()));
+        let raw = BUILTIN[0].1;
+        assert!(install("../evil", raw, &dir).is_err());
+        assert!(install("broken", "name = 1", &dir).is_err());
+        assert!(install("mine", raw, &dir).is_ok());
+        assert!(install("mine", raw, &dir).is_err());
+        assert!(load("mine", &dir).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

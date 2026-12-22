@@ -1,3 +1,4 @@
+mod canvas;
 mod cli;
 mod commands;
 mod config;
@@ -787,7 +788,7 @@ fn build_ui(app: &Application) {
                         format!("{:.0} ms", stt_ms)
                     };
                     pill_tick.set_state(
-                        PillPhase::Ready,
+                        PillPhase::Done,
                         &format!("✓ [{backend}] {clipped}"),
                         &ms_tag,
                     );
@@ -928,6 +929,7 @@ fn build_ui(app: &Application) {
 
         let timeout = state_tick.borrow().cfg.status_timeout_secs;
         pill_tick.tick_auto_hide(timeout);
+        pill_tick.animate();
 
         gtk4::glib::ControlFlow::Continue
     });

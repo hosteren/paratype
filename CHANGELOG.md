@@ -5,6 +5,11 @@ and command output may change between minor versions.
 
 ## Unreleased
 
+- Themes can draw pictures and motion: bars, rings, meters, stars, light beams and
+  pixel art, with a different look for ready, listening, thinking, done and error,
+  and their own words. Still data only, so a shared theme cannot run code.
+- New theme **Moo-F-O**, and `paratype theme new` and `theme add`. `theme preview`
+  shows every state with `--state all` and follows the file as you save it.
 - Dictating into a terminal works where Paratype has to paste (KDE and GNOME
   Wayland, and long text elsewhere): it presses Shift+Insert instead of Ctrl+V.
 - Cleanup keeps dictated questions and requests as text instead of answering them,

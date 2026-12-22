@@ -1,0 +1,324 @@
+name = "Moo-F-O"
+description = "Your voice beams up a cow. It comes back a little different."
+
+[shape]
+radius = 14
+border = 1
+padding_x = 12
+padding_y = 6
+gap = 5
+
+[fonts]
+ui = "JetBrains Mono, monospace"
+preview = "Inter, Segoe UI, sans-serif"
+
+[waveform]         # the canvas the layers are drawn on
+width = 150
+height = 58
+
+[words]
+listening = "Beaming up…"
+thinking = "Consulting the cow…"
+
+# Stars drift, and streak past while the ship is thinking.
+[[layer]]
+kind = "stars"
+color = "muted"
+count = 22
+speed = 3
+
+# The field.
+[[layer]]
+kind = "meter"
+color = "border"
+when = ["ready", "listening", "done", "error"]
+x = 0
+y = 97
+w = 100
+h = 3
+count = 1
+
+# Ready: grazing, unaware.
+[[layer]]
+kind = "sprite"
+when = ["ready"]
+x = 35
+y = 60
+w = 30
+h = 37
+speed = 1
+frames = [
+"""
+...............
+...............
+...ttttttttttt.
+...ttmmttttt..t
+.ttttmmmttmt..t
+tktttttttmmt...
+eet.ttttttet...
+o..t.t...t.t...
+o.om.m...m.m...
+""",
+"""
+...............
+...............
+...ttttttttttt.
+...ttmmttttt..t
+.ttttmmmttmt..t
+tktttttttmmt...
+ee..ttttttet...
+o..t.t...t.t...
+..om.m...m.m...
+""",
+]
+
+# Listening: the louder you speak, the higher the cow.
+[[layer]]
+kind = "beam"
+color = "accent"
+when = ["listening"]
+x = 24
+y = 28
+w = 52
+h = 70
+opacity = 70
+
+[[layer]]
+kind = "sprite"
+when = ["listening"]
+x = 36
+y = 30
+w = 28
+h = 67
+speed = 5
+motion = "lift"
+frames = [
+"""
+.m.m...........
+.ttt...........
+tkttttttttttt..
+eetttmmttttt.t.
+.t.ttmmmttmt..t
+...ttttttmmt...
+...tttttttet...
+...t.t...t.t...
+...m.m...m.m...
+""",
+"""
+.m.m...........
+.ttt...........
+tkttttttttttt..
+eetttmmttttt.t.
+.t.ttmmmttmt..t
+...ttttttmmt...
+...tttttttet...
+..t..t...t..t..
+.m...m...m...m.
+""",
+]
+
+[[layer]]
+kind = "sprite"
+when = ["listening"]
+x = 33
+y = 0
+w = 34
+h = 34
+speed = 3
+frames = [
+"""
+........ttttt........
+......ttooooott......
+......tookokoot......
+...mmmmmmmmmmmmmmm...
+.mmmmmmmmmmmmmmmmmmm.
+mmwmmm#mmmwmmm#mmmwmm
+...mmmmmmmmmmmmmmm...
+.......#######.......
+""",
+"""
+........ttttt........
+......ttooooott......
+......tookokoot......
+...mmmmmmmmmmmmmmm...
+.mmmmmmmmmmmmmmmmmmm.
+mm#mmmwmmm#mmmwmmm#mm
+...mmmmmmmmmmmmmmm...
+.......#######.......
+""",
+]
+
+# Thinking: the cow is on board.
+[[layer]]
+kind = "sprite"
+when = ["thinking"]
+x = 33
+y = 26
+w = 34
+h = 48
+speed = 8
+motion = "bob"
+frames = [
+"""
+........ttttt........
+......ttm.t.mtt......
+......tttktkttt......
+...mmmmmmmmmmmmmmm...
+.mmmmmmmmmmmmmmmmmmm.
+mmwmmm#mmmwmmm#mmmwmm
+...mmmmmmmmmmmmmmm...
+.......#######.......
+""",
+"""
+........ttttt........
+......ttm.t.mtt......
+......tttktkttt......
+...mmmmmmmmmmmmmmm...
+.mmmmmmmmmmmmmmmmmmm.
+mm#mmmwmmm#mmmwmmm#mm
+...mmmmmmmmmmmmmmm...
+.......#######.......
+""",
+]
+
+# Done: returned, with antennae and sunglasses.
+[[layer]]
+kind = "sprite"
+when = ["done"]
+x = 35
+y = 60
+w = 30
+h = 37
+frames = [
+"""
+a.a............
+.ttt...........
+aaatttttttttt..
+eetttmmttttt.t.
+.t.ttmmmttmt..t
+...ttttttmmt...
+...tttttttet...
+...t.t...t.t...
+...m.m...m.m...
+""",
+]
+
+[[layer]]
+kind = "sprite"
+color = "ok"
+when = ["done"]
+x = 68
+y = 45
+w = 14
+h = 40
+frames = [
+"""
+.......#
+......##
+#....##.
+##..##..
+.####...
+..##....
+""",
+]
+
+# Error: the ship came down. The cow is not impressed.
+[[layer]]
+kind = "sprite"
+when = ["error"]
+x = 8
+y = 60
+w = 30
+h = 37
+speed = 1
+frames = [
+"""
+.m.m...........
+.ttt...........
+tkttttttttttt..
+eetttmmttttt.t.
+.t.ttmmmttmt..t
+...ttttttmmt...
+...tttttttet...
+...t.t...t.t...
+...m.m...m.m...
+""",
+"""
+.m.m...........
+.ttt...........
+tkttttttttttt..
+ee.ttmmttttt.t.
+.t.ttmmmttmt..t
+...ttttttmmt...
+...tttttttet...
+...t.t...t.t...
+...m.m...m.m...
+""",
+]
+
+[[layer]]
+kind = "sprite"
+color = "error"
+when = ["error"]
+x = 46
+y = 64
+w = 34
+h = 33
+frames = [
+"""
+........ttttt........
+......ttooooott......
+......tookokoot......
+...mmmmmmmmmmmmmmm...
+.mmmmmmmmmmmmmmmmmmm.
+mm#mmm#mmm#mmm#mmm#mm
+...mmmmmmmmmmmmmmm...
+.......#######.......
+""",
+]
+
+[[layer]]
+kind = "sprite"
+color = "error"
+when = ["error"]
+x = 84
+y = 40
+w = 10
+h = 50
+motion = "blink"
+frames = [
+"""
+##
+##
+##
+##
+..
+##
+""",
+]
+
+[dark]
+well = "#0b0d1f"
+surface = "#12152d"
+chip = "#1d2145"
+text = "#eceaff"
+muted = "#a9acd6"
+border = "#3d4380"
+accent = "#8dff6a"
+accent_ink = "#0c1a06"
+ok = "#5eead4"
+warn = "#ffd166"
+error = "#ff7a90"
+
+[light]
+well = "#eef0ff"
+surface = "#fafaff"
+chip = "#e2e5fb"
+text = "#1b1d3a"
+muted = "#51557f"
+border = "#b3b8e0"
+accent = "#2f7d12"
+accent_ink = "#ffffff"
+ok = "#0f6b60"
+warn = "#8a4b00"
+error = "#b4233c"

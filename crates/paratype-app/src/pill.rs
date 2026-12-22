@@ -11,14 +11,17 @@ use gtk4::{
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use paratype_audio::METER_BARS;
 
+use crate::canvas::{self, Moment, State};
 use crate::config::{PillPosition, PreviewSize, PreviewStyle, ThemeMode};
-use crate::theme::{rgb, Theme, WaveStyle};
+use crate::theme::{builtin_default, Palette, Theme, Words};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PillPhase {
     Ready,
     Recording,
     Transcribing,
+    /// Text was just delivered. Turns into ready by itself.
+    Done,
     Error,
 }
 
@@ -40,8 +43,9 @@ pub struct PillWidgets {
     telemetry_label: Label,
     record_btn: Button,
     waveform: DrawingArea,
-    bars: Rc<RefCell<[f32; METER_BARS]>>,
-    wave: Rc<Cell<WaveLook>>,
+    scene: Rc<RefCell<Scene>>,
+    drawn: Cell<(State, f64)>,
+    words: RefCell<Words>,
     stack: GtkBox,
     settings_btn: Button,
     quit_btn: Button,
@@ -49,57 +53,41 @@ pub struct PillWidgets {
     status_shown_at: RefCell<Option<Instant>>,
 }
 
-#[derive(Clone, Copy)]
-struct WaveLook {
-    style: WaveStyle,
-    color: (f64, f64, f64),
+/// How long "done" shows, and how long an idle HUD keeps moving. An overlay that is
+/// open all day must not redraw all day.
+const DONE_SECS: f64 = 1.6;
+const IDLE_MOTION_SECS: f64 = 20.0;
+
+/// Everything the canvas needs to draw itself.
+struct Scene {
+    layers: Vec<canvas::Layer>,
+    palette: Palette,
+    phase: PillPhase,
+    since: Instant,
+    level: f64,
+    bars: [f32; METER_BARS],
 }
 
-fn draw_wave(cr: &gtk4::cairo::Context, width: f64, height: f64, data: &[f32], look: WaveLook) {
-    let (r, g, b) = look.color;
-    cr.set_source_rgb(r, g, b);
-    let count = data.len() as f64;
-    let level = |v: f32| f64::from(v.clamp(0.08, 1.0));
-    match look.style {
-        WaveStyle::Bars => {
-            let gap = 2.0;
-            let bar_w = (width - gap * (count - 1.0)) / count;
-            for (i, &val) in data.iter().enumerate() {
-                let h = (height * level(val)).max(2.0);
-                let x = i as f64 * (bar_w + gap);
-                cr.rectangle(x, (height - h) * 0.5, bar_w.max(1.5), h);
-            }
-            let _ = cr.fill();
+impl Scene {
+    fn state(&self) -> State {
+        match self.phase {
+            PillPhase::Done if self.since.elapsed().as_secs_f64() < DONE_SECS => State::Done,
+            PillPhase::Ready | PillPhase::Done => State::Ready,
+            PillPhase::Recording => State::Listening,
+            PillPhase::Transcribing => State::Thinking,
+            PillPhase::Error => State::Error,
         }
-        WaveStyle::Line => {
-            cr.set_line_width(1.5);
-            let step = width / (count - 1.0);
-            for (i, &val) in data.iter().enumerate() {
-                let swing = if i % 2 == 0 { -0.5 } else { 0.5 };
-                let y = height * 0.5 + swing * (height - 2.0) * level(val);
-                if i == 0 {
-                    cr.move_to(0.0, y);
-                } else {
-                    cr.line_to(i as f64 * step, y);
-                }
-            }
-            let _ = cr.stroke();
+    }
+
+    fn time(&self) -> f64 {
+        let moving = gtk4::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
+        if !moving {
+            return 0.0;
         }
-        WaveStyle::Dots => {
-            // Every other sample, so the dots are large enough to read.
-            let step = width / (count / 2.0).ceil();
-            for (i, &val) in data.iter().step_by(2).enumerate() {
-                let radius = (step * 0.5 * (0.35 + 0.65 * level(val))).min(height * 0.5);
-                cr.new_sub_path();
-                cr.arc(
-                    (i as f64 + 0.5) * step,
-                    height * 0.5,
-                    radius,
-                    0.0,
-                    std::f64::consts::TAU,
-                );
-            }
-            let _ = cr.fill();
+        let elapsed = self.since.elapsed().as_secs_f64();
+        match self.phase {
+            PillPhase::Recording | PillPhase::Transcribing => elapsed,
+            _ => elapsed.min(IDLE_MOTION_SECS),
         }
     }
 }
@@ -328,27 +316,33 @@ impl PillWidgets {
         record_btn.add_css_class("paratype-icon-btn");
         record_btn.connect_clicked(move |_| on_toggle_record());
 
-        let bars = Rc::new(RefCell::new([0.08f32; METER_BARS]));
-        let wave = Rc::new(Cell::new(WaveLook {
-            style: WaveStyle::Bars,
-            color: (0.5, 0.5, 0.5),
+        let theme = builtin_default();
+        let scene = Rc::new(RefCell::new(Scene {
+            layers: theme.layers(),
+            palette: theme.dark,
+            phase: PillPhase::Ready,
+            since: Instant::now(),
+            level: 0.0,
+            bars: [0.08; METER_BARS],
         }));
 
         let waveform = DrawingArea::builder()
             .content_width(92)
             .content_height(20)
+            .valign(Align::Center)
             .build();
         {
-            let bars_draw = Rc::clone(&bars);
-            let wave_draw = Rc::clone(&wave);
+            let scene = Rc::clone(&scene);
             waveform.set_draw_func(move |_area, cr, width, height| {
-                draw_wave(
-                    cr,
-                    f64::from(width),
-                    f64::from(height),
-                    &bars_draw.borrow()[..],
-                    wave_draw.get(),
-                );
+                let scene = scene.borrow();
+                let now = Moment {
+                    state: scene.state(),
+                    time: scene.time(),
+                    level: scene.level,
+                    bars: &scene.bars,
+                };
+                let size = (f64::from(width), f64::from(height));
+                canvas::draw(cr, size, &scene.layers, &scene.palette, now);
             });
         }
 
@@ -375,6 +369,10 @@ impl PillWidgets {
         quit_btn.add_css_class("paratype-quit-btn");
         quit_btn.connect_clicked(move |_| on_quit());
 
+        // A tall theme canvas must not stretch the buttons.
+        for button in [&record_btn, &settings_btn, &quit_btn] {
+            button.set_valign(Align::Center);
+        }
         root_box.append(&record_btn);
         root_box.append(&waveform);
         root_box.append(&telemetry_label);
@@ -424,8 +422,9 @@ impl PillWidgets {
             telemetry_label,
             record_btn,
             waveform,
-            bars,
-            wave,
+            scene,
+            drawn: Cell::new((State::Ready, 0.0)),
+            words: RefCell::new(Words::default()),
             stack,
             settings_btn,
             quit_btn,
@@ -436,11 +435,12 @@ impl PillWidgets {
 
     /// Applies the parts of a theme CSS cannot express.
     pub fn apply_theme(&self, theme: &Theme, mode: ThemeMode) {
-        let color = rgb(&theme.palette(mode).accent).unwrap_or((0.5, 0.5, 0.5));
-        self.wave.set(WaveLook {
-            style: theme.waveform.style,
-            color,
-        });
+        {
+            let mut scene = self.scene.borrow_mut();
+            scene.layers = theme.layers();
+            scene.palette = theme.palette(mode).clone();
+        }
+        *self.words.borrow_mut() = theme.words.clone();
         self.waveform
             .set_content_width(i32::from(theme.waveform.width));
         self.waveform
@@ -544,12 +544,38 @@ impl PillWidgets {
     }
 
     pub fn update_bars(&self, next: [f32; METER_BARS]) {
-        *self.bars.borrow_mut() = next;
+        let mut scene = self.scene.borrow_mut();
+        // The newest bars are last. Smoothed, so a lifted sprite does not shake.
+        let recent = next[METER_BARS - 3..].iter().sum::<f32>() / 3.0;
+        let target = f64::from((recent - 0.08) / 0.92).clamp(0.0, 1.0);
+        scene.level += (target - scene.level) * 0.3;
+        scene.bars = next;
+        drop(scene);
         self.waveform.queue_draw();
     }
 
+    /// Call often. Redraws only while something in the theme moves.
+    pub fn animate(&self) {
+        let scene = self.scene.borrow();
+        let now = (scene.state(), scene.time());
+        let changed = now.0 != self.drawn.get().0
+            || (now.1 != self.drawn.get().1 && canvas::animated(&scene.layers, now.0));
+        drop(scene);
+        if changed {
+            self.drawn.set(now);
+            self.waveform.queue_draw();
+        }
+    }
+
     pub fn set_state(&self, phase: PillPhase, status_text: &str, telemetry: &str) {
-        self.phase.set(phase);
+        if self.phase.replace(phase) != phase || phase == PillPhase::Done {
+            let mut scene = self.scene.borrow_mut();
+            scene.phase = phase;
+            scene.since = Instant::now();
+            if phase == PillPhase::Recording {
+                scene.level = 0.0;
+            }
+        }
         self.root_box.remove_css_class("recording");
         self.root_box.remove_css_class("error");
         self.status_label.remove_css_class("ready");
@@ -558,7 +584,7 @@ impl PillWidgets {
         self.record_btn.remove_css_class("recording");
 
         match phase {
-            PillPhase::Ready => {
+            PillPhase::Ready | PillPhase::Done => {
                 self.status_label.add_css_class("ready");
                 self.record_btn.set_label("●");
             }
@@ -579,7 +605,8 @@ impl PillWidgets {
             }
         }
 
-        self.status_label.set_text(status_text);
+        self.status_label
+            .set_text(&self.words.borrow().apply(status_text));
         self.status_tab.remove_css_class("hidden");
         self.status_tab.set_can_target(true);
         *self.status_shown_at.borrow_mut() = Some(Instant::now());
