@@ -76,7 +76,9 @@ def main():
 
     # An empty configuration, so nobody's personal word list ends up in the cases.
     with tempfile.TemporaryDirectory() as empty:
+        # An argument list without a shell; the program is the maintainer's own --paratype path.
         out = subprocess.run(
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
             [args.paratype, "transcribe", "--json", "--model", args.model, *[r["clip"]["wav"] for r in real]],
             capture_output=True, text=True, check=True, env={**os.environ, "XDG_CONFIG_HOME": empty}).stdout
     heard = json.loads(out)
