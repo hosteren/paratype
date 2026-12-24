@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::canvas::{Kind, Layer, Token};
 use crate::config::ThemeMode;
 
-pub const DEFAULT_THEME: &str = "paper-ink";
+pub const DEFAULT_THEME: &str = "moofo";
 
 pub(crate) const BUILTIN: &[(&str, &str)] = &[
     ("paper-ink", include_str!("../../../themes/paper-ink.toml")),
@@ -154,6 +154,8 @@ impl Words {
 #[serde(default, deny_unknown_fields)]
 pub struct Show {
     pub waveform: bool,
+    /// The seconds/milliseconds label next to the bar. Off unless a theme
+    /// explicitly sets `timer = true`.
     pub timer: bool,
     pub settings: bool,
     pub quit: bool,
@@ -164,7 +166,7 @@ impl Default for Show {
     fn default() -> Self {
         Self {
             waveform: true,
-            timer: true,
+            timer: false,
             settings: true,
             quit: true,
             status: true,
@@ -474,7 +476,11 @@ pub fn load(id: &str, user_dir: &Path) -> Result<Theme, String> {
 }
 
 pub fn builtin_default() -> Theme {
-    Theme::parse(BUILTIN[0].1).expect("built-in default theme is valid (covered by a test)")
+    let (_, raw) = BUILTIN
+        .iter()
+        .find(|(id, _)| *id == DEFAULT_THEME)
+        .expect("the default theme is built in");
+    Theme::parse(raw).expect("built-in default theme is valid (covered by a test)")
 }
 
 const TEMPLATE: &str = r#"

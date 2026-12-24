@@ -78,7 +78,7 @@ height = 20        # 8-96
 
 [show]             # right-click on the bar always opens Settings
 waveform = true
-timer = true
+timer = false      # the seconds/ms label; off unless a theme asks for it
 settings = true
 quit = true
 status = true

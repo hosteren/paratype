@@ -1,5 +1,5 @@
 name = "Paper & Ink"
-description = "Warm ink on paper, terracotta accent. The default."
+description = "Warm ink on paper, terracotta accent."
 
 [dark]
 well = "#181512"

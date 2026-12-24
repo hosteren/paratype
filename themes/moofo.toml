@@ -1,5 +1,5 @@
 name = "Moo-F-O"
-description = "Your voice beams up a cow. It comes back a little different."
+description = "Your voice beams up a cow. It comes back a little different. The default."
 
 [shape]
 radius = 14
@@ -19,13 +19,6 @@ height = 58
 [words]
 listening = "Beaming up…"
 thinking = "Consulting the cow…"
-
-# Stars drift, and streak past while the ship is thinking.
-[[layer]]
-kind = "stars"
-color = "muted"
-count = 22
-speed = 3
 
 # The field.
 [[layer]]
@@ -59,30 +52,9 @@ eet.ttttttet...
 o..t.t...t.t...
 o.om.m...m.m...
 """,
-"""
-...............
-...............
-...ttttttttttt.
-...ttmmttttt..t
-.ttttmmmttmt..t
-tktttttttmmt...
-ee..ttttttet...
-o..t.t...t.t...
-..om.m...m.m...
-""",
 ]
 
 # Listening: the louder you speak, the higher the cow.
-[[layer]]
-kind = "beam"
-color = "accent"
-when = ["listening"]
-x = 24
-y = 28
-w = 52
-h = 70
-opacity = 70
-
 [[layer]]
 kind = "sprite"
 when = ["listening"]
@@ -117,37 +89,6 @@ eetttmmttttt.t.
 """,
 ]
 
-[[layer]]
-kind = "sprite"
-when = ["listening"]
-x = 33
-y = 0
-w = 34
-h = 34
-speed = 3
-frames = [
-"""
-........ttttt........
-......ttooooott......
-......tookokoot......
-...mmmmmmmmmmmmmmm...
-.mmmmmmmmmmmmmmmmmmm.
-mmwmmm#mmmwmmm#mmmwmm
-...mmmmmmmmmmmmmmm...
-.......#######.......
-""",
-"""
-........ttttt........
-......ttooooott......
-......tookokoot......
-...mmmmmmmmmmmmmmm...
-.mmmmmmmmmmmmmmmmmmm.
-mm#mmmwmmm#mmmwmmm#mm
-...mmmmmmmmmmmmmmm...
-.......#######.......
-""",
-]
-
 # Thinking: the cow is on board.
 [[layer]]
 kind = "sprite"
@@ -169,19 +110,9 @@ mmwmmm#mmmwmmm#mmmwmm
 ...mmmmmmmmmmmmmmm...
 .......#######.......
 """,
-"""
-........ttttt........
-......ttm.t.mtt......
-......tttktkttt......
-...mmmmmmmmmmmmmmm...
-.mmmmmmmmmmmmmmmmmmm.
-mm#mmmwmmm#mmmwmmm#mm
-...mmmmmmmmmmmmmmm...
-.......#######.......
-""",
 ]
 
-# Done: returned, with antennae and sunglasses.
+# Done: returned, with antennae.
 [[layer]]
 kind = "sprite"
 when = ["done"]
@@ -200,25 +131,6 @@ eetttmmttttt.t.
 ...tttttttet...
 ...t.t...t.t...
 ...m.m...m.m...
-""",
-]
-
-[[layer]]
-kind = "sprite"
-color = "ok"
-when = ["done"]
-x = 68
-y = 45
-w = 14
-h = 40
-frames = [
-"""
-.......#
-......##
-#....##.
-##..##..
-.####...
-..##....
 """,
 ]
 
@@ -242,58 +154,6 @@ eetttmmttttt.t.
 ...tttttttet...
 ...t.t...t.t...
 ...m.m...m.m...
-""",
-"""
-.m.m...........
-.ttt...........
-tkttttttttttt..
-ee.ttmmttttt.t.
-.t.ttmmmttmt..t
-...ttttttmmt...
-...tttttttet...
-...t.t...t.t...
-...m.m...m.m...
-""",
-]
-
-[[layer]]
-kind = "sprite"
-color = "error"
-when = ["error"]
-x = 46
-y = 64
-w = 34
-h = 33
-frames = [
-"""
-........ttttt........
-......ttooooott......
-......tookokoot......
-...mmmmmmmmmmmmmmm...
-.mmmmmmmmmmmmmmmmmmm.
-mm#mmm#mmm#mmm#mmm#mm
-...mmmmmmmmmmmmmmm...
-.......#######.......
-""",
-]
-
-[[layer]]
-kind = "sprite"
-color = "error"
-when = ["error"]
-x = 84
-y = 40
-w = 10
-h = 50
-motion = "blink"
-frames = [
-"""
-##
-##
-##
-##
-..
-##
 """,
 ]
 
