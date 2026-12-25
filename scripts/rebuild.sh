@@ -22,15 +22,22 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -n "$host" ]; then
+  # Quoted here on purpose: the remote shell receives the exact path, spaces and all.
   here=$(printf %q "$PWD")
+  remote_options=
+  for option in ${options[@]+"${options[@]}"}; do
+    remote_options+=" $(printf %q "$option")"
+  done
   # Files may reach the other computer by syncing, which can lag behind.
+  # shellcheck disable=SC2029 # $here is already quoted for the remote shell above.
   if ! git ls-files -z --cached --others --exclude-standard \
       Cargo.toml Cargo.lock crates core themes art prompts scripts |
       xargs -0 sha256sum | ssh "$host" "cd $here && sha256sum --check --quiet"; then
     echo "The files on $host differ from the ones here. Sync them, then try again." >&2
     exit 1
   fi
-  exec ssh "$host" "cd $here && scripts/rebuild.sh ${options[*]}"
+  # shellcheck disable=SC2029 # $here and $remote_options are already quoted for the remote shell.
+  exec ssh "$host" "cd $here && scripts/rebuild.sh$remote_options"
 fi
 
 build=()
