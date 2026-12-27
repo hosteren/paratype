@@ -148,6 +148,549 @@ pub(crate) fn describe_look(
     Ok(made)
 }
 
+/// Outcome of the optional post-cleanup round-trip verifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VerifyVerdict {
+    pub(crate) passed: bool,
+    pub(crate) reason: &'static str,
+}
+
+const VERIFY_FILLERS: &[&str] = &[
+    "um",
+    "uh",
+    "uhm",
+    "er",
+    "ah",
+    "eh",
+    "hm",
+    "hmm",
+    "øh",
+    "øhm",
+    "ehh",
+    "ahh",
+    "altså",
+    "alltså",
+    "liksom",
+    "like",
+    "basically",
+    "honestly",
+    "actually",
+    "yeah",
+    "jamen",
+    "egentlig",
+    "bare",
+    "sådan",
+];
+
+const VERIFY_STRICT_INSERT_FILLERS: &[&str] = &[
+    "um",
+    "uh",
+    "uhm",
+    "er",
+    "ah",
+    "eh",
+    "hm",
+    "hmm",
+    "øh",
+    "øhm",
+    "altså",
+    "alltså",
+    "liksom",
+    "basically",
+    "jamen",
+];
+
+const VERIFY_STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "can", "could", "did", "do",
+    "does", "for", "from", "get", "got", "had", "has", "have", "he", "her", "here", "him", "his",
+    "how", "i", "if", "in", "into", "is", "it", "its", "just", "me", "my", "no", "not", "now",
+    "of", "on", "or", "our", "out", "she", "should", "so", "some", "than", "that", "the", "their",
+    "them", "then", "there", "these", "they", "this", "to", "too", "up", "us", "very", "was", "we",
+    "well", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you",
+    "your", "af", "de", "den", "der", "det", "dig", "din", "du", "en", "et", "fra", "har", "hun",
+    "hvad", "hvor", "jeg", "kan", "med", "men", "mig", "min", "må", "nu", "og", "om", "os", "på",
+    "sig", "sin", "skal", "som", "til", "ud", "vi", "vil", "være",
+];
+
+const VERIFY_CORRECTION_CUES: &[&str] = &[
+    "no wait",
+    "wait no",
+    "sorry i mean",
+    "i mean",
+    "scratch that",
+    "forget the",
+    "forget",
+    "correction",
+    "undo that",
+    "actually",
+    "nej vent",
+    "eller nej",
+    "eller vent",
+    "undskyld",
+    "jeg mener",
+    "jeg mente",
+    "glem",
+    "menar jag",
+    "nej vänta",
+];
+
+const VERIFY_CORRECTION_CUE_WORDS: &[&str] = &[
+    "wait",
+    "sorry",
+    "mean",
+    "scratch",
+    "correction",
+    "undo",
+    "forget",
+    "actually",
+    "nej",
+    "vent",
+    "eller",
+    "undskyld",
+    "mener",
+    "mente",
+    "glem",
+    "menar",
+    "jag",
+    "vänta",
+    "instead",
+    "stedet",
+    "also",
+];
+
+const VERIFY_NUMBER_WORDS: &[&str] = &[
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+    "hundred",
+    "thousand",
+    "million",
+    "nul",
+    "en",
+    "et",
+    "to",
+    "tre",
+    "fire",
+    "fem",
+    "seks",
+    "syv",
+    "otte",
+    "ni",
+    "ti",
+    "elleve",
+    "tolv",
+    "tyve",
+    "tredive",
+    "fyrre",
+    "halvtreds",
+    "hundrede",
+    "tusind",
+];
+
+const VERIFY_CODE_SPOKEN_WORDS: &[&str] = &[
+    "dash",
+    "hyphen",
+    "dot",
+    "period",
+    "slash",
+    "backslash",
+    "underscore",
+    "colon",
+    "semicolon",
+    "comma",
+    "paren",
+    "parens",
+    "bracket",
+    "brace",
+    "quote",
+    "quotes",
+    "equals",
+    "plus",
+    "minus",
+    "star",
+    "space",
+    "enter",
+    "return",
+    "tab",
+    "run",
+    "flag",
+];
+
+fn verify_tokens(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .map(|tok| tok.trim_matches('\''))
+        .filter(|tok| !tok.is_empty())
+        .collect()
+}
+
+fn verify_digits(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_ascii_digit() {
+            cur.push(ch);
+        } else if !cur.is_empty()
+            && matches!(ch, ',' | '.' | ' ')
+            && i + 3 < chars.len()
+            && chars[i + 1..=i + 3].iter().all(char::is_ascii_digit)
+            && (i + 4 == chars.len() || !chars[i + 4].is_ascii_digit())
+        {
+            // Merge thousands separators (`10,000` / `10 000`) into one token.
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        i += 1;
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn verify_token_count(tokens: &[String], needle: &str) -> usize {
+    tokens.iter().filter(|t| t.as_str() == needle).count()
+}
+
+fn verify_has_correction_cue(raw_lower: &str) -> bool {
+    VERIFY_CORRECTION_CUES
+        .iter()
+        .any(|cue| raw_lower.contains(cue))
+}
+
+fn verify_is_ignored_for_drop(word: &str, mode: CleanupMode) -> bool {
+    VERIFY_FILLERS.contains(&word)
+        || VERIFY_STOPWORDS.contains(&word)
+        || (mode == CleanupMode::Code && VERIFY_CODE_SPOKEN_WORDS.contains(&word))
+        || word.chars().count() < 3
+}
+
+fn verify_words_similar(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.bytes().any(|c| c.is_ascii_digit()) || b.bytes().any(|c| c.is_ascii_digit()) {
+        let da: String = a.chars().filter(char::is_ascii_digit).collect();
+        let db: String = b.chars().filter(char::is_ascii_digit).collect();
+        return !da.is_empty() && da == db;
+    }
+    let max_len = a.chars().count().max(b.chars().count());
+    let len_gap = a.chars().count().abs_diff(b.chars().count());
+    if max_len > 0
+        && (len_gap as f32 / max_len as f32) <= 0.28
+        && phonetic::norm_levenshtein_sim(a, b) >= 0.72
+    {
+        return true;
+    }
+    if a.chars().count() >= 4 && b.chars().count() >= 4 {
+        let (pa, _) = phonetic::double_metaphone(a);
+        let (pb, _) = phonetic::double_metaphone(b);
+        if !pa.is_empty() && pa == pb {
+            return true;
+        }
+    }
+    if a.chars().count() >= 5 && b.chars().count() >= 5 {
+        let a_pref: String = a.chars().take(4).collect();
+        let b_pref: String = b.chars().take(4).collect();
+        return a.starts_with(&b_pref) || b.starts_with(&a_pref);
+    }
+    false
+}
+
+fn verify_matches_pool(word: &str, pool: &[String], hints: &[String]) -> bool {
+    if hints.iter().any(|h| h == word) || pool.iter().any(|cand| cand == word) {
+        return true;
+    }
+    for pair in pool.windows(2) {
+        if word.len() == pair[0].len() + pair[1].len()
+            && word.starts_with(pair[0].as_str())
+            && word.ends_with(pair[1].as_str())
+        {
+            return true;
+        }
+    }
+    pool.iter().any(|cand| verify_words_similar(word, cand))
+}
+
+fn collect_hint_tokens(hints: &[PhoneticHint]) -> (Vec<String>, Vec<String>) {
+    let mut canonical = Vec::new();
+    let mut heard = Vec::new();
+    for hint in hints {
+        for tok in verify_tokens(&hint.canonical) {
+            canonical.push(tok.to_lowercase());
+        }
+        for tok in verify_tokens(&hint.heard) {
+            heard.push(tok.to_lowercase());
+        }
+    }
+    (canonical, heard)
+}
+
+/// Allocation-light, data-only post-cleanup verifier (`off` | `diff` | `restt`).
+///
+/// - `FlowVerifyMode::Off`: immediate pass-through (byte-identical to unguarded output).
+/// - `FlowVerifyMode::Diff`: mirrors `bench/verify_bench.py::verify_token_diff`.
+/// - `FlowVerifyMode::Restt`: phonetic-key + digit alignment proxy using
+///   `paratype_inject::phonetic::double_metaphone` (no TTS engine is bundled in
+///   `core/` for true audio-loop re-recognition).
+pub(crate) fn verify_cleanup(
+    mode: FlowVerifyMode,
+    cleanup_mode: CleanupMode,
+    raw: &str,
+    cleaned: &str,
+    hints: &[PhoneticHint],
+) -> VerifyVerdict {
+    if mode == FlowVerifyMode::Off {
+        return VerifyVerdict {
+            passed: true,
+            reason: "ok",
+        };
+    }
+    let raw_trimmed = raw.trim();
+    let clean_trimmed = cleaned.trim();
+    if raw_trimmed.is_empty() {
+        return VerifyVerdict {
+            passed: true,
+            reason: "ok",
+        };
+    }
+    if clean_trimmed.is_empty() {
+        return VerifyVerdict {
+            passed: false,
+            reason: "drop",
+        };
+    }
+
+    let raw_toks = verify_tokens(raw_trimmed);
+    let clean_toks = verify_tokens(clean_trimmed);
+    let raw_norm: Vec<String> = raw_toks.iter().map(|t| t.to_lowercase()).collect();
+    let clean_norm: Vec<String> = clean_toks.iter().map(|t| t.to_lowercase()).collect();
+    let (hint_words, hint_heard) = collect_hint_tokens(hints);
+    let hint_applied = hint_words.iter().any(|h| clean_norm.contains(h));
+
+    // 1. Filler insertion check (both `diff` and `restt`).
+    for filler in VERIFY_STRICT_INSERT_FILLERS {
+        if verify_token_count(&clean_norm, filler) > verify_token_count(&raw_norm, filler) {
+            return VerifyVerdict {
+                passed: false,
+                reason: "insert",
+            };
+        }
+    }
+
+    // 2. Numeric swap check (allows spoken number words -> digits).
+    let raw_nums = verify_digits(raw_trimmed);
+    let clean_nums = verify_digits(clean_trimmed);
+    let raw_has_num_words = raw_norm
+        .iter()
+        .any(|w| VERIFY_NUMBER_WORDS.contains(&w.as_str()));
+    for num in &clean_nums {
+        if !raw_nums.contains(num)
+            && !hint_words.iter().any(|h| h.contains(num.as_str()))
+            && !raw_has_num_words
+        {
+            return VerifyVerdict {
+                passed: false,
+                reason: "swap",
+            };
+        }
+    }
+
+    let cue_present = verify_has_correction_cue(&raw_trimmed.to_lowercase());
+
+    if mode == FlowVerifyMode::Restt {
+        let mut raw_keys = Vec::new();
+        for w in &raw_norm {
+            if VERIFY_STRICT_INSERT_FILLERS.contains(&w.as_str())
+                || verify_is_ignored_for_drop(w, cleanup_mode)
+            {
+                continue;
+            }
+            let (pk, _) = phonetic::double_metaphone(w);
+            if !pk.is_empty() && !raw_keys.contains(&pk) {
+                raw_keys.push(pk);
+            }
+        }
+        let mut clean_keys = Vec::new();
+        for w in &clean_norm {
+            if verify_is_ignored_for_drop(w, cleanup_mode) {
+                continue;
+            }
+            let (pk, _) = phonetic::double_metaphone(w);
+            if !pk.is_empty() && !clean_keys.contains(&pk) {
+                clean_keys.push(pk);
+            }
+        }
+        let hint_keys: Vec<String> = hint_words
+            .iter()
+            .map(|h| phonetic::double_metaphone(h).0)
+            .filter(|k| !k.is_empty())
+            .collect();
+
+        let heard_keys: Vec<String> = hint_heard
+            .iter()
+            .map(|h| phonetic::double_metaphone(h).0)
+            .filter(|k| !k.is_empty())
+            .collect();
+
+        if cleanup_mode != CleanupMode::Concise {
+            let missing = raw_keys
+                .iter()
+                .filter(|k| !clean_keys.contains(*k) && !(hint_applied && heard_keys.contains(*k)))
+                .count();
+            let allowed = if cue_present { 2 } else { 0 };
+            if missing > allowed {
+                return VerifyVerdict {
+                    passed: false,
+                    reason: "drop",
+                };
+            }
+        }
+        if clean_keys
+            .iter()
+            .any(|k| !raw_keys.contains(k) && !hint_keys.contains(k))
+        {
+            return VerifyVerdict {
+                passed: false,
+                reason: "swap",
+            };
+        }
+        return VerifyVerdict {
+            passed: true,
+            reason: "ok",
+        };
+    }
+
+    // 3. Mid-sentence capitalized proper-noun swap check (`diff`).
+    for (idx, tok) in clean_toks.iter().enumerate() {
+        let low = &clean_norm[idx];
+        let starts_upper = tok.chars().next().is_some_and(char::is_uppercase);
+        if idx > 0
+            && starts_upper
+            && low.chars().count() >= 3
+            && !VERIFY_STOPWORDS.contains(&low.as_str())
+            && !verify_matches_pool(low, &raw_norm, &hint_words)
+        {
+            return VerifyVerdict {
+                passed: false,
+                reason: "swap",
+            };
+        }
+    }
+
+    // 4. Content-word drop check (skipped in `Concise` mode).
+    if cleanup_mode != CleanupMode::Concise {
+        let mut dropped = 0usize;
+        let mut raw_content = 0usize;
+        let mut seen: Vec<&str> = Vec::new();
+        for (idx, word) in raw_norm.iter().enumerate() {
+            if verify_is_ignored_for_drop(word, cleanup_mode) || seen.contains(&word.as_str()) {
+                continue;
+            }
+            if word == "know" && idx > 0 && raw_norm[idx - 1] == "you" {
+                continue;
+            }
+            if cue_present && VERIFY_CORRECTION_CUE_WORDS.contains(&word.as_str()) {
+                continue;
+            }
+            if VERIFY_NUMBER_WORDS.contains(&word.as_str()) && !clean_nums.is_empty() {
+                continue;
+            }
+            if hint_applied && hint_heard.iter().any(|h| h == word) {
+                continue;
+            }
+            seen.push(word.as_str());
+            raw_content += 1;
+            if !verify_matches_pool(word.as_str(), &clean_norm, &hint_words) {
+                dropped += 1;
+            }
+        }
+        if (!cue_present && dropped >= 1)
+            || (cue_present && dropped >= 2)
+            || (raw_content >= 4 && dropped * 2 >= raw_content)
+        {
+            return VerifyVerdict {
+                passed: false,
+                reason: "drop",
+            };
+        }
+    }
+
+    // 5. Unexpected novel content-word insertion (>= 2 unmatched words; skipped in `Concise`).
+    if cleanup_mode != CleanupMode::Concise {
+        let novel = clean_norm
+            .iter()
+            .filter(|w| {
+                let ws = w.as_str();
+                ws.chars().count() >= 3
+                    && !VERIFY_STOPWORDS.contains(&ws)
+                    && !VERIFY_FILLERS.contains(&ws)
+                    && !verify_matches_pool(ws, &raw_norm, &hint_words)
+            })
+            .count();
+        if novel >= 2 {
+            return VerifyVerdict {
+                passed: false,
+                reason: "insert",
+            };
+        }
+    }
+
+    VerifyVerdict {
+        passed: true,
+        reason: "ok",
+    }
+}
+
+fn format_verify_telemetry(mode: FlowVerifyMode, verdict: VerifyVerdict) -> String {
+    let verdict_label = if verdict.passed { "pass" } else { "fail" };
+    format!(
+        "[paratype] flow verify={} verdict={} reason={}",
+        mode.as_str(),
+        verdict_label,
+        verdict.reason
+    )
+}
+
+fn apply_verify_guardrail(
+    mode: FlowVerifyMode,
+    cleanup_mode: CleanupMode,
+    raw: &str,
+    candidate: String,
+    hints: &[PhoneticHint],
+) -> String {
+    if mode == FlowVerifyMode::Off {
+        return candidate;
+    }
+    let verdict = verify_cleanup(mode, cleanup_mode, raw, &candidate, hints);
+    eprintln!("{}", format_verify_telemetry(mode, verdict));
+    if verdict.passed {
+        candidate
+    } else {
+        raw.to_string()
+    }
+}
+
 pub(crate) fn run_pipeline(
     cfg: AppConfig,
     engine: Option<Arc<Sleeper<Engine>>>,
@@ -220,6 +763,15 @@ pub(crate) fn run_pipeline(
             );
             (alias_fallback, 0.0)
         } else if cfg.flow.backend != FlowBackend::Http && flow_engine.is_some() {
+            let spec_env = std::env::var("PARATYPE_FLOW_SPECULATIVE").ok();
+            if cfg.flow.speculative != FlowSpeculativeMode::Off || spec_env.is_some() {
+                let (spec_mode, spec_reason) =
+                    effective_speculative_mode(&cfg.flow, spec_env.as_deref());
+                eprintln!(
+                    "[paratype] flow speculative={} reason={spec_reason}",
+                    spec_mode.as_str()
+                );
+            }
             let flow = flow_engine.as_ref().expect("checked is_some");
             let cleaned = flow.get().and_then(|flow| {
                 clean_locally(
@@ -233,14 +785,21 @@ pub(crate) fn run_pipeline(
             });
             match cleaned {
                 Ok((out, decision)) => {
+                    let verified_text = apply_verify_guardrail(
+                        cfg.flow_verify,
+                        cfg.flow.mode,
+                        &alias_fallback,
+                        decision.text,
+                        &hints,
+                    );
                     eprintln!(
                         "[paratype] flow=in_process ms={:.1} hints={} guardrail={} text={}",
                         out.transcribe_ms,
                         hints.len(),
                         decision.reason,
-                        log_text(&decision.text)
+                        log_text(&verified_text)
                     );
-                    (decision.text, out.transcribe_ms)
+                    (verified_text, out.transcribe_ms)
                 }
                 Err(err) => {
                     eprintln!("[paratype] in-process Flow failed open: {err}");
@@ -256,12 +815,23 @@ pub(crate) fn run_pipeline(
                 &hyp_refs,
                 &cfg.preferred_languages,
             );
+            let verified_text = if flow_res.cleaned {
+                apply_verify_guardrail(
+                    cfg.flow_verify,
+                    cfg.flow.mode,
+                    &alias_fallback,
+                    flow_res.text,
+                    &hints,
+                )
+            } else {
+                flow_res.text
+            };
             eprintln!(
                 "[paratype] flow=http cleaned={} ms={:.1} fallback={:?}",
                 flow_res.cleaned, flow_res.elapsed_ms, flow_res.fallback_reason
             );
             problem = flow_res.problem;
-            (flow_res.text, flow_res.elapsed_ms)
+            (verified_text, flow_res.elapsed_ms)
         }
     };
 
@@ -334,5 +904,174 @@ pub(crate) fn write_debug_wav(samples: &[f32], sample_rate: u32) {
     match std::fs::write(&path, encode_wav_pcm16(samples, sample_rate)) {
         Ok(()) => eprintln!("[paratype] wrote {}", path.display()),
         Err(err) => eprintln!("[paratype] debug wav write failed: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod verify_tests {
+    use super::*;
+
+    #[test]
+    fn off_mode_is_byte_identical_passthrough() {
+        let raw = "Send the invoice to Henrik tomorrow.";
+        let corrupted = "Completely different output.";
+        let v = verify_cleanup(FlowVerifyMode::Off, CleanupMode::Clean, raw, corrupted, &[]);
+        assert!(v.passed);
+        assert_eq!(v.reason, "ok");
+        assert_eq!(
+            apply_verify_guardrail(
+                FlowVerifyMode::Off,
+                CleanupMode::Clean,
+                raw,
+                corrupted.to_string(),
+                &[],
+            ),
+            corrupted
+        );
+    }
+
+    #[test]
+    fn diff_catches_drop_swap_and_insert_faults() {
+        let dropped = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Please upload the quarterly report before Friday.",
+            "Please upload the report before Friday.",
+            &[],
+        );
+        assert!(!dropped.passed);
+        assert_eq!(dropped.reason, "drop");
+
+        let swapped_num = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Meet Henrik at 14:30 in room 204.",
+            "Meet Henrik at 14:30 in room 207.",
+            &[],
+        );
+        assert!(!swapped_num.passed);
+        assert_eq!(swapped_num.reason, "swap");
+
+        let swapped_name = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Send the package to Aarhus tomorrow.",
+            "Send the package to Bergen tomorrow.",
+            &[],
+        );
+        assert!(!swapped_name.passed);
+        assert_eq!(swapped_name.reason, "swap");
+
+        let inserted_filler = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Deploy the service after tests pass.",
+            "Deploy um the service after tests pass.",
+            &[],
+        );
+        assert!(!inserted_filler.passed);
+        assert_eq!(inserted_filler.reason, "insert");
+
+        let inserted_novel = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Deploy the service now.",
+            "Deploy the service now with extra bananas tomorrow.",
+            &[],
+        );
+        assert!(!inserted_novel.passed);
+        assert_eq!(inserted_novel.reason, "insert");
+    }
+
+    #[test]
+    fn diff_allows_valid_cleanup_edits_and_concise_compression() {
+        let cleaned_fillers = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Um so the server is you know really slow today.",
+            "The server is really slow today.",
+            &[],
+        );
+        assert!(cleaned_fillers.passed);
+
+        let self_correction = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Vi tager toget på torsdag, nej vent, på fredag.",
+            "Vi tager toget på fredag.",
+            &[],
+        );
+        assert!(self_correction.passed);
+
+        let code_flags = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Code,
+            "run git commit dash dash amend dash dash no edit",
+            "git commit --amend --no-edit",
+            &[],
+        );
+        assert!(code_flags.passed);
+
+        let hints = [PhoneticHint {
+            heard: "Bowlin".to_string(),
+            canonical: "Ballen".to_string(),
+            score: 0.9,
+        }];
+        let hinted = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Watch Mister Bowlin tonight.",
+            "Watch Mister Ballen tonight.",
+            &hints,
+        );
+        assert!(hinted.passed);
+
+        let concise = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Concise,
+            "Like honestly I feel like maybe we could benchmark all three models.",
+            "Let us benchmark all three models.",
+            &[],
+        );
+        assert!(concise.passed);
+    }
+
+    #[test]
+    fn restt_proxy_and_telemetry_formatting() {
+        let v_fail = verify_cleanup(
+            FlowVerifyMode::Restt,
+            CleanupMode::Clean,
+            "Ship the build on Friday morning.",
+            "Ship the morning.",
+            &[],
+        );
+        assert!(!v_fail.passed);
+        assert_eq!(v_fail.reason, "drop");
+        assert_eq!(
+            format_verify_telemetry(FlowVerifyMode::Restt, v_fail),
+            "[paratype] flow verify=restt verdict=fail reason=drop"
+        );
+
+        let v_ok = verify_cleanup(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Hello world.",
+            "Hello world.",
+            &[],
+        );
+        assert!(v_ok.passed);
+        assert_eq!(
+            format_verify_telemetry(FlowVerifyMode::Diff, v_ok),
+            "[paratype] flow verify=diff verdict=pass reason=ok"
+        );
+
+        let fallback = apply_verify_guardrail(
+            FlowVerifyMode::Diff,
+            CleanupMode::Clean,
+            "Upload the quarterly report.",
+            "Upload the report.".to_string(),
+            &[],
+        );
+        assert_eq!(fallback, "Upload the quarterly report.");
     }
 }

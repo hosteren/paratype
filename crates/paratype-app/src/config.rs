@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use paratype_audio::BluetoothHfpProfile;
 use paratype_hotkey::HotkeyBinding;
-use paratype_inject::{FlowConfig, PromptSet, SttConfig, SttProvider};
+use paratype_inject::{FlowConfig, FlowVerifyMode, PromptSet, SttConfig, SttProvider};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +110,8 @@ pub struct AppConfig {
     pub save_recordings: bool,
     pub hotkey: HotkeyBinding,
     pub flow: FlowConfig,
+    /// Optional post-cleanup round-trip verifier (`off` | `diff` | `restt`).
+    pub flow_verify: FlowVerifyMode,
     pub stt: SttConfig,
     /// Pre-release name of the `[stt]` table; read once, never written.
     #[serde(skip_serializing)]
@@ -176,6 +178,7 @@ impl Default for AppConfig {
             save_recordings: false,
             hotkey: HotkeyBinding::default(),
             flow: FlowConfig::default(),
+            flow_verify: FlowVerifyMode::Off,
             stt: SttConfig::default(),
             larynx: None,
         }
@@ -541,6 +544,24 @@ mod tests {
         assert_eq!(back.flow.max_tokens, 192);
         assert!(!back.flow.dynamic_max_tokens);
         assert_eq!(back.flow.fast_path_max_words, 6);
+        assert_eq!(back.flow_verify, FlowVerifyMode::Off);
+    }
+
+    #[test]
+    fn flow_verify_roundtrips_and_rejects_invalid_values() {
+        let cfg = AppConfig {
+            flow_verify: FlowVerifyMode::Diff,
+            ..AppConfig::default()
+        };
+        let toml_text = toml::to_string_pretty(&cfg).expect("serialize");
+        let parsed: AppConfig = toml::from_str(&toml_text).expect("deserialize");
+        assert_eq!(parsed.flow_verify, FlowVerifyMode::Diff);
+
+        let path = scratch("verify-restt", "flow_verify = \"restt\"\n");
+        let (loaded, warning) = load(&path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert_eq!(loaded.flow_verify, FlowVerifyMode::Restt);
+        assert!(toml::from_str::<AppConfig>("flow_verify = \"always\"\n").is_err());
     }
 
     fn scratch(name: &str, body: &str) -> PathBuf {

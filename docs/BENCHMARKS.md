@@ -115,6 +115,36 @@ python3 scripts/bench-cleanup.py run --model my-model.gguf --prompts my-prompts.
 python3 scripts/bench-cleanup.py report
 ```
 
+### Optional round-trip verifier (`flow_verify`, default `off`)
+
+Offline fault-injection evaluation across all 474 cases × 21 model/prompt result
+files (9,601 accepted outputs; full tables in
+[`docs/reports/2026-12-27-verify-bench.md`](reports/2026-12-27-verify-bench.md)):
+
+| Verifier | Unmodified trigger rate | `drop_content_word` | `swap_name` | `insert_filler` | `drop_self_correction` | Runtime default |
+|---|---:|---:|---:|---:|---:|---|
+| `token_diff` (`flow_verify = "diff"`) | 12.6% (1207/9601) | 78.7% | 92.9% | 100.0% | 23.6% | `off` (gated on sign-off) |
+| `restt_align` (phonetic proxy) | 28.2% (2704/9601) | 84.7% | 99.8% | 100.0% | 51.0% | `off` |
+| `logprob_proxy` (offline proxy) | 10.5% (1011/9601) | 14.7% | 11.1% | 100.0% | 15.0% | proxy only |
+
+Live per-dictation verifier latency overhead and fallback rate on real
+hardware are **not yet measured** (no GGUF weights locally); `flow_verify`
+stays **`off`** by default until live latency is measured and signed off.
+Even if enabled later, `diff` should never be defaulted on for `Concise` mode
+where compression is the goal.
+
+#### What this guardrail cannot catch
+
+- **Homophone / near-homophone name swaps without a hint** (`Bowlin` ↔ `Ballen`): phonetic and Levenshtein tolerances intentionally allow close spellings so valid ASR corrections survive.
+- **Wrong polarity on short function words** (`is` ↔ `isn't`, `no` ↔ `now`, dropped `not`): stopwords are excluded so natural filler/contraction edits are not blocked.
+- **Kept wrong half of a self-correction when both halves appear in `raw`**: a raw-vs-cleaned token comparison sees neither a novel word nor a missing non-cue word.
+- **Multi-word self-corrections withdrawing 2+ content words**: a tight drop budget trades higher triggers on messy restarts for stronger omission recall.
+- **Subtle punctuation or clause reordering** that flips meaning without changing word sets.
+
+```bash
+python3 bench/verify_bench.py --report docs/reports/2026-12-27-verify-bench.md
+```
+
 ---
 
 # Older tuning results

@@ -46,6 +46,15 @@ start the microphone; the HUD shows when it is recording.
 API keys cannot be set from the command line: put the key in an environment
 variable and set `stt.api_key_env` to its name.
 
+## Optional cleanup verification
+
+`flow_verify` defaults to `off`. Set `paratype config set flow_verify diff`
+(or `restt` for the phonetic-key alignment proxy) to check cleaned output
+against the raw transcript and fall back to the raw transcript on `drop`,
+`swap`, or `insert`. When enabled, stderr logs one
+`[paratype] flow verify=<mode> verdict=<pass|fail> reason=<...>` line per
+dictation. See `docs/BENCHMARKS.md` for measured limits.
+
 ## Case lists for `clean`
 
 One JSON object per line. `heard` is one guess or several; `mode` (`clean`,

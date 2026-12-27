@@ -18,7 +18,7 @@ What it touches on your machine: [docs/TRUST.md](docs/TRUST.md).
 
 - **Local speech recognition:** Parakeet and Whisper GGML engines in-process, no Python. The default model covers 25 European languages and runs on the CPU.
 - **Or your own voice API:** any OpenAI-compatible `/v1/audio/transcriptions` endpoint, with URL and key.
-- **Optional "Flow" cleanup:** a local LLM (or OpenAI-compatible chat endpoint) fixes punctuation and self-corrections. Off by default; if it fails you get the raw transcript.
+- **Optional "Flow" cleanup:** a local LLM (or OpenAI-compatible chat endpoint) fixes punctuation and self-corrections. Off by default; if cleanup fails or optional verification (`flow_verify`) fails, you get the raw transcript.
 - **Keeps your focus:** the floating HUD never takes keyboard focus on compositors with layer-shell.
 - **Themes:** seven built in, from plain ink to a UFO that beams up a cow with your voice.
   [One safe file](docs/THEMES.md) sets colours, pixel art and motion, and your AI agent can write it.

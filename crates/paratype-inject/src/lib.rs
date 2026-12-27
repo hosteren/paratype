@@ -67,6 +67,45 @@ pub enum CleanupMode {
     Code,
 }
 
+/// Optional post-cleanup round-trip verifier mode (default `Off`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowVerifyMode {
+    #[default]
+    Off,
+    Diff,
+    Restt,
+}
+
+impl FlowVerifyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Diff => "diff",
+            Self::Restt => "restt",
+        }
+    }
+}
+
+/// Optional draft-model speculative decoding mode for in-process Flow cleanup.
+/// Defaults to `Off`; C++ engine integration is gated behind local GGUF weights.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowSpeculativeMode {
+    #[default]
+    Off,
+    Warm,
+}
+
+impl FlowSpeculativeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Warm => "warm",
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -116,6 +155,12 @@ pub struct FlowConfig {
     pub max_tokens: u16,
     #[serde(default = "default_true")]
     pub dynamic_max_tokens: bool,
+    /// Optional draft-model speculative decoding flag (`off` | `warm`). Default `off`.
+    #[serde(default)]
+    pub speculative: FlowSpeculativeMode,
+    /// Optional path to a same-family draft GGUF model for speculative decoding.
+    #[serde(default)]
+    pub draft_model: String,
     /// Kept in its own file, `prompts.toml`.
     #[serde(skip)]
     pub prompts: PromptSet,
@@ -140,9 +185,74 @@ impl Default for FlowConfig {
             fast_path_max_words: default_fast_path_max_words(),
             max_tokens: default_flow_max_tokens(),
             dynamic_max_tokens: true,
+            speculative: FlowSpeculativeMode::Off,
+            draft_model: String::new(),
             prompts: PromptSet::default(),
         }
     }
+}
+
+/// Parses `PARATYPE_FLOW_SPECULATIVE=off|warm`. Returns `None` on unrecognized values
+/// so callers fail closed to non-speculative decoding.
+pub fn parse_speculative_env(value: Option<&str>) -> Option<FlowSpeculativeMode> {
+    let raw = value?.trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "off" | "0" | "false" => Some(FlowSpeculativeMode::Off),
+        "warm" => Some(FlowSpeculativeMode::Warm),
+        _ => None,
+    }
+}
+
+/// Resolves the effective speculative mode with fail-closed validation on env
+/// overrides and draft-model path existence.
+pub fn effective_speculative_mode(
+    cfg: &FlowConfig,
+    env_override: Option<&str>,
+) -> (FlowSpeculativeMode, &'static str) {
+    let requested = match env_override {
+        Some(raw) if !raw.trim().is_empty() => match parse_speculative_env(Some(raw)) {
+            Some(mode) => mode,
+            None => return (FlowSpeculativeMode::Off, "env_invalid"),
+        },
+        _ => cfg.speculative,
+    };
+    if requested == FlowSpeculativeMode::Off {
+        return (FlowSpeculativeMode::Off, "disabled");
+    }
+    let draft = cfg.draft_model.trim();
+    if draft.is_empty() {
+        return (FlowSpeculativeMode::Off, "no_draft_model");
+    }
+    if !Path::new(draft).is_file() {
+        return (FlowSpeculativeMode::Off, "draft_missing");
+    }
+    (FlowSpeculativeMode::Warm, "ready")
+}
+
+/// Verifies target and draft models share identical tokenizer ID tables before
+/// enabling speculative decoding. Fails closed with an actionable mismatch error.
+pub fn validate_draft_tokenizer_ids(target_ids: &[u32], draft_ids: &[u32]) -> Result<(), String> {
+    if target_ids.is_empty() || draft_ids.is_empty() {
+        return Err("tokenizer id table is empty".to_string());
+    }
+    if target_ids.len() != draft_ids.len() {
+        return Err(format!(
+            "tokenizer vocab size mismatch: target={} draft={}",
+            target_ids.len(),
+            draft_ids.len()
+        ));
+    }
+    if let Some((idx, (t, d))) = target_ids
+        .iter()
+        .zip(draft_ids.iter())
+        .enumerate()
+        .find(|(_, (t, d))| t != d)
+    {
+        return Err(format!(
+            "tokenizer id mismatch at index {idx}: target={t} draft={d}"
+        ));
+    }
+    Ok(())
 }
 
 pub fn compute_flow_max_tokens(cfg: &FlowConfig, raw_text: &str) -> usize {
@@ -955,5 +1065,78 @@ mod tests {
             &[],
             4
         ));
+    }
+
+    #[test]
+    fn flow_verify_mode_defaults_off_and_roundtrips() {
+        #[derive(Deserialize)]
+        struct Wrap {
+            v: FlowVerifyMode,
+        }
+        assert_eq!(FlowVerifyMode::default(), FlowVerifyMode::Off);
+        assert_eq!(FlowVerifyMode::Off.as_str(), "off");
+        assert_eq!(FlowVerifyMode::Diff.as_str(), "diff");
+        assert_eq!(FlowVerifyMode::Restt.as_str(), "restt");
+        for (raw, want) in [
+            ("v = \"off\"", FlowVerifyMode::Off),
+            ("v = \"diff\"", FlowVerifyMode::Diff),
+            ("v = \"restt\"", FlowVerifyMode::Restt),
+        ] {
+            let parsed: Wrap = toml::from_str(raw).expect("parse FlowVerifyMode");
+            assert_eq!(parsed.v, want);
+        }
+        assert!(toml::from_str::<Wrap>("v = \"magic\"").is_err());
+    }
+
+    #[test]
+    fn speculative_config_defaults_off_and_fails_closed() {
+        let mut cfg = FlowConfig::default();
+        assert_eq!(cfg.speculative, FlowSpeculativeMode::Off);
+        assert!(cfg.draft_model.is_empty());
+        assert_eq!(
+            effective_speculative_mode(&cfg, None),
+            (FlowSpeculativeMode::Off, "disabled")
+        );
+        assert_eq!(
+            effective_speculative_mode(&cfg, Some("bogus")),
+            (FlowSpeculativeMode::Off, "env_invalid")
+        );
+        assert_eq!(
+            effective_speculative_mode(&cfg, Some("warm")),
+            (FlowSpeculativeMode::Off, "no_draft_model")
+        );
+        cfg.draft_model = "/nonexistent/paratype-draft-model.gguf".to_string();
+        assert_eq!(
+            effective_speculative_mode(&cfg, Some("warm")),
+            (FlowSpeculativeMode::Off, "draft_missing")
+        );
+        cfg.speculative = FlowSpeculativeMode::Warm;
+        assert_eq!(
+            effective_speculative_mode(&cfg, Some("off")),
+            (FlowSpeculativeMode::Off, "disabled")
+        );
+        assert_eq!(
+            effective_speculative_mode(&cfg, None),
+            (FlowSpeculativeMode::Off, "draft_missing")
+        );
+
+        let dummy =
+            std::env::temp_dir().join(format!("paratype-draft-{}.gguf", std::process::id()));
+        std::fs::write(&dummy, b"stub").expect("write stub");
+        cfg.draft_model = dummy.to_string_lossy().into_owned();
+        assert_eq!(
+            effective_speculative_mode(&cfg, None),
+            (FlowSpeculativeMode::Warm, "ready")
+        );
+        let _ = std::fs::remove_file(&dummy);
+    }
+
+    #[test]
+    fn draft_tokenizer_id_validation_fails_closed() {
+        assert!(validate_draft_tokenizer_ids(&[1, 2, 3], &[1, 2, 3]).is_ok());
+        assert!(validate_draft_tokenizer_ids(&[], &[1]).is_err());
+        assert!(validate_draft_tokenizer_ids(&[1, 2], &[1, 2, 3]).is_err());
+        let err = validate_draft_tokenizer_ids(&[1, 9, 3], &[1, 2, 3]).unwrap_err();
+        assert!(err.contains("index 1"));
     }
 }
