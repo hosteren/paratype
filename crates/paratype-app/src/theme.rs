@@ -27,6 +27,18 @@ pub(crate) const BUILTIN: &[(&str, &str)] = &[
         include_str!("../../../themes/index-card.toml"),
     ),
     ("moofo", include_str!("../../../themes/moofo.toml")),
+    (
+        "solar-vellum",
+        include_str!("../../../themes/solar-vellum.toml"),
+    ),
+    (
+        "admiralty-sonar",
+        include_str!("../../../themes/admiralty-sonar.toml"),
+    ),
+    (
+        "atelier-quill",
+        include_str!("../../../themes/atelier-quill.toml"),
+    ),
 ];
 
 #[derive(Debug, Clone, Deserialize)]

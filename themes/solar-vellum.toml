@@ -1,0 +1,196 @@
+name = "Solar Vellum"
+description = "Fantasy by day, sci-fi by night: solar gold on midnight cyanotype, deep ochre on daylight vellum."
+
+[shape]
+radius = 8
+border = 1
+padding_x = 14
+padding_y = 8
+gap = 4
+
+[fonts]
+ui = "Inter, Segoe UI, sans-serif"
+mono = "JetBrains Mono, Fira Code, monospace"
+preview = "Georgia, Times New Roman, serif"
+
+[waveform]         # the canvas the layers are drawn on
+width = 132
+height = 44
+
+[words]
+thinking = "Reading the stars…"
+
+# The horizon: a ruled line, like the edge of a vellum page.
+[[layer]]
+kind = "meter"
+color = "border"
+x = 5
+y = 88
+w = 90
+h = 8
+count = 1
+
+# Ready: a calm disc resting low over the horizon.
+[[layer]]
+kind = "sprite"
+color = "ok"
+when = ["ready"]
+x = 41
+y = 32
+w = 18
+h = 48
+frames = [
+"""
+..###..
+.#####.
+#######
+#######
+#######
+.#####.
+..###..
+""",
+]
+
+# Listening: the sun wakes, rises with your voice, and a meter keeps time.
+[[layer]]
+kind = "sprite"
+color = "accent"
+when = ["listening"]
+x = 38
+y = 12
+w = 24
+h = 58
+motion = "lift"
+frames = [
+"""
+......#......
+.#...###...#.
+..#..###..#..
+...#######...
+.###########.
+...#######...
+..#..###..#..
+.#...###...#.
+......#......
+""",
+]
+
+[[layer]]
+kind = "meter"
+color = "accent"
+when = ["listening"]
+x = 18
+y = 74
+w = 64
+h = 10
+count = 22
+
+# Thinking: night falls — stars streak and an astrolabe turns.
+[[layer]]
+kind = "stars"
+color = "warn"
+when = ["thinking"]
+x = 0
+y = 0
+w = 100
+h = 84
+count = 16
+speed = 5
+
+[[layer]]
+kind = "ring"
+color = "warn"
+when = ["thinking"]
+x = 36
+y = 6
+w = 28
+h = 70
+sweep = 290
+thickness = 2
+motion = "spin"
+speed = 3
+
+# Done: the sun at zenith, crowned with a halo.
+[[layer]]
+kind = "sprite"
+color = "ok"
+when = ["done"]
+x = 38
+y = 16
+w = 24
+h = 56
+frames = [
+"""
+......#......
+.#...###...#.
+..#..###..#..
+...#######...
+.###########.
+...#######...
+..#..###..#..
+.#...###...#.
+......#......
+""",
+]
+
+[[layer]]
+kind = "ring"
+color = "ok"
+when = ["done"]
+x = 26
+y = 2
+w = 48
+h = 80
+sweep = 360
+thickness = 2
+motion = "pulse"
+
+# Error: the sun eclipsed, blinking like a warning lamp.
+[[layer]]
+kind = "sprite"
+color = "error"
+when = ["error"]
+x = 38
+y = 16
+w = 24
+h = 56
+motion = "blink"
+frames = [
+"""
+......#......
+.#...###...#.
+..#..###..#..
+...###.###...
+..####.####..
+.#####..####.
+..####.####..
+...###.###...
+..#..###..#..
+""",
+]
+
+[dark]             # midnight cyanotype: solar gold on deep blueprint blue
+well = "#09192d"
+surface = "#12243a"
+chip = "#1c314a"
+text = "#f4f0e6"
+muted = "#afc0d1"
+border = "#51759b"
+accent = "#f7be5f"
+accent_ink = "#061325"
+ok = "#74d499"
+warn = "#f0c665"
+error = "#f88684"
+
+[light]            # daylight vellum: deep ochre ink on matte cotton
+well = "#f2ede0"
+surface = "#faf6ee"
+chip = "#e7e0d0"
+text = "#081e3e"
+muted = "#3d5069"
+border = "#5b7690"
+accent = "#773e0c"
+accent_ink = "#faf7f0"
+ok = "#16623a"
+warn = "#7f4c03"
+error = "#932325"

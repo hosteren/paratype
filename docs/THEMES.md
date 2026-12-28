@@ -30,17 +30,35 @@ If cleanup runs on a server, the sentence is sent to that server.
 
 ## Instructions for an agent
 
+If `paratype` is not on your `PATH` (for example in a source checkout), prefix the
+`paratype` commands below with `cargo run -p paratype-app --` instead of `paratype`.
+When GTK4 dev headers or a desktop session are unavailable, run the zero-dependency
+Python verifier directly (Python 3.11+ stdlib only, no `libgtk-4-dev` needed):
+
+```bash
+python3 scripts/verify_theme.py <file.toml>                      # check one theme file
+python3 scripts/verify_theme.py --all                            # check themes/*.toml + BUILTIN parity
+python3 scripts/verify_theme.py --all --preview-html docs/theme-preview.html
+```
+
+It mirrors `Theme::problems()` and `Layer::problems()`, reports exact WCAG 2.2 ratios
+and APCA-W3 `0.0.98G-4g` `Lc` values per pair, flags pure `#000000`/`#ffffff` as
+non-fatal halation warnings, verifies state distinctness and voice reactivity on
+layered themes, and emits a self-contained offline HTML showcase of all five states.
+
 1. Start from the closest theme: `paratype theme new <id> [from]`. It writes
-   `~/.config/paratype/themes/<id>.toml`. Use `moofo` as `from` for pictures and
-   motion, or `paper-ink` for a plain bar. `<id>` is lowercase with dashes.
+   `~/.config/paratype/themes/<id>.toml`. Use `moofo` or `solar-vellum` as `from` for
+   pictures and motion, or `paper-ink` for a plain bar. `<id>` is lowercase with dashes.
 2. Edit the values. Unknown keys are errors, so do not invent new ones.
-3. Run `paratype theme check <id>` until it prints `ok:`.
+3. Run `python3 scripts/verify_theme.py <file.toml>` (or `paratype theme check <id>`)
+   until it prints `ok:`.
 4. Look at every state in both palettes, and fix what looks wrong:
    ```bash
    paratype theme preview <id> --state all --png /tmp/<id>.png
    paratype theme preview <id> --state all --light --png /tmp/<id>-light.png
    ```
-   This opens a window for about a second and needs a desktop session.
+   This opens a window for about a second and needs a desktop session. Without one,
+   inspect the inline SVG preview produced by `--preview-html`.
 5. Ask yourself: with the text covered, can you still tell ready, listening,
    thinking, done and error apart? If not, change the layers.
 6. Show the person the picture. They pick the theme in **Settings → Look**.

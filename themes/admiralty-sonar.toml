@@ -1,0 +1,183 @@
+name = "Admiralty Sonar"
+description = "Brass radar telemetry on deep naval slate: compass pip, rising signal meter, and sweeping sonar arc."
+
+[shape]
+radius = 2
+border = 1
+padding_x = 14
+padding_y = 8
+gap = 4
+
+[fonts]
+ui = "Inter, Segoe UI, sans-serif"
+mono = "JetBrains Mono, Fira Code, monospace"
+preview = "Georgia, Times New Roman, serif"
+
+[waveform]         # the canvas the layers are drawn on
+width = 140
+height = 46
+
+[words]
+ready = "On watch"
+listening = "Pinging…"
+thinking = "Charting echo…"
+
+# Range-scale baseline across the bottom of the scope.
+[[layer]]
+kind = "meter"
+color = "border"
+x = 4
+y = 88
+w = 92
+h = 8
+count = 5
+
+# Ready: a calm brass-rimmed compass pip centred on the watch line.
+[[layer]]
+kind = "sprite"
+color = "ok"
+when = ["ready"]
+x = 42
+y = 24
+w = 16
+h = 56
+frames = [
+"""
+...#...
+..###..
+.#.t.#.
+##ttt##
+.#.t.#.
+..###..
+...#...
+""",
+]
+
+# Listening: pulsing sonar arc over a voice-reactive signal meter.
+[[layer]]
+kind = "ring"
+color = "accent"
+when = ["listening"]
+x = 34
+y = 6
+w = 32
+h = 56
+sweep = 160
+thickness = 2
+motion = "pulse"
+
+[[layer]]
+kind = "meter"
+color = "accent"
+when = ["listening"]
+x = 12
+y = 66
+w = 76
+h = 16
+count = 16
+
+# Thinking: rotating 260-degree sonar sweep with drifting echo blips.
+[[layer]]
+kind = "stars"
+color = "muted"
+when = ["thinking"]
+x = 0
+y = 0
+w = 100
+h = 84
+count = 10
+speed = 3
+
+[[layer]]
+kind = "ring"
+color = "warn"
+when = ["thinking"]
+x = 34
+y = 10
+w = 32
+h = 72
+sweep = 260
+thickness = 2
+motion = "spin"
+speed = 4
+
+# Done: full locked bearing ring around a solid target pip.
+[[layer]]
+kind = "ring"
+color = "ok"
+when = ["done"]
+x = 34
+y = 10
+w = 32
+h = 72
+sweep = 360
+thickness = 2
+motion = "pulse"
+
+[[layer]]
+kind = "sprite"
+color = "ok"
+when = ["done"]
+x = 43
+y = 28
+w = 14
+h = 36
+frames = [
+"""
+.###.
+#ttt#
+#t#t#
+#ttt#
+.###.
+""",
+]
+
+# Error: blinking signal beacon triangle.
+[[layer]]
+kind = "sprite"
+color = "error"
+when = ["error"]
+x = 38
+y = 14
+w = 24
+h = 66
+motion = "blink"
+speed = 4
+frames = [
+"""
+....#....
+...###...
+..#k#k#..
+..##k##..
+.#.#k#.#.
+.##k#k##.
+.#.###.#.
+#########
+""",
+]
+
+[dark]             # deep admiralty slate with antique brass
+well = "#081420"
+surface = "#0f1e2e"
+chip = "#182c42"
+text = "#f0ead8"
+muted = "#9eb5c9"
+border = "#3d5e7a"
+accent = "#e6b85c"
+accent_ink = "#09141f"
+ok = "#6ed4a4"
+warn = "#f2c15a"
+error = "#ff857a"
+
+[light]            # matte maritime chart paper with burnished bronze
+well = "#e7eceb"
+surface = "#f5f6f2"
+chip = "#dce3e5"
+text = "#0c1f30"
+muted = "#3a5063"
+border = "#637c91"
+accent = "#6e4708"
+accent_ink = "#f7f4ec"
+ok = "#115537"
+warn = "#734406"
+error = "#911f24"

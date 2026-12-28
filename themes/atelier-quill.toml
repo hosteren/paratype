@@ -1,0 +1,212 @@
+name = "Atelier Quill"
+description = "Cobalt fountain pen on cotton parchment: resting nib, voice-lifted ink flow, and stamped seal."
+
+[shape]
+radius = 4
+border = 1
+padding_x = 14
+padding_y = 8
+gap = 4
+
+[fonts]
+ui = "Inter, Segoe UI, sans-serif"
+mono = "JetBrains Mono, Fira Code, monospace"
+preview = "Georgia, Times New Roman, serif"
+
+[waveform]         # the canvas the layers are drawn on
+width = 136
+height = 46
+
+[words]
+ready = "Inked"
+listening = "Taking dictation…"
+thinking = "Setting type…"
+
+# Ruled parchment margin along the foot of the frame.
+[[layer]]
+kind = "meter"
+color = "border"
+x = 6
+y = 88
+w = 88
+h = 6
+count = 1
+
+# Ready: a resting fountain nib poised above the ruled line.
+[[layer]]
+kind = "sprite"
+color = "ok"
+when = ["ready"]
+x = 40
+y = 16
+w = 20
+h = 66
+frames = [
+"""
+...###...
+..#####..
+..##k##..
+.###k###.
+.#######.
+.#######.
+..##.##..
+...#.#...
+....#....
+""",
+]
+
+# Listening: voice lifts the nib while ink fills the horizontal meter.
+[[layer]]
+kind = "sprite"
+color = "accent"
+when = ["listening"]
+x = 16
+y = 8
+w = 24
+h = 74
+motion = "lift"
+voice = true
+frames = [
+"""
+...###...
+..#####..
+..##k##..
+.###k###.
+.#######.
+.#######.
+..##.##..
+...#.#...
+....#....
+.........
+""",
+"""
+...###...
+..#####..
+..##k##..
+.###k###.
+.#######.
+.#######.
+..##.##..
+...#.#...
+....#....
+...###...
+""",
+]
+
+[[layer]]
+kind = "meter"
+color = "accent"
+when = ["listening"]
+x = 44
+y = 38
+w = 46
+h = 24
+count = 18
+
+# Thinking: drifting punctuation dots beside a spinning ink-well arc.
+[[layer]]
+kind = "dots"
+color = "warn"
+when = ["thinking"]
+x = 14
+y = 26
+w = 42
+h = 40
+
+[[layer]]
+kind = "ring"
+color = "warn"
+when = ["thinking"]
+x = 62
+y = 14
+w = 24
+h = 64
+sweep = 230
+thickness = 2
+motion = "spin"
+speed = 3
+
+# Done: stamped wax seal inside a quiet breathing ring.
+[[layer]]
+kind = "ring"
+color = "ok"
+when = ["done"]
+x = 32
+y = 6
+w = 36
+h = 78
+sweep = 360
+thickness = 2
+motion = "pulse"
+
+[[layer]]
+kind = "sprite"
+color = "ok"
+when = ["done"]
+x = 40
+y = 18
+w = 20
+h = 54
+frames = [
+"""
+..#####..
+.#t###t#.
+#t#####t#
+##t#k#t##
+###k#k###
+##t#k#t##
+#t#####t#
+.#t###t#.
+..#####..
+""",
+]
+
+# Error: blinking crimson ink-blot.
+[[layer]]
+kind = "sprite"
+color = "error"
+when = ["error"]
+x = 38
+y = 14
+w = 24
+h = 64
+motion = "blink"
+speed = 4
+frames = [
+"""
+.#..###..#.
+..#######..
+.####k####.
+###k###k###
+.####k####.
+..#######..
+.#..#.#..#.
+#...#..#..#
+""",
+]
+
+[dark]             # midnight drafting table with luminous cobalt ink
+well = "#101624"
+surface = "#182135"
+chip = "#23304a"
+text = "#f3eee3"
+muted = "#a9b7cf"
+border = "#445b80"
+accent = "#80b3ff"
+accent_ink = "#0c172b"
+ok = "#72d6a6"
+warn = "#f2c46d"
+error = "#fa949c"
+
+[light]            # cotton parchment with deep cobalt fountain ink
+well = "#efe9dc"
+surface = "#f8f4ea"
+chip = "#e4ddce"
+text = "#162033"
+muted = "#435069"
+border = "#7b879e"
+accent = "#1d448f"
+accent_ink = "#f8f4ea"
+ok = "#125435"
+warn = "#784606"
+error = "#8f1f2b"

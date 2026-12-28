@@ -112,6 +112,11 @@ jobs:
       - name: ShellCheck
         run: shellcheck scripts/*.sh
 
+      - name: Headless theme verifier and unit tests
+        run: |
+          python3 scripts/verify_theme.py --all
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+
       - name: actionlint 1.7.12
         env:
           ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
