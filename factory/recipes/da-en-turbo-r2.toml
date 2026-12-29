@@ -1,0 +1,52 @@
+# Round-2 Danish + English low-decoder-alpha sweep on Whisper Large v3 Turbo.
+# Hypothesis from Round 1 (docs/FACTORY.md): finalists missed the EN <= 6.15%
+# gate by +0.28..0.52 pts because decoder blending degraded English.
+# Every input is pinned: change a byte and the recorded evidence goes stale.
+# Note: FLEURS test has now been inspected once (Round 1); treat Round-2 held-out
+# margins accordingly and confirm any winner on private dictation recordings.
+
+name = "da-en-turbo-r2"
+quantisation = "q5_0"
+languages = ["da", "en"]
+
+# base + finetune are merged; both also stand as the parents the gate compares with.
+[base]
+name = "large-v3-turbo"
+url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin"
+sha256 = "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"
+
+[finetune]
+name = "edda-v0.2"
+url = "https://huggingface.co/emillykkegrann/edda-v0.2-GGML/resolve/a0b269db8f95e94a483a913e36ae1420e58d6819/ggml-edda-v0.2-f16.bin"
+sha256 = "5a2b2ccf98e3bd45b70b7aa46457d910f5788fcb2bc2f0ef643487cc5ce629d9"
+
+# Public speech with known text (CC BY 4.0). "tune" picks the recipe,
+# "held_out" is only used to check the few that were picked.
+[data]
+dataset = "google/fleurs"
+revision = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
+locales = { da = "da_dk", en = "en_us" }
+tune = "dev"
+held_out = "test"
+
+# Focused Round-2 grid over encoder-heavy / ultra-low-decoder-alpha merges.
+# Round 1 showed enc=0.50 already lost Danish (8.94% on dev vs 8.51% test limit),
+# so Round 2 concentrates on enc in [0.65, 0.75] x dec in [0.00, 0.05, 0.10].
+[grid]
+method = "dare_ties"
+density = 0.6
+seed = 42
+encoder_alpha = [0.65, 0.75]
+decoder_alpha = [0.00, 0.05, 0.10]
+
+# Second merge method, tried on the best tuning-split grid point.
+[then]
+methods = ["della"]
+
+# Mandatory canary: known to hurt English. The run fails unless the gate refuses it.
+[known_bad]
+method = "dare_ties"
+encoder_alpha = 0.75
+decoder_alpha = 0.45
+density = 0.6
+seed = 42

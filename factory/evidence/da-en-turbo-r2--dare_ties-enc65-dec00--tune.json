@@ -1,0 +1,54 @@
+{
+  "clips": 789,
+  "date": "2026-12-29",
+  "failed": 0,
+  "inputs": {
+    "data": {
+      "dataset": "google/fleurs",
+      "held_out": "test",
+      "limit": 0,
+      "locales": {
+        "da": "da_dk",
+        "en": "en_us"
+      },
+      "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+      "split": "tune",
+      "tune": "dev"
+    },
+    "engine": "de1c9c9942307e5853f8c1a107b966a763a007418803ffa9c581c3e7151c0ddf",
+    "merge_script": "eda34664ae07ebcf613cf972b793bc563da13e375edaae5b9954302210eba1e5",
+    "parents": [
+      "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+      "5a2b2ccf98e3bd45b70b7aa46457d910f5788fcb2bc2f0ef643487cc5ce629d9"
+    ],
+    "quantisation": "q5_0",
+    "variant": {
+      "decoder_alpha": 0.0,
+      "density": 0.6,
+      "encoder_alpha": 0.65,
+      "method": "dare_ties",
+      "seed": 42
+    }
+  },
+  "loops": 0,
+  "model_sha256": "489322e61159190370dc0cb2529e5c16087b90a06356d0a38a3f15ba39e0e43e",
+  "name": "dare_ties-enc65-dec00",
+  "split": "tune",
+  "wer": {
+    "all": {
+      "errors": 1323,
+      "wer": 8.135530685032592,
+      "words": 16262
+    },
+    "da": {
+      "errors": 739,
+      "wer": 9.216762284859067,
+      "words": 8018
+    },
+    "en": {
+      "errors": 584,
+      "wer": 7.083939835031538,
+      "words": 8244
+    }
+  }
+}
