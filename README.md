@@ -254,7 +254,9 @@ MIT, see [`LICENSE`](LICENSE). Vendored code and downloadable models keep their 
 
 ## Support / Tip Crypto
 
-If Paratype saves you time, you can tip crypto to any of these Trezor Safe 3 receive addresses ([`docs/tip.html`](docs/tip.html) has QR codes: download it and open it in a browser):
+Built independently in Denmark — voluntary tips keep it free, local-first, and ad-free. Not a purchase or tax-deductible charity.
+
+If Paratype saves you time, visit **[trolle.tech/tip](https://trolle.tech/tip)** for live QR codes and one-click copy, or send directly to any of these Trezor Safe 3 receive addresses (offline fallback: [`docs/tip.html`](docs/tip.html)):
 
 - **Base / Arbitrum / Optimism / Ethereum:** `0x3E1d4AD28baad018bBe919546ddb262B96dEEFAD`
 - **Solana:** `CNSRZ3UegtmHySsduJPQ4uNTTzA5Ut4N5J4Cau3kBG78`
