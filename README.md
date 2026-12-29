@@ -126,7 +126,7 @@ settings file (readable only by you), or name an environment variable that holds
 
 ## Voice API in the settings file
 
-In in `~/.config/paratype/config.toml`:
+In `~/.config/paratype/config.toml`:
 
 ```toml
 [stt]
@@ -137,6 +137,20 @@ api_key_env = "OPENAI_API_KEY"      # or api_key = "..." (the file is mode 0600)
 ```
 
 Your audio is then sent to that URL. There is no silent fallback between local and remote. Use `https://` for anything that is not on your own machine.
+
+### Example: Cohere Nano on your own server
+
+Our speech server, Strube, can serve [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) (Cohere Labs, Apache-2.0), run by [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (handy-computer, MIT). It needs a fixed language and has **no Danish**.
+
+```toml
+language = "en"                     # top of the file; "auto" is refused by this model
+
+[stt]
+provider = "api"
+url = "http://127.0.0.1:8880"       # your server
+model = "cohere-nano"               # "whisper-danish" for Danish (language = "da")
+api_key_env = "STRUBE_API_KEY"
+```
 
 ## Cleanup
 
