@@ -273,9 +273,9 @@ def _check_unknown_keys(
             errors.append(f"{label}unknown field {key!r}")
 
 
-def _resolve_state_color(token: str, state: str) -> str:
-    if token != "state":
-        return token
+def _resolve_state_color(color: str, state: str) -> str:
+    if color != "state":
+        return color
     if state in ("ready", "done"):
         return "ok"
     if state == "listening":
