@@ -234,7 +234,7 @@ Write what you really said into a clip's `.json` (`"said"`), or correct it in th
 
 - **GNOME Wayland has no layer-shell.** The HUD is an ordinary window there and can take focus.
 - **Pasting.** Where Paratype has to paste (KDE and GNOME Wayland, and long text elsewhere) it presses Shift+Insert, which works in terminals as well as ordinary windows. If you have bound that key to something else, turn off **Put my clipboard back afterwards** and paste by hand.
-- The default model (Parakeet v3) gets 13.3% of words wrong on 1,577 held-out FLEURS clips: 5.9% in English, 18.6% in Danish. For Danish a Whisper model does much better; see [benchmarks](docs/BENCHMARKS.md). Ekko is experimental and currently unreliable.
+- The default model (Parakeet v3) gets 13.3% of words wrong on 1,577 held-out FLEURS clips: 5.9% in English, 18.6% in Danish. For Danish a Whisper model does much better; see [benchmarks](docs/BENCHMARKS.md) and the offline [experiments explainer](docs/experiments-explainer.html). Ekko is experimental and currently unreliable.
 - Logs hold timings and lengths, not your words. Set `PARATYPE_LOG_TRANSCRIPTS=1` to include text while debugging.
 
 ## Development
