@@ -43,6 +43,19 @@ impl<T: Loadable> Sleeper<T> {
         }))
     }
 
+    /// A model that loads on the first `get`.
+    pub(crate) fn asleep_at(path: &str) -> Arc<Self> {
+        Arc::new(Self {
+            path: path.to_string(),
+            awake: Mutex::new(None),
+            used: Mutex::new(Instant::now()),
+        })
+    }
+
+    pub(crate) fn is_for(&self, path: &str) -> bool {
+        self.path == path
+    }
+
     /// The model, loaded first if it was asleep. Callers that arrive while it loads
     /// wait for the same copy. Can take seconds: call off the UI thread.
     pub(crate) fn get(&self) -> Result<Arc<T>, String> {
@@ -53,7 +66,7 @@ impl<T: Loadable> Sleeper<T> {
             let started = Instant::now();
             let model = Arc::new(T::load(&self.path).map_err(|e| e.to_string())?);
             eprintln!(
-                "[paratype] model awake again: {} in {:.0}ms",
+                "[paratype] model awake: {} in {:.0}ms",
                 self.name(),
                 started.elapsed().as_secs_f64() * 1000.0
             );

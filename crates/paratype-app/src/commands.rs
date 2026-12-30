@@ -79,11 +79,15 @@ pub fn status(args: &[String]) -> i32 {
 /// `toggle`, `start` or `stop`. Bind `paratype toggle` to a desktop shortcut to
 /// dictate without giving anything access to the keyboard.
 pub fn control(verb: &str) -> i32 {
+    send(verb, None)
+}
+
+fn send(verb: &str, what: Option<&gtk4::glib::Variant>) -> i32 {
     let Some(app) = running() else {
         eprintln!("paratype is not running: start it first");
         return NOT_RUNNING;
     };
-    app.activate_action(verb, None);
+    app.activate_action(verb, what);
     if let Some(bus) = app.dbus_connection() {
         if let Err(err) = bus.flush_sync(None::<&gio::Cancellable>) {
             eprintln!("could not reach the running app: {err}");
@@ -91,6 +95,32 @@ pub fn control(verb: &str) -> i32 {
         }
     }
     0
+}
+
+/// Switches the running app to another speech profile: `next` or a name.
+pub fn profile(args: &[String]) -> i32 {
+    let (allow_remote, rest) = split(args, "--allow-remote");
+    let [wanted] = rest.as_slice() else {
+        return usage("profile next | <name> [--allow-remote]");
+    };
+    let name = if *wanted == "next" { "" } else { *wanted };
+    if !name.is_empty() {
+        let mut cfg = loaded_config();
+        // Ticking a server for quick switching was a yes to using it.
+        let ticked = cfg.quick_profiles.iter().any(|q| q == name);
+        if let Err(err) = cfg.select_profile(name) {
+            eprintln!("{err}");
+            return 1;
+        }
+        if cfg.stt.provider == SttProvider::Api && !ticked && !allow_remote {
+            eprintln!(
+                "{name} sends your audio to {}. Nothing changed; add --allow-remote if you mean it.",
+                cfg.stt.url
+            );
+            return 1;
+        }
+    }
+    send("profile", Some(&name.to_variant()))
 }
 
 pub fn doctor(args: &[String]) -> i32 {
@@ -354,7 +384,8 @@ pub fn config(args: &[String]) -> i32 {
             println!("{key} = {raw}");
             if running().is_some() {
                 println!(
-                    "Restart Paratype to apply. Saving in its Settings window would undo this."
+                    "Restart Paratype to apply (for a speech profile, `paratype profile <name>` does \
+                     not need that). Saving in its Settings window would undo this."
                 );
             }
             0

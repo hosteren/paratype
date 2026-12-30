@@ -9,12 +9,13 @@ machine-readable output; errors go to stderr.
 | `paratype doctor [--json]` | check model, microphones, paste tools and keyboard access |
 | `paratype status [--json]` | is it running, is it recording |
 | `paratype toggle` \| `start` \| `stop` | control the running app |
+| `paratype profile next` \| `<name>` | switch speech profile in the running app. `next` goes round the ones ticked in Settings → Speech; a server you did not tick needs `--allow-remote` |
 | `paratype transcribe <file.wav>… [--model m] [--json]` | print what was said; nothing is typed or stored |
 | `paratype config get [key] [--json]` | show settings; API keys are never printed |
 | `paratype config set <key> <value>` | change one setting, checked for name and type |
 | `paratype config path` | where the config file is |
 | `paratype models list [--json]` | speech profiles: local models and servers, `*` marks the active one |
-| `paratype config set profile <name>` | use another speech profile; `--allow-remote` if it is a server. Restart the app to apply |
+| `paratype config set profile <name>` | the same when the app is not running; `--allow-remote` if it is a server |
 | `paratype recordings list [--json]` \| `review` \| `delete <name\|all>` | your opt-in recordings |
 | `paratype replay [model]` | transcribe the recordings again and score them |
 | `paratype score <clips.jsonl> [--model m]` | word error rate of a model (always JSON) |

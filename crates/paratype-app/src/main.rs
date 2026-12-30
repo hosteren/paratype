@@ -8,6 +8,7 @@ mod maker;
 mod media;
 mod pill;
 mod pipeline;
+mod profiles_page;
 mod prompts_page;
 mod recordings;
 mod score;
@@ -74,12 +75,10 @@ pub(crate) enum WorkerMsg {
     },
     /// The chosen microphone is gone; this one is being used.
     MicInstead(String),
-    ModelSwitched {
-        profile_idx: usize,
-        profile_name: String,
+    /// The speech model of the chosen profile finished loading.
+    ModelLoaded {
         model_path: String,
-        language: String,
-        result: Result<Arc<Sleeper<Engine>>, String>,
+        result: Result<Arc<Engine>, String>,
     },
     FlowSwitched {
         model_path: String,
@@ -108,6 +107,9 @@ pub(crate) struct RuntimeState {
     pub(crate) last_raw_asr: String,
     pub(crate) last_final_text: String,
     pub(crate) last_recording: Option<PathBuf>,
+    /// Chosen during a recording. It waits, so that what was started with a local
+    /// model never ends up at a server.
+    pub(crate) next_profile: Option<String>,
 }
 
 pub(crate) fn effective_bt_device_id(audio_device: &str) -> Option<String> {
@@ -246,6 +248,7 @@ fn main() {
         Some("--doctor" | "doctor") => std::process::exit(commands::doctor(&args[2..])),
         Some("status") => std::process::exit(commands::status(&args[2..])),
         Some(verb @ ("toggle" | "start" | "stop")) => std::process::exit(commands::control(verb)),
+        Some("profile") => std::process::exit(commands::profile(&args[2..])),
         Some("transcribe") => std::process::exit(commands::transcribe(&args[2..])),
         Some("score") => std::process::exit(score::score(&args[2..])),
         Some("settings") => std::process::exit(cli::settings_pictures(&args[2..])),
@@ -281,6 +284,7 @@ fn main() {
 fn remote_actions(
     app: &Application,
     tx: &mpsc::Sender<HotkeyEvent>,
+    switch_tx: &mpsc::Sender<String>,
     recording: &Rc<Cell<bool>>,
 ) -> gio::SimpleAction {
     for verb in ["toggle", "start", "stop"] {
@@ -297,6 +301,13 @@ fn remote_actions(
         });
         app.add_action(&action);
     }
+    let switch = gio::SimpleAction::new("profile", Some(gtk4::glib::VariantTy::STRING));
+    let tx = switch_tx.clone();
+    switch.connect_activate(move |_, name| {
+        let name = name.and_then(|n| n.get::<String>()).unwrap_or_default();
+        let _ = tx.send(name);
+    });
+    app.add_action(&switch);
     let state = gio::SimpleAction::new_stateful("recording", None, &false.to_variant());
     app.add_action(&state);
     state
@@ -378,6 +389,8 @@ fn build_ui(app: &Application) {
     });
 
     let (hk_tx, hk_rx) = mpsc::channel::<HotkeyEvent>();
+    // Names of profiles to switch to; empty means the next one.
+    let (switch_tx, switch_rx) = mpsc::channel::<String>();
     let hk_tx_btn = hk_tx.clone();
     let state_for_toggle = Rc::clone(&state);
     let toggle_record = Rc::new(move || {
@@ -474,6 +487,13 @@ fn build_ui(app: &Application) {
     ));
     pill.apply_theme(&hud_theme, cfg.theme);
     pill.set_flair(cfg.preview_style, cfg.preview_size);
+    pill.show_profile(&cfg, None);
+    {
+        let tx = switch_tx.clone();
+        pill.profile_btn.connect_clicked(move |_| {
+            let _ = tx.send(String::new());
+        });
+    }
     *pill_holder.borrow_mut() = Some(Rc::clone(&pill));
 
     let hotkey_label = format_hotkey(&cfg.hotkey);
@@ -504,7 +524,7 @@ fn build_ui(app: &Application) {
     );
 
     let remote_recording = Rc::new(Cell::new(false));
-    let recording_state = remote_actions(app, &hk_tx, &remote_recording);
+    let recording_state = remote_actions(app, &hk_tx, &switch_tx, &remote_recording);
     let hk_tx_limit = hk_tx.clone();
     let _hk_handle = spawn_listener(&cfg.hotkey, hk_tx);
     if let Err(err) = &_hk_handle {
@@ -550,6 +570,13 @@ fn build_ui(app: &Application) {
         if remote_recording.replace(now_recording) != now_recording {
             recording_state.set_state(&now_recording.to_variant());
         }
+
+        // Before the recording events: someone who switches to a local model and starts
+        // talking at once must not be sent to the server they just left.
+        while let Ok(name) = switch_rx.try_recv() {
+            ask_for_profile(&mut state_tick.borrow_mut(), &pill_tick, name);
+        }
+        switch_profile(&mut state_tick.borrow_mut(), &pill_tick, &work_tx);
 
         while let Ok(ev) = hk_rx.try_recv() {
             let is_recording = state_tick.borrow().recording;
@@ -920,44 +947,39 @@ fn build_ui(app: &Application) {
                     eprintln!("[paratype] chosen microphone missing; recording with {mic:?}");
                     state_tick.borrow_mut().mic_instead = Some(mic);
                 }
-                WorkerMsg::ModelSwitched {
-                    profile_idx,
-                    profile_name,
-                    model_path,
-                    language,
-                    result,
-                } => match result {
+                WorkerMsg::ModelLoaded { model_path, result } => {
+                    let st = state_tick.borrow();
                     // Another profile was chosen while this one loaded.
-                    Ok(_) if !still_wanted(&state_tick.borrow().cfg, &model_path) => {}
-                    Ok(eng) => {
-                        let (bname, load_ms) = eng
-                            .peek()
-                            .map(|e| (e.backend_name(), e.load_ms))
-                            .unwrap_or_default();
-                        {
-                            let mut st_mut = state_tick.borrow_mut();
-                            st_mut.engine = Some(eng);
-                            st_mut.cfg.active_profile = profile_idx;
-                            st_mut.cfg.model_path = model_path;
-                            let _ = save(&config_path(), &st_mut.cfg);
+                    if !still_wanted(&st.cfg, &model_path) {
+                        continue;
+                    }
+                    let name = st.cfg.active_profile_label();
+                    match result {
+                        Ok(engine) => {
+                            eprintln!(
+                                "[paratype] speech model ready: profile={name:?} backend={} load={:.1}ms",
+                                engine.backend_name(),
+                                engine.load_ms
+                            );
+                            // A dictation may have started already; its status matters more.
+                            if !st.recording {
+                                pill_tick.set_state(
+                                    PillPhase::Ready,
+                                    &format!("✓ {name} ready"),
+                                    &format!("{:.0} ms", engine.load_ms),
+                                );
+                            }
                         }
-                        pill_tick.set_state(
-                            PillPhase::Ready,
-                            "✓ Model ready",
-                            &format!("{:.0} ms", load_ms),
-                        );
-                        eprintln!(
-                            "[paratype] switched ASR profile={profile_name:?} backend={bname} lang={language} load={load_ms:.1}ms"
-                        );
+                        Err(err) => {
+                            eprintln!("[paratype] cannot load {model_path}: {err}");
+                            pill_tick.set_state(
+                                PillPhase::Error,
+                                &format!("✕ Load {name}: {err}"),
+                                "err",
+                            );
+                        }
                     }
-                    Err(err) => {
-                        pill_tick.set_state(
-                            PillPhase::Error,
-                            &format!("✕ Load {profile_name}: {err}"),
-                            "err",
-                        );
-                    }
-                },
+                }
                 WorkerMsg::FlowSwitched { model_path, result } => match result {
                     Ok(flow) => {
                         let (flow_cfg, langs) = {
@@ -1057,6 +1079,9 @@ fn build_ui(app: &Application) {
             }
         }
 
+        // Again, for a switch that waited for the recording that just ended.
+        switch_profile(&mut state_tick.borrow_mut(), &pill_tick, &work_tx);
+
         let timeout = state_tick.borrow().cfg.status_timeout_secs;
         pill_tick.tick_auto_hide(timeout);
         pill_tick.animate();
@@ -1073,6 +1098,110 @@ pub(crate) fn active_theme(cfg: &AppConfig) -> (theme::Theme, Option<String>) {
             eprintln!("[paratype] theme {:?}: {err}", cfg.hud_theme);
             (theme::builtin_default(), Some(err))
         }
+    }
+}
+
+/// Makes the loaded speech model the one the settings ask for. Returns at once: a new
+/// model loads in the background, and a dictation started meanwhile waits for it.
+/// True when something is loading.
+pub(crate) fn load_speech(st: &mut RuntimeState, tx: &mpsc::Sender<WorkerMsg>) -> bool {
+    let path = st.cfg.model_path.clone();
+    let local = st.cfg.stt.provider == SttProvider::Local;
+    if local && st.engine.as_ref().is_some_and(|e| e.is_for(&path)) {
+        return false;
+    }
+    // Freeing a large model takes a moment.
+    if let Some(old) = st.engine.take() {
+        thread::spawn(move || drop(old));
+    }
+    if !local {
+        return false;
+    }
+    let engine = Sleeper::<Engine>::asleep_at(&path);
+    st.engine = Some(Arc::clone(&engine));
+    let tx = tx.clone();
+    thread::spawn(move || {
+        let result = engine.get();
+        let _ = tx.send(WorkerMsg::ModelLoaded {
+            model_path: path,
+            result,
+        });
+    });
+    true
+}
+
+/// Notes which profile to switch to; an empty name means the next one.
+fn ask_for_profile(st: &mut RuntimeState, pill: &PillWidgets, name: String) {
+    let wanted = if name.is_empty() {
+        let from = st.next_profile.as_ref().unwrap_or(&st.cfg.profile);
+        st.cfg.next_profile(from).map(str::to_string)
+    } else {
+        Some(name)
+    };
+    if wanted.is_none() {
+        if !st.recording {
+            pill.set_state(
+                PillPhase::Ready,
+                "Tick two profiles in Settings → Speech first",
+                "profile",
+            );
+        }
+        return;
+    }
+    if st.recording {
+        pill.show_profile(&st.cfg, wanted.as_deref());
+    }
+    st.next_profile = wanted;
+}
+
+/// Switches to the profile that was asked for, once nothing is being recorded.
+fn switch_profile(st: &mut RuntimeState, pill: &PillWidgets, tx: &mpsc::Sender<WorkerMsg>) {
+    if st.recording {
+        return;
+    }
+    let Some(name) = st.next_profile.take() else {
+        return;
+    };
+    let mut next = st.cfg.clone();
+    let mut chosen = next.select_profile(&name);
+    if chosen.is_ok()
+        && next.stt.provider == SttProvider::Local
+        && !std::path::Path::new(&next.model_path).is_file()
+    {
+        chosen = Err(format!("the model file of {name} is missing"));
+    }
+    if let Err(err) = chosen {
+        eprintln!("[paratype] profile not changed: {err}");
+        pill.show_profile(&st.cfg, None);
+        pill.set_state(
+            PillPhase::Error,
+            &format!("✕ {}", clip_chars(&err, 60)),
+            "profile",
+        );
+        return;
+    }
+    st.cfg = next;
+    if let Err(err) = save(&config_path(), &st.cfg) {
+        eprintln!("[paratype] failed to save config: {err}");
+    }
+    warn_cleartext(&st.cfg);
+    let server = st.cfg.stt.provider == SttProvider::Api;
+    eprintln!("[paratype] profile={name:?} server={server}");
+    pill.show_profile(&st.cfg, None);
+    if load_speech(st, tx) {
+        pill.set_state(
+            PillPhase::Transcribing,
+            &format!("● Loading {name}…"),
+            "loading",
+        );
+    } else if server {
+        pill.set_state(
+            PillPhase::Ready,
+            &format!("✓ {name} · sends to a server"),
+            "profile",
+        );
+    } else {
+        pill.set_state(PillPhase::Ready, &format!("✓ {name}"), "profile");
     }
 }
 

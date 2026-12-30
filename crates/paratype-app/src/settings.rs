@@ -182,59 +182,7 @@ pub(crate) fn show_settings_window(
     // --- Speech: where recognition happens ---
     let speech = page(&stack, "speech", "Speech");
     let speech_card = card(&speech, "Turning speech into words");
-    let provider_dropdown =
-        DropDown::from_strings(&["On this computer", "In the cloud or on a server"]);
-    provider_dropdown.set_selected(match cfg.stt.provider {
-        SttProvider::Local => 0,
-        SttProvider::Api => 1,
-    });
-    row(
-        &speech_card,
-        "Where",
-        "On this computer: your voice never leaves it. Otherwise every recording is sent to the provider you choose.",
-        &provider_dropdown,
-    );
-    let local_box = make_group(&speech_card);
-    let local_profiles: Vec<_> = cfg
-        .asr_profiles
-        .iter()
-        .filter(|p| p.server().is_none())
-        .cloned()
-        .collect();
-    let mut prof_labels: Vec<String> = local_profiles.iter().map(|p| p.name.clone()).collect();
-    if prof_labels.is_empty() {
-        prof_labels.push("No model found".to_string());
-    }
-    let prof_refs: Vec<&str> = prof_labels.iter().map(String::as_str).collect();
-    let prof_dropdown = DropDown::from_strings(&prof_refs);
-    let shown = local_profiles
-        .iter()
-        .position(|p| p.name == cfg.profile)
-        .or_else(|| {
-            local_profiles
-                .iter()
-                .position(|p| p.model_path == cfg.model_path)
-        });
-    prof_dropdown.set_selected(shown.unwrap_or(0) as u32);
-    row(
-        &local_box,
-        "Model",
-        "EN+DA is the best tested choice for Danish mixed with English. The letters say which languages a model is for.",
-        &prof_dropdown,
-    );
-    let api_box = make_group(&speech_card);
-    let stt_server = server_rows::build(
-        &api_box,
-        Server {
-            url: cfg.stt.url.clone(),
-            model: cfg.stt.model.clone(),
-            key: cfg.stt.api_key.clone(),
-            key_env: cfg.stt.api_key_env.clone(),
-        },
-        true,
-    );
-    show_when(&provider_dropdown, &local_box, |i| i == 0);
-    show_when(&provider_dropdown, &api_box, |i| i == 1);
+    let profile_page = profiles_page::build(&speech, &speech_card, &cfg);
 
     // --- Cleanup ---
     let cleanup = page(&stack, "cleanup", "Cleanup");
@@ -535,7 +483,7 @@ pub(crate) fn show_settings_window(
     let lang_entry = entry_row(
         &rec_model_card,
         "Force a language",
-        "auto, or a code such as da or en. A change here also applies to the model in use.",
+        "auto, or a code such as da or en. For speech profiles whose own language is auto.",
         &cfg.language,
     );
     let model_entry = wide_entry(
@@ -544,15 +492,7 @@ pub(crate) fn show_settings_window(
         "Filled in by the choice under Speech.",
         &cfg.model_path,
     );
-    {
-        let me = model_entry.clone();
-        let profs = local_profiles.clone();
-        prof_dropdown.connect_selected_notify(move |dd| {
-            if let Some(p) = profs.get(dd.selected() as usize) {
-                me.set_text(&p.model_path);
-            }
-        });
-    }
+    profile_page.fill_in_file(&model_entry);
     let beam_entry = entry_row(
         &rec_model_card,
         "Whisper beam size",
@@ -655,6 +595,10 @@ pub(crate) fn show_settings_window(
     let provider_for_close = provider.clone();
     let pill_for_close = Rc::clone(&pill_holder);
     save_btn.connect_clicked(move |_| {
+        if state.borrow().recording {
+            // Which model or server gets the words must not change halfway.
+            return problem_c.set_text("Finish your dictation first, then save.");
+        }
         let mut next = state.borrow().cfg.clone();
         // These two can fail, so they come before anything changes.
         let new_prompts = match finish_prompts() {
@@ -764,7 +708,6 @@ pub(crate) fn show_settings_window(
             next.status_timeout_secs = v;
         }
 
-        next.model_path = model_entry.text().trim().to_string();
         if let Ok(v) = beam_entry.text().trim().parse::<u8>() {
             next.whisper_beam_size = v.clamp(1, 10);
         }
@@ -787,24 +730,7 @@ pub(crate) fn show_settings_window(
         };
         next.flow_model_path = flow_model_entry.text().trim().to_string();
         flow_server.read().put_in(&mut next.flow);
-        next.stt.provider = match provider_dropdown.selected() {
-            1 => SttProvider::Api,
-            _ => SttProvider::Local,
-        };
-        let server = stt_server.read();
-        next.stt.url = server.url;
-        next.stt.model = server.model;
-        next.stt.api_key = server.key;
-        next.stt.api_key_env = server.key_env;
-        next.follow_edits(&state.borrow().cfg);
-        // Two profiles can share a file, so the choice in the list counts, not only the path.
-        let picked = local_profiles.get(prof_dropdown.selected() as usize);
-        if let Some(p) = picked
-            .filter(|p| next.stt.provider == SttProvider::Local && p.model_path == next.model_path)
-        {
-            next.profile = p.name.clone();
-        }
-        next.ensure_discovered_profiles();
+        profile_page.save(&mut next, model_entry.text().trim());
         warn_cleartext(&next);
         next.flow.vocabulary = vocab_entry
             .text()
@@ -849,39 +775,13 @@ pub(crate) fn show_settings_window(
             );
         }
 
-        let prev_model = state.borrow().cfg.model_path.clone();
         let prev_flow_model = state.borrow().cfg.flow_model_path.clone();
-        let need_stt_reload = state.borrow().engine.is_none() || next.model_path != prev_model;
         let need_flow_reload = next.flow.mode != CleanupMode::Off
             && (state.borrow().flow_engine.is_none() || next.flow_model_path != prev_flow_model);
 
         let prev_mode = state.borrow().cfg.flow.mode;
         let prev_langs = state.borrow().cfg.preferred_languages.clone();
         let prev_prompts = state.borrow().cfg.flow.prompts.clone();
-        if next.stt.provider == SttProvider::Api {
-            state.borrow_mut().engine = None;
-        } else if need_stt_reload && std::path::Path::new(&next.model_path).exists() {
-            // Load off the UI thread; failures arrive as a pill error.
-            state.borrow_mut().engine = None;
-            if let Some(pill) = pill_holder.borrow().as_ref() {
-                pill.set_state(PillPhase::Transcribing, "● Loading model…", "loading");
-            }
-            let tx = tx_flow.clone();
-            let profile_idx = next.active_profile;
-            let profile_name = next.active_profile_label();
-            let model_path = next.model_path.clone();
-            let language = next.language.clone();
-            thread::spawn(move || {
-                let result = Sleeper::open(&model_path);
-                let _ = tx.send(WorkerMsg::ModelSwitched {
-                    profile_idx,
-                    profile_name,
-                    model_path,
-                    language,
-                    result,
-                });
-            });
-        }
         if next.flow.mode == CleanupMode::Off || next.flow.backend == FlowBackend::Http {
             state.borrow_mut().flow_engine = None;
         } else if need_flow_reload && std::path::Path::new(&next.flow_model_path).exists() {
@@ -907,7 +807,17 @@ pub(crate) fn show_settings_window(
                 spawn_flow_warmup(arc, next.flow.clone(), next.preferred_languages.clone());
             }
         }
-        state.borrow_mut().cfg = next;
+        let loading = {
+            let mut st = state.borrow_mut();
+            st.cfg = next;
+            crate::load_speech(&mut st, &tx_flow)
+        };
+        if let Some(pill) = pill_holder.borrow().as_ref() {
+            pill.show_profile(&state.borrow().cfg, None);
+            if loading {
+                pill.set_state(PillPhase::Transcribing, "● Loading model…", "loading");
+            }
+        }
         win_c.close();
     });
     let quit_btn = Button::with_label("Quit Paratype");
@@ -962,6 +872,7 @@ pub(crate) fn resting_state(cfg: AppConfig) -> RuntimeState {
         last_raw_asr: String::new(),
         last_final_text: String::new(),
         last_recording: None,
+        next_profile: None,
     }
 }
 

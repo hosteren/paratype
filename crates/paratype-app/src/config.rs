@@ -62,6 +62,16 @@ pub struct AsrProfile {
     pub stt: Option<SttConfig>,
 }
 
+/// What Settings did to one profile.
+pub struct ProfileEdit {
+    /// Its name before; empty for a new one.
+    pub was: String,
+    /// `None` removes it.
+    pub now: Option<AsrProfile>,
+    /// Among the ones the bar and the shortcut switch between.
+    pub quick: bool,
+}
+
 impl AsrProfile {
     /// The server this profile sends audio to; none for a local model.
     pub fn server(&self) -> Option<&SttConfig> {
@@ -93,6 +103,9 @@ pub struct AppConfig {
     /// Name of the chosen profile. Choosing one fills in `model_path` and `stt`, which
     /// the rest of the app reads. Empty: those two decide, as before profiles had names.
     pub profile: String,
+    /// Names the bar and `paratype profile next` switch between. Fewer than two: no
+    /// quick switching.
+    pub quick_profiles: Vec<String>,
     /// Where the chosen profile is in the list. Worked out, not a setting.
     pub active_profile: usize,
     pub flow_model_path: String,
@@ -170,6 +183,7 @@ impl Default for AppConfig {
             model_path: model_default.to_string_lossy().into_owned(),
             asr_profiles: Vec::new(),
             profile: String::new(),
+            quick_profiles: Vec::new(),
             active_profile: 0,
             flow_model_path: default_flow_model_path(),
             language: "auto".to_string(),
@@ -260,6 +274,49 @@ impl AppConfig {
         }
     }
 
+    /// The quick-switch profile after `from`; none when there is nothing to switch to.
+    pub fn next_profile(&self, from: &str) -> Option<&str> {
+        let quick: Vec<&str> = self
+            .asr_profiles
+            .iter()
+            .map(|p| p.name.as_str())
+            .filter(|name| self.quick_profiles.iter().any(|q| q == name))
+            .collect();
+        if quick.len() < 2 {
+            return None;
+        }
+        let next = quick.iter().position(|n| *n == from).map_or(0, |i| i + 1);
+        Some(quick[next % quick.len()])
+    }
+
+    /// Replaces the profile list with an edited one. The active profile stays active
+    /// under a new name; if it was removed, a local model takes over.
+    pub fn edit_profiles(&mut self, edits: Vec<ProfileEdit>) {
+        let active = std::mem::take(&mut self.profile);
+        self.asr_profiles.clear();
+        self.quick_profiles.clear();
+        for edit in edits {
+            let Some(mut now) = edit.now else { continue };
+            let wanted = match now.name.trim() {
+                "" if edit.was.is_empty() => "My server",
+                "" => &edit.was,
+                name => name,
+            };
+            now.name = self.free_name(wanted);
+            if edit.quick {
+                self.quick_profiles.push(now.name.clone());
+            }
+            if !active.is_empty() && edit.was == active {
+                self.profile = now.name.clone();
+            }
+            self.asr_profiles.push(now);
+        }
+        let name = self.profile.clone();
+        if name.is_empty() || self.select_profile(&name).is_err() {
+            self.stt.provider = SttProvider::Local;
+        }
+    }
+
     /// The active profile's place in the list, if the list has it.
     fn find_active(&self) -> Option<usize> {
         let api = self.stt.provider == SttProvider::Api;
@@ -328,8 +385,10 @@ impl AppConfig {
                     // Follows a release that renames a model. Our names have a "·";
                     // a name someone chose is theirs.
                     if existing.name.contains('·') && existing.name != name {
-                        if self.profile == existing.name {
-                            self.profile = name.to_string();
+                        for used in self.quick_profiles.iter_mut().chain([&mut self.profile]) {
+                            if *used == existing.name {
+                                *used = name.to_string();
+                            }
                         }
                         existing.name = name.to_string();
                     }
@@ -833,6 +892,57 @@ api_key = "sk-planted"
         let raw: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(raw["stt"]["provider"].as_str(), Some("api"));
         assert_eq!(raw["stt"]["url"].as_str(), Some("http://h"));
+    }
+
+    #[test]
+    fn next_goes_round_the_ticked_profiles_only() {
+        let mut cfg: AppConfig = toml::from_str(TWO).unwrap();
+        cfg.asr_profiles.push(AsrProfile {
+            name: "Extra".to_string(),
+            model_path: "/x".to_string(),
+            language: "auto".to_string(),
+            stt: None,
+        });
+        assert_eq!(cfg.next_profile("Dansk"), None);
+        cfg.quick_profiles = vec!["English".into(), "Dansk".into(), "Gone".into()];
+        assert_eq!(cfg.next_profile("Dansk"), Some("English"));
+        assert_eq!(cfg.next_profile("English"), Some("Dansk"));
+        assert_eq!(cfg.next_profile("Extra"), Some("Dansk"));
+        cfg.quick_profiles = vec!["English".into(), "Gone".into()];
+        assert_eq!(cfg.next_profile("Dansk"), None);
+    }
+
+    fn edits_of(cfg: &AppConfig) -> Vec<ProfileEdit> {
+        let edit = |p: &AsrProfile| ProfileEdit {
+            was: p.name.clone(),
+            now: Some(p.clone()),
+            quick: true,
+        };
+        cfg.asr_profiles.iter().map(edit).collect()
+    }
+
+    #[test]
+    fn edited_profiles_keep_the_active_one() {
+        let mut base: AppConfig = toml::from_str(TWO).unwrap();
+        base.select_profile("English").unwrap();
+
+        // Renamed onto a taken name, with a new address.
+        let mut cfg = base.clone();
+        let mut edits = edits_of(&cfg);
+        let english = edits[1].now.as_mut().unwrap();
+        english.name = "Dansk".to_string();
+        english.stt.as_mut().unwrap().url = "http://new".to_string();
+        cfg.edit_profiles(edits);
+        assert_eq!(cfg.profile, "Dansk 2");
+        assert_eq!(cfg.stt.url, "http://new");
+        assert_eq!(cfg.quick_profiles, ["Dansk", "Dansk 2"]);
+
+        let mut cfg = base.clone();
+        let mut edits = edits_of(&cfg);
+        edits[1].now = None;
+        cfg.edit_profiles(edits);
+        assert_eq!(cfg.stt.provider, SttProvider::Local);
+        assert_eq!(cfg.asr_profiles.len(), 1);
     }
 
     #[test]

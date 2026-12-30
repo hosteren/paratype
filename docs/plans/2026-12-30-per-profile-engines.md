@@ -1,7 +1,7 @@
 # Plan: every profile chooses its own engine
 
 - **Date:** 2026-12-30
-- **Status:** Step 1 built (profiles that can hold an API); steps 2-4 proposed
+- **Status:** Steps 1 and 2 built; steps 3 and 4 proposed
 - **Why:** Danish and English are best on different models ([report](../reports/2026-12-30-pianissimo-and-nano-screening.md)),
   and people should be able to bring their own model or API.
 
@@ -52,11 +52,13 @@ Four things in today's code would break this, so they come first:
 **Privacy rules that must not change** ([TRUST.md](../TRUST.md)): the bar says "Sending to server" whenever audio leaves,
 a local profile never falls back to a server, a key goes only to the address it was entered for, and unencrypted addresses give a warning.
 
-## Step 2: switching
+## Step 2: switching (built)
 
-- Settings: one profile list, with "Local model" or "Server" per profile, and **Test it** for either.
-- The bar shows the active profile's name.
-- One shortcut for "next profile". Recordings already carry a copy of the settings they started with, so a switch cannot affect one in progress; test it.
+- Settings → Speech has one list for local models and servers (`profiles_page.rs`). You tick the ones to switch between.
+- The bar shows the active profile when two or more are ticked. A click, or `paratype profile next`, moves on.
+- The new model loads in the background, and a dictation started meanwhile waits for it.
+- A switch during a recording waits until it ends: the engine is read when a recording *stops*, so switching at once could have sent
+  words started locally to a server. A switch is also handled before a start that arrives with it.
 
 ## Step 3: Pianissimo as a download
 

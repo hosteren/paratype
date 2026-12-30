@@ -22,6 +22,7 @@ paratype                     start the dictation HUD
 paratype --version
 paratype doctor              is everything needed in place?
 paratype status | toggle | start | stop     control the running app
+paratype profile next | <name>              switch speech profile in the running app
 paratype transcribe <file.wav>…             print what was said (nothing is typed)
 paratype config get [key] | set <key> <value> | path
 paratype models list

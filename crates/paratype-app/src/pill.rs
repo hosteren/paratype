@@ -12,7 +12,8 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use paratype_audio::METER_BARS;
 
 use crate::canvas::{self, Moment, State};
-use crate::config::{PillPosition, PreviewSize, PreviewStyle, ThemeMode};
+use crate::clip_chars;
+use crate::config::{AppConfig, PillPosition, PreviewSize, PreviewStyle, ThemeMode};
 use crate::theme::{builtin_default, Palette, Theme, Words};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub struct PillWidgets {
     drawn: Cell<(State, f64)>,
     words: RefCell<Words>,
     stack: GtkBox,
+    pub profile_btn: Button,
     settings_btn: Button,
     quit_btn: Button,
     phase: Cell<PillPhase>,
@@ -363,6 +365,11 @@ impl PillWidgets {
         settings_btn.add_css_class("paratype-icon-btn");
         settings_btn.connect_clicked(move |_| on_open_settings());
 
+        // Hidden until there are profiles to switch between. The caller connects it.
+        let profile_btn = Button::with_label("");
+        profile_btn.add_css_class("paratype-icon-btn");
+        profile_btn.set_visible(false);
+
         let quit_btn = Button::with_label("✕");
         quit_btn.set_tooltip_text(Some("Quit Paratype"));
         quit_btn.add_css_class("paratype-icon-btn");
@@ -370,12 +377,13 @@ impl PillWidgets {
         quit_btn.connect_clicked(move |_| on_quit());
 
         // A tall theme canvas must not stretch the buttons.
-        for button in [&record_btn, &settings_btn, &quit_btn] {
+        for button in [&record_btn, &profile_btn, &settings_btn, &quit_btn] {
             button.set_valign(Align::Center);
         }
         root_box.append(&record_btn);
         root_box.append(&waveform);
         root_box.append(&telemetry_label);
+        root_box.append(&profile_btn);
         root_box.append(&settings_btn);
         root_box.append(&quit_btn);
 
@@ -426,11 +434,38 @@ impl PillWidgets {
             drawn: Cell::new((State::Ready, 0.0)),
             words: RefCell::new(Words::default()),
             stack,
+            profile_btn,
             settings_btn,
             quit_btn,
             phase: Cell::new(PillPhase::Ready),
             status_shown_at: RefCell::new(Some(Instant::now())),
         }
+    }
+
+    /// Shows the speech profile in use, or the one that `waits` for a recording to end.
+    pub fn show_profile(&self, cfg: &AppConfig, waits: Option<&str>) {
+        let name = waits.unwrap_or(&cfg.profile);
+        let server = cfg
+            .asr_profiles
+            .iter()
+            .any(|p| p.name == name && p.server().is_some());
+        let mark = match (waits.is_some(), server) {
+            (true, _) => "→ ",
+            (false, true) => "↗ ",
+            (false, false) => "",
+        };
+        self.profile_btn
+            .set_label(&format!("{mark}{}", clip_chars(name, 16)));
+        let place = if server {
+            "audio goes to a server"
+        } else {
+            "on this computer"
+        };
+        self.profile_btn.set_tooltip_text(Some(&format!(
+            "{name}: {place}. Click for the next profile"
+        )));
+        self.profile_btn
+            .set_visible(cfg.next_profile(&cfg.profile).is_some());
     }
 
     /// Applies the parts of a theme CSS cannot express.

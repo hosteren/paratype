@@ -175,7 +175,12 @@ model = "cohere-nano"
 api_key_env = "STRUBE_API_KEY"
 ```
 
-Switch with `paratype config set profile English --allow-remote` and restart Paratype. A profile's
+You can set this up in **Settings → Speech** too. Tick the profiles you use under **Switch quickly**:
+the bar then shows which one is active, and a click moves to the next. For a keyboard shortcut, let your
+desktop run `paratype profile next`. `↗` before the name means your voice goes to a server. If you switch
+while you are talking, that recording still goes where it started.
+
+A profile's
 language beats the general `language` setting. A local profile never sends audio anywhere.
 
 ## Cleanup
