@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import re
 import struct
 from pathlib import Path
 from typing import BinaryIO
@@ -32,6 +33,60 @@ METHODS = (
     "della_linear",
     "breadcrumbs",
 )
+
+ENCODER_SCHEDULES = ("constant", "linear-ramp", "late-boost")
+_ENCODER_BLOCK_RE = re.compile(r"^encoder\.blocks\.(\d+)\.")
+
+
+def clamp01(value: float) -> float:
+    return max(0.0, min(1.0, value))
+
+
+def encoder_layer_alpha(
+    name: str,
+    base_alpha: float,
+    n_audio_layers: int,
+    schedule: str,
+) -> float:
+    """Return the effective merge alpha for an encoder tensor under `schedule`.
+
+    To tune or add a schedule, edit this function (and `ENCODER_SCHEDULES`),
+    then run `scripts/merge-whisper-ggml.py --encoder-schedule <name>`.
+    """
+    if schedule == "constant":
+        return clamp01(base_alpha)
+    if schedule not in ENCODER_SCHEDULES:
+        raise ValueError(f"Unsupported encoder schedule: {schedule}")
+    if n_audio_layers <= 0:
+        raise ValueError(f"n_audio_layers must be positive, got {n_audio_layers}")
+
+    match = _ENCODER_BLOCK_RE.match(name)
+    if match:
+        layer_idx = max(0, min(n_audio_layers - 1, int(match.group(1))))
+    elif name.startswith("encoder.ln_post."):
+        layer_idx = n_audio_layers - 1
+    else:
+        # Early acoustic front-end (conv1, conv2, positional_embedding)
+        layer_idx = 0
+
+    if n_audio_layers == 1:
+        return clamp01(base_alpha)
+
+    if schedule == "linear-ramp":
+        lo = clamp01(0.5 * base_alpha)
+        hi = clamp01(1.35 * base_alpha)
+        t = layer_idx / (n_audio_layers - 1)
+        return clamp01(lo + (hi - lo) * t)
+
+    # late-boost: hold early third near 0.35x, ramp upper two-thirds toward min(1.0, 1.25x)
+    lo = clamp01(0.35 * base_alpha)
+    hi = clamp01(1.25 * base_alpha)
+    split = max(1, n_audio_layers // 3)
+    if layer_idx < split:
+        return lo
+    denom = max(n_audio_layers - 1 - split, 1)
+    t = (layer_idx - split) / denom
+    return clamp01(lo + (hi - lo) * t)
 
 
 def read_header(f: BinaryIO) -> tuple[tuple[int, ...], int, int, bytes, list[bytes]]:
@@ -342,6 +397,12 @@ def main() -> int:
     ap.add_argument("--method", choices=METHODS, default="slerp")
     ap.add_argument("--alpha", type=float, default=0.6, help="Overall merge scale / finetune weight")
     ap.add_argument("--encoder-alpha", type=float, default=None, help="Override alpha for encoder.*")
+    ap.add_argument(
+        "--encoder-schedule",
+        choices=ENCODER_SCHEDULES,
+        default="constant",
+        help="Layer-wise alpha schedule across encoder layers (default: constant)",
+    )
     ap.add_argument("--decoder-alpha", type=float, default=None, help="Override alpha for decoder.*")
     ap.add_argument("--density", type=float, default=0.6, help="Retention fraction for ties/dare/della/breadcrumbs")
     ap.add_argument("--epsilon", type=float, default=0.15, help="DELLA MagPrune drop-prob spread")
@@ -422,7 +483,7 @@ def main() -> int:
                     ft_arrs.append(np.frombuffer(raw_f, dtype=ft_dtype))
 
                 if name_b.startswith("encoder."):
-                    a = enc_alpha
+                    a = encoder_layer_alpha(name_b, enc_alpha, hb[4], args.encoder_schedule)
                 elif name_b.startswith("decoder."):
                     a = dec_alpha
                 else:
@@ -474,7 +535,8 @@ def main() -> int:
     out_mib = args.output.stat().st_size / (1024.0 * 1024.0)
     print(
         f"Merged {total} tensors (method={args.method}, slerp={slerp_cnt}, other={other_cnt}, "
-        f"enc_alpha={enc_alpha:.2f}, dec_alpha={dec_alpha:.2f}, density={args.density:.2f}): "
+        f"enc_alpha={enc_alpha:.2f}, enc_schedule={args.encoder_schedule}, "
+        f"dec_alpha={dec_alpha:.2f}, density={args.density:.2f}): "
         f"mean_cos(enc={enc_mean:.5f}, dec={dec_mean:.5f}) -> {out_mib:.1f} MiB ({args.output})"
     )
     return 0
