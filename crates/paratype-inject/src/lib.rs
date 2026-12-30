@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub mod cloud;
+pub mod command_mode;
 pub mod guardrails;
 pub mod phonetic;
 pub mod prompts;
@@ -161,6 +162,9 @@ pub struct FlowConfig {
     /// Optional path to a same-family draft GGUF model for speculative decoding.
     #[serde(default)]
     pub draft_model: String,
+    /// Default-OFF experiment: transform the primary selection with a spoken command.
+    #[serde(default)]
+    pub command_mode: bool,
     /// Kept in its own file, `prompts.toml`.
     #[serde(skip)]
     pub prompts: PromptSet,
@@ -187,6 +191,7 @@ impl Default for FlowConfig {
             dynamic_max_tokens: true,
             speculative: FlowSpeculativeMode::Off,
             draft_model: String::new(),
+            command_mode: false,
             prompts: PromptSet::default(),
         }
     }
