@@ -51,8 +51,9 @@ pub enum PreviewSize {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AsrProfile {
     pub name: String,
-    /// The local model. Not used when `stt` names a server.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// The local model. Not used when `stt` names a server, but always written: versions
+    /// before server profiles refuse a settings file without it.
+    #[serde(default)]
     pub model_path: String,
     #[serde(default = "default_auto_lang")]
     pub language: String,
@@ -892,6 +893,8 @@ api_key = "sk-planted"
         let raw: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(raw["stt"]["provider"].as_str(), Some("api"));
         assert_eq!(raw["stt"]["url"].as_str(), Some("http://h"));
+        let profiles = raw["asr_profiles"].as_array().unwrap();
+        assert!(profiles.iter().all(|p| p.get("model_path").is_some()));
     }
 
     #[test]
