@@ -237,7 +237,7 @@ impl AppConfig {
             .iter()
             .position(|p| p.server().is_none() && p.model_path == path);
         self.profile = known.map_or_else(String::new, |i| self.asr_profiles[i].name.clone());
-        self.active_profile = known.unwrap_or(usize::MAX);
+        self.active_profile = known.unwrap_or(self.asr_profiles.len());
     }
 
     /// After `model_path`, `stt` or `language` was edited directly: keeps the active
@@ -380,7 +380,8 @@ impl AppConfig {
         let active = self
             .find_active()
             .or_else(|| self.asr_profiles.iter().position(|p| p.server().is_none()));
-        self.active_profile = active.unwrap_or(0);
+        // Past the end means none, so a server profile is not taken for the active one.
+        self.active_profile = active.unwrap_or(self.asr_profiles.len());
         self.profile = String::new();
         if let Some(idx) = active {
             let chosen = &self.asr_profiles[idx];
