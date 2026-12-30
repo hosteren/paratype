@@ -12,7 +12,7 @@
   - **Max-accuracy reference — `q8_0`** (`833.69 MiB`): `test 6.90% / da 7.55% / en 6.01%`, `36.44×` RTF (note: `1` repetition loop on `dev`; not retained in factory models dir).
   - Both `q5_0` and `q4_k` are cached on `devbox` (`~/.cache/paratype/factory/models/`); no `.bin` weights committed or uploaded.
 - **TinyASR benchmark ([report](reports/2026-12-30-tinyasr-benchmark.md)):** not worth integrating. `test 13.70% / da 17.55% / en 8.36%` against Parakeet `13.30 / 18.64 / 5.87`; about 3.5x faster on the CPU and much smaller, but English missed the limit by 1.49 points.
-- **Pianissimo-da and Cohere Nano ([report](reports/2026-12-30-pianissimo-and-nano-screening.md)):** as a pair `6.37%` (`da 7.54%` / `en 4.74%`) against the merge's `6.95%`, if the right profile is picked. Pianissimo runs in our engine on the CPU as it is. Next: [per-profile engines](plans/2026-12-30-per-profile-engines.md) (proposed).
+- **Pianissimo-da and Cohere Nano ([report](reports/2026-12-30-pianissimo-and-nano-screening.md)):** as a pair `6.37%` (`da 7.54%` / `en 4.74%`) against the merge's `6.95%`, if the right profile is picked. Pianissimo runs in our engine on the CPU as it is. [Per-profile engines](plans/2026-12-30-per-profile-engines.md): step 1 built, a speech profile can hold a local model or a server; next is switching from the HUD and Settings.
 - **Honest caveats:**
   - FLEURS `test` (1,577 clips) was reused across Rounds 1, 3, and 4 — no longer a blind holdout.
   - `thorhojhus/whisper-large-v3-turbo-danish` reports training partly on FLEURS (split unspecified), so Danish WER may be optimistic.

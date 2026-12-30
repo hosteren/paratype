@@ -170,7 +170,7 @@ pub fn theme_command(args: &[String]) -> i32 {
 /// Runs every kept clip through a model, so changes can be compared without
 /// speaking again. Returns the process exit code.
 pub fn replay(model: Option<&str>) -> i32 {
-    let cfg = load(&config_path()).0;
+    let mut cfg = load(&config_path()).0;
     let clips = recordings::list(&recordings::dir());
     if clips.is_empty() {
         eprintln!(
@@ -179,7 +179,10 @@ pub fn replay(model: Option<&str>) -> i32 {
         );
         return 1;
     }
-    let model = model.unwrap_or(&cfg.model_path);
+    if let Some(model) = model {
+        cfg.use_file(model);
+    }
+    let model = &cfg.model_path;
     let engine = match Engine::open(model) {
         Ok(engine) => engine,
         Err(err) => {

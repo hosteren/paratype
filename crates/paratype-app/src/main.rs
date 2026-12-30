@@ -927,6 +927,8 @@ fn build_ui(app: &Application) {
                     language,
                     result,
                 } => match result {
+                    // Another profile was chosen while this one loaded.
+                    Ok(_) if !still_wanted(&state_tick.borrow().cfg, &model_path) => {}
                     Ok(eng) => {
                         let (bname, load_ms) = eng
                             .peek()
@@ -1072,6 +1074,11 @@ pub(crate) fn active_theme(cfg: &AppConfig) -> (theme::Theme, Option<String>) {
             (theme::builtin_default(), Some(err))
         }
     }
+}
+
+/// Whether a model that just finished loading is still the one in use.
+fn still_wanted(cfg: &AppConfig, model_path: &str) -> bool {
+    cfg.stt.provider == SttProvider::Local && cfg.model_path == model_path
 }
 
 pub(crate) fn warn_cleartext(cfg: &AppConfig) {

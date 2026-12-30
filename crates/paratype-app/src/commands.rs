@@ -177,7 +177,7 @@ pub fn transcribe(args: &[String]) -> i32 {
     while let Some(word) = words.next() {
         match *word {
             "--model" => match words.next() {
-                Some(model) => cfg.model_path = (*model).to_string(),
+                Some(model) => cfg.use_file(model),
                 None => return usage("transcribe <file.wav>… [--model <path>] [--json]"),
             },
             file => files.push(PathBuf::from(file)),
@@ -218,7 +218,9 @@ pub fn transcribe(args: &[String]) -> i32 {
 const SENDS_DATA: &[&str] = &["stt.provider", "stt.url", "flow.backend", "flow.endpoint"];
 
 fn redact(value: &mut toml::Value) {
-    if let toml::Value::Table(table) = value {
+    if let toml::Value::Array(items) = value {
+        items.iter_mut().for_each(redact);
+    } else if let toml::Value::Table(table) = value {
         for (key, item) in table.iter_mut() {
             if key == "api_key" && item.as_str().is_some_and(|s| !s.is_empty()) {
                 *item = toml::Value::String("(set, hidden)".to_string());
@@ -227,6 +229,17 @@ fn redact(value: &mut toml::Value) {
             }
         }
     }
+}
+
+/// `with_value`, with the speech profile kept in step.
+fn changed(cfg: &AppConfig, key: &str, raw: &str) -> Result<AppConfig, String> {
+    let mut next = with_value(cfg, key, raw)?;
+    if key == "profile" {
+        next.select_profile(raw)?;
+    } else {
+        next.follow_edits(cfg);
+    }
+    Ok(next)
 }
 
 /// Returns `cfg` with one dotted key changed, checked against the config types.
@@ -309,12 +322,15 @@ pub fn config(args: &[String]) -> i32 {
                 );
                 return 2;
             }
-            let (current, warning) = load(&config_path());
+            let (mut current, warning) = load(&config_path());
             if let Some(warning) = warning {
                 eprintln!("{warning}");
                 return 1;
             }
-            let next = match with_value(&current, key, raw) {
+            if matches!(*key, "profile" | "language") {
+                current.ensure_discovered_profiles();
+            }
+            let next = match changed(&current, key, raw) {
                 Ok(next) => next,
                 Err(err) => {
                     eprintln!("{err}");
@@ -322,7 +338,8 @@ pub fn config(args: &[String]) -> i32 {
                 }
             };
             let stays = matches!(*raw, "local" | "in_process" | "in-process");
-            let remote = SENDS_DATA.contains(key) && !stays;
+            let to_server = *key == "profile" && next.stt.provider == SttProvider::Api;
+            let remote = to_server || (SENDS_DATA.contains(key) && !stays);
             if remote && !allow_remote {
                 eprintln!(
                     "{key} decides where your audio or text is sent. Nothing changed; add \
@@ -359,19 +376,16 @@ pub fn models(args: &[String]) -> i32 {
             .map(|p| {
                 json!({
                     "name": p.name, "path": p.model_path, "language": p.language,
-                    "active": p.model_path == cfg.model_path,
+                    "server": p.server().map(|s| &s.url), "active": p.name == cfg.profile,
                 })
             })
             .collect();
         print_json(&Value::Array(list));
     } else {
         for p in &cfg.asr_profiles {
-            let mark = if p.model_path == cfg.model_path {
-                "*"
-            } else {
-                " "
-            };
-            println!("{mark} {:<24} {}", p.name, p.model_path);
+            let mark = if p.name == cfg.profile { "*" } else { " " };
+            let place = p.server().map_or(&p.model_path, |s| &s.url);
+            println!("{mark} {:<24} {place}", p.name);
         }
     }
     0
@@ -488,9 +502,35 @@ mod tests {
     }
 
     #[test]
+    fn choosing_a_profile_by_name_brings_its_server() {
+        let mut base = AppConfig::default();
+        base.asr_profiles.push(crate::config::AsrProfile {
+            name: "Server".to_string(),
+            model_path: String::new(),
+            language: "en".to_string(),
+            stt: Some(paratype_inject::SttConfig {
+                provider: SttProvider::Api,
+                ..Default::default()
+            }),
+        });
+        let next = changed(&base, "profile", "Server").unwrap();
+        assert_eq!(next.stt.provider, SttProvider::Api);
+        assert_eq!(next.profile, "Server");
+        assert!(changed(&base, "profile", "Nobody").is_err());
+        let back = changed(&next, "stt.provider", "local").unwrap();
+        assert_eq!(back.profile, "");
+    }
+
+    #[test]
     fn printed_config_hides_keys() {
         let mut cfg = AppConfig::default();
         cfg.stt.api_key = "sk-secret".to_string();
+        cfg.asr_profiles.push(crate::config::AsrProfile {
+            name: "Server".to_string(),
+            model_path: String::new(),
+            language: "en".to_string(),
+            stt: Some(cfg.stt.clone()),
+        });
         let mut value = toml::Value::try_from(cfg).unwrap();
         redact(&mut value);
         assert!(!value.to_string().contains("sk-secret"));

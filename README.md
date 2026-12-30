@@ -152,6 +152,32 @@ model = "cohere-nano"               # "whisper-danish" for Danish (language = "d
 api_key_env = "STRUBE_API_KEY"
 ```
 
+### A profile for each language
+
+Each speech profile has its own language and either a local model or a server. Danish on this
+computer and English on a server, for example:
+
+```toml
+profile = "Dansk"                   # the one in use; keep this above the tables
+
+[[asr_profiles]]
+name = "Dansk"
+model_path = "/path/to/a-danish-model.gguf"
+language = "da"
+
+[[asr_profiles]]
+name = "English"
+language = "en"
+[asr_profiles.stt]                  # leave this out for a local model
+provider = "api"
+url = "http://127.0.0.1:8880"
+model = "cohere-nano"
+api_key_env = "STRUBE_API_KEY"
+```
+
+Switch with `paratype config set profile English --allow-remote` and restart Paratype. A profile's
+language beats the general `language` setting. A local profile never sends audio anywhere.
+
 ## Cleanup
 
 Choose a mode (Clean, Concise or Code) in Settings. Run a local model in-process:

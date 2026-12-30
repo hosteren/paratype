@@ -195,15 +195,27 @@ pub(crate) fn show_settings_window(
         &provider_dropdown,
     );
     let local_box = make_group(&speech_card);
-    let mut prof_labels: Vec<String> = cfg.asr_profiles.iter().map(|p| p.name.clone()).collect();
+    let local_profiles: Vec<_> = cfg
+        .asr_profiles
+        .iter()
+        .filter(|p| p.server().is_none())
+        .cloned()
+        .collect();
+    let mut prof_labels: Vec<String> = local_profiles.iter().map(|p| p.name.clone()).collect();
     if prof_labels.is_empty() {
         prof_labels.push("No model found".to_string());
     }
     let prof_refs: Vec<&str> = prof_labels.iter().map(String::as_str).collect();
     let prof_dropdown = DropDown::from_strings(&prof_refs);
-    if !cfg.asr_profiles.is_empty() {
-        prof_dropdown.set_selected(cfg.active_profile.min(cfg.asr_profiles.len() - 1) as u32);
-    }
+    let shown = local_profiles
+        .iter()
+        .position(|p| p.name == cfg.profile)
+        .or_else(|| {
+            local_profiles
+                .iter()
+                .position(|p| p.model_path == cfg.model_path)
+        });
+    prof_dropdown.set_selected(shown.unwrap_or(0) as u32);
     row(
         &local_box,
         "Model",
@@ -523,7 +535,7 @@ pub(crate) fn show_settings_window(
     let lang_entry = entry_row(
         &rec_model_card,
         "Force a language",
-        "auto, or a code such as da or en.",
+        "auto, or a code such as da or en. A change here also applies to the model in use.",
         &cfg.language,
     );
     let model_entry = wide_entry(
@@ -534,7 +546,7 @@ pub(crate) fn show_settings_window(
     );
     {
         let me = model_entry.clone();
-        let profs = cfg.asr_profiles.clone();
+        let profs = local_profiles.clone();
         prof_dropdown.connect_selected_notify(move |dd| {
             if let Some(p) = profs.get(dd.selected() as usize) {
                 me.set_text(&p.model_path);
@@ -762,7 +774,6 @@ pub(crate) fn show_settings_window(
             }
         }
         paratype_core_sys::set_whisper_params(next.whisper_beam_size, next.whisper_temp_inc);
-        next.ensure_discovered_profiles();
         next.flow.mode = match flow_mode_dropdown.selected() {
             1 => CleanupMode::Clean,
             2 => CleanupMode::Concise,
@@ -785,6 +796,15 @@ pub(crate) fn show_settings_window(
         next.stt.model = server.model;
         next.stt.api_key = server.key;
         next.stt.api_key_env = server.key_env;
+        next.follow_edits(&state.borrow().cfg);
+        // Two profiles can share a file, so the choice in the list counts, not only the path.
+        let picked = local_profiles.get(prof_dropdown.selected() as usize);
+        if let Some(p) = picked
+            .filter(|p| next.stt.provider == SttProvider::Local && p.model_path == next.model_path)
+        {
+            next.profile = p.name.clone();
+        }
+        next.ensure_discovered_profiles();
         warn_cleartext(&next);
         next.flow.vocabulary = vocab_entry
             .text()

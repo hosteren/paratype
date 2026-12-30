@@ -1,7 +1,7 @@
 # Plan: every profile chooses its own engine
 
 - **Date:** 2026-12-30
-- **Status:** Proposed
+- **Status:** Step 1 built (profiles that can hold an API); steps 2-4 proposed
 - **Why:** Danish and English are best on different models ([report](../reports/2026-12-30-pianissimo-and-nano-screening.md)),
   and people should be able to bring their own model or API.
 
@@ -30,9 +30,12 @@ api_key_env = "STRUBE_API_KEY"
 
 ## Step 1: profiles that can hold an API
 
-In `crates/paratype-app/src/config.rs`, give `AsrProfile` an optional `stt: SttConfig`, make `model_path` optional, and add one
-function that answers "which engine is active?". Everything that reads `cfg.stt` today asks that function instead:
-`pipeline.rs`, `score.rs`, `commands.rs`, `main.rs` and `settings.rs`.
+Built in `crates/paratype-app/src/config.rs`: `AsrProfile` has an optional `stt`, and the setting `profile` names the one in use.
+Choosing a profile (`select_profile`) fills in the top-level `model_path` and `stt`, so the code that reads those did not have to
+change and an older version still starts. A table without `provider = "api"`, or an unknown profile name, sends nothing.
+
+Still open: `paratype score --model <file>` uses the server when a server profile is active. Changing `score.rs` makes every recorded
+factory result stale, so fix it the next time those are rerun.
 
 Four things in today's code would break this, so they come first:
 

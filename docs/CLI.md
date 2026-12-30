@@ -13,7 +13,8 @@ machine-readable output; errors go to stderr.
 | `paratype config get [key] [--json]` | show settings; API keys are never printed |
 | `paratype config set <key> <value>` | change one setting, checked for name and type |
 | `paratype config path` | where the config file is |
-| `paratype models list [--json]` | installed speech models, `*` marks the active one |
+| `paratype models list [--json]` | speech profiles: local models and servers, `*` marks the active one |
+| `paratype config set profile <name>` | use another speech profile; `--allow-remote` if it is a server. Restart the app to apply |
 | `paratype recordings list [--json]` \| `review` \| `delete <name\|all>` | your opt-in recordings |
 | `paratype replay [model]` | transcribe the recordings again and score them |
 | `paratype score <clips.jsonl> [--model m]` | word error rate of a model (always JSON) |
@@ -42,7 +43,9 @@ start the microphone; the HUD shows when it is recording.
 ## Settings that send data away
 
 `config set` refuses to point speech or cleanup at a server (`stt.provider`,
-`stt.url`, `flow.backend`, `flow.endpoint`) unless you add `--allow-remote`.
+`stt.url`, `flow.backend`, `flow.endpoint`, or a `profile` that uses one) unless you add `--allow-remote`.
+`transcribe --model` and `replay <model>` always run on this computer; `score` uses the
+server when one is active, even with `--model`.
 API keys cannot be set from the command line: put the key in an environment
 variable and set `stt.api_key_env` to its name.
 

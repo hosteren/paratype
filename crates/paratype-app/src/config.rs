@@ -51,9 +51,24 @@ pub enum PreviewSize {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AsrProfile {
     pub name: String,
+    /// The local model. Not used when `stt` names a server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model_path: String,
     #[serde(default = "default_auto_lang")]
     pub language: String,
+    /// A server instead of a local model. Counts only with `provider = "api"`, so a
+    /// half-written profile never sends audio anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stt: Option<SttConfig>,
+}
+
+impl AsrProfile {
+    /// The server this profile sends audio to; none for a local model.
+    pub fn server(&self) -> Option<&SttConfig> {
+        self.stt
+            .as_ref()
+            .filter(|stt| stt.provider == SttProvider::Api)
+    }
 }
 
 fn default_auto_lang() -> String {
@@ -75,6 +90,10 @@ pub struct LegacyLarynx {
 pub struct AppConfig {
     pub model_path: String,
     pub asr_profiles: Vec<AsrProfile>,
+    /// Name of the chosen profile. Choosing one fills in `model_path` and `stt`, which
+    /// the rest of the app reads. Empty: those two decide, as before profiles had names.
+    pub profile: String,
+    /// Where the chosen profile is in the list. Worked out, not a setting.
     pub active_profile: usize,
     pub flow_model_path: String,
     pub language: String,
@@ -150,6 +169,7 @@ impl Default for AppConfig {
         Self {
             model_path: model_default.to_string_lossy().into_owned(),
             asr_profiles: Vec::new(),
+            profile: String::new(),
             active_profile: 0,
             flow_model_path: default_flow_model_path(),
             language: "auto".to_string(),
@@ -186,6 +206,85 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Makes the named profile the active one.
+    pub fn select_profile(&mut self, name: &str) -> Result<(), String> {
+        let Some(idx) = self.asr_profiles.iter().position(|p| p.name == name) else {
+            let names: Vec<&str> = self.asr_profiles.iter().map(|p| p.name.as_str()).collect();
+            return Err(format!(
+                "no speech profile named {name:?}; there is: {}",
+                names.join(", ")
+            ));
+        };
+        let chosen = &self.asr_profiles[idx];
+        match chosen.server() {
+            Some(server) => self.stt = server.clone(),
+            None => {
+                self.stt.provider = SttProvider::Local;
+                self.model_path = chosen.model_path.clone();
+            }
+        }
+        self.profile = name.to_string();
+        self.active_profile = idx;
+        Ok(())
+    }
+
+    /// Uses a model file on this computer, whatever the settings say.
+    pub fn use_file(&mut self, path: &str) {
+        self.model_path = path.to_string();
+        self.stt.provider = SttProvider::Local;
+        let known = self
+            .asr_profiles
+            .iter()
+            .position(|p| p.server().is_none() && p.model_path == path);
+        self.profile = known.map_or_else(String::new, |i| self.asr_profiles[i].name.clone());
+        self.active_profile = known.unwrap_or(usize::MAX);
+    }
+
+    /// After `model_path`, `stt` or `language` was edited directly: keeps the active
+    /// profile in step, or lets go of it when the edit points somewhere else.
+    pub fn follow_edits(&mut self, before: &AppConfig) {
+        let api = self.stt.provider == SttProvider::Api;
+        let active = self.asr_profiles.get_mut(before.active_profile);
+        if let Some(active) = active.filter(|p| p.name == before.profile) {
+            if self.language != before.language {
+                active.language = self.language.clone();
+            }
+            if api && active.server().is_some() {
+                active.stt = Some(self.stt.clone());
+            }
+        }
+        let moved = self.stt.provider != before.stt.provider
+            || (!api && self.model_path != before.model_path);
+        if moved && self.profile == before.profile {
+            self.profile.clear();
+        }
+    }
+
+    /// The active profile's place in the list, if the list has it.
+    fn find_active(&self) -> Option<usize> {
+        let api = self.stt.provider == SttProvider::Api;
+        let same = |p: &AsrProfile| match p.server() {
+            Some(server) => api && server.url == self.stt.url && server.model == self.stt.model,
+            None => !api && p.model_path == self.model_path,
+        };
+        self.asr_profiles
+            .iter()
+            .position(|p| p.name == self.profile && same(p))
+            .or_else(|| self.asr_profiles.iter().position(same))
+    }
+
+    /// `wanted`, or `wanted 2` and so on when that name is taken.
+    fn free_name(&self, wanted: &str) -> String {
+        let taken = |name: &str| self.asr_profiles.iter().any(|p| p.name == name);
+        if !taken(wanted) {
+            return wanted.to_string();
+        }
+        (2..)
+            .map(|n| format!("{wanted} {n}"))
+            .find(|name| !taken(name))
+            .unwrap_or_default()
+    }
+
     pub fn ensure_discovered_profiles(&mut self) {
         let models_dir = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from(".cache"))
@@ -218,7 +317,7 @@ impl AppConfig {
 
         // Drop stale auto-added entries whose files were removed, keeping custom paths if still active
         self.asr_profiles
-            .retain(|p| Path::new(&p.model_path).exists());
+            .retain(|p| p.server().is_some() || Path::new(&p.model_path).exists());
 
         for (name, filename, lang) in known {
             let p = models_dir.join(filename);
@@ -226,13 +325,20 @@ impl AppConfig {
                 let p_str = p.to_string_lossy().into_owned();
                 if let Some(existing) = self.asr_profiles.iter_mut().find(|x| x.model_path == p_str)
                 {
-                    // Keeps names unique when a release renames a model.
-                    existing.name = name.to_string();
+                    // Follows a release that renames a model. Our names have a "·";
+                    // a name someone chose is theirs.
+                    if existing.name.contains('·') && existing.name != name {
+                        if self.profile == existing.name {
+                            self.profile = name.to_string();
+                        }
+                        existing.name = name.to_string();
+                    }
                 } else {
                     self.asr_profiles.push(AsrProfile {
                         name: name.to_string(),
                         model_path: p_str,
                         language: lang.to_string(),
+                        stt: None,
                     });
                 }
             }
@@ -250,24 +356,38 @@ impl AppConfig {
                 .and_then(|s| s.to_str())
                 .unwrap_or("Custom")
                 .to_string();
+            let name = self.free_name(&fname);
             self.asr_profiles.push(AsrProfile {
-                name: fname,
+                name,
                 model_path: self.model_path.clone(),
                 language: self.language.clone(),
+                stt: None,
             });
         }
 
-        if let Some(idx) = self
-            .asr_profiles
-            .iter()
-            .position(|x| x.model_path == self.model_path)
-        {
-            self.active_profile = idx;
-        } else if !self.asr_profiles.is_empty() {
-            self.active_profile = self.active_profile.min(self.asr_profiles.len() - 1);
-            self.model_path = self.asr_profiles[self.active_profile].model_path.clone();
-        } else {
-            self.active_profile = 0;
+        // A server set up in `[stt]`, before profiles could hold one.
+        if self.stt.provider == SttProvider::Api && self.find_active().is_none() {
+            let name = self.free_name("My server");
+            self.asr_profiles.push(AsrProfile {
+                name,
+                model_path: String::new(),
+                language: self.language.clone(),
+                stt: Some(self.stt.clone()),
+            });
+        }
+
+        // The chosen file is gone: another local model, never a server.
+        let active = self
+            .find_active()
+            .or_else(|| self.asr_profiles.iter().position(|p| p.server().is_none()));
+        self.active_profile = active.unwrap_or(0);
+        self.profile = String::new();
+        if let Some(idx) = active {
+            let chosen = &self.asr_profiles[idx];
+            self.profile = chosen.name.clone();
+            if chosen.server().is_none() {
+                self.model_path = chosen.model_path.clone();
+            }
         }
     }
 
@@ -295,15 +415,16 @@ impl AppConfig {
     }
 
     pub fn effective_asr_language(&self) -> Option<&str> {
-        let explicit = self.language.trim();
-        if !explicit.is_empty() && !explicit.eq_ignore_ascii_case("auto") {
-            return Some(explicit);
-        }
+        // The profile first: "English" must not run as Danish.
         if let Some(prof) = self.asr_profiles.get(self.active_profile) {
             let p_lang = prof.language.trim();
             if !p_lang.is_empty() && !p_lang.eq_ignore_ascii_case("auto") {
                 return Some(p_lang);
             }
+        }
+        let explicit = self.language.trim();
+        if !explicit.is_empty() && !explicit.eq_ignore_ascii_case("auto") {
+            return Some(explicit);
         }
         if self.preferred_languages.len() == 1 {
             let single = self.preferred_languages[0].trim();
@@ -406,7 +527,20 @@ fn load_settings(path: &Path) -> (AppConfig, Option<String>) {
         }
     };
     match toml::from_str::<AppConfig>(&raw) {
-        Ok(cfg) => (cfg.migrate_legacy(), None),
+        Ok(cfg) => {
+            let mut cfg = cfg.migrate_legacy();
+            let name = cfg.profile.clone();
+            let warning = match name.is_empty() {
+                true => None,
+                false => cfg.select_profile(&name).err(),
+            };
+            if warning.is_some() {
+                // Unclear which engine was meant, so nothing may leave the computer.
+                cfg.stt.provider = SttProvider::Local;
+                cfg.profile.clear();
+            }
+            (cfg, warning)
+        }
         Err(err) => {
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -616,6 +750,111 @@ mod tests {
             2,
             "temp file left behind"
         );
+    }
+
+    const TWO: &str = r#"
+language = "da"
+profile = "English"
+[[asr_profiles]]
+name = "Dansk"
+model_path = "/no/such/dansk.gguf"
+language = "da"
+[[asr_profiles]]
+name = "English"
+language = "en"
+[asr_profiles.stt]
+provider = "api"
+url = "http://127.0.0.1:9"
+model = "nano"
+api_key = "sk-planted"
+"#;
+
+    #[test]
+    fn a_server_profile_survives_a_restart_and_brings_its_language() {
+        let path = scratch("two-profiles", TWO);
+        for _ in 0..2 {
+            let (mut cfg, warning) = load(&path);
+            assert!(warning.is_none(), "{warning:?}");
+            cfg.ensure_discovered_profiles();
+            assert_eq!(cfg.profile, "English");
+            assert_eq!(cfg.active_profile_label(), "English");
+            assert_eq!(cfg.stt.provider, SttProvider::Api);
+            assert_eq!(cfg.stt.model, "nano");
+            assert_eq!(cfg.effective_asr_language(), Some("en"));
+            save(&path, &cfg).expect("save");
+        }
+    }
+
+    #[test]
+    fn a_local_profile_never_leaves_the_computer() {
+        let mut cfg: AppConfig = toml::from_str(TWO).unwrap();
+        cfg.select_profile("English").unwrap();
+        cfg.select_profile("Dansk").unwrap();
+        assert_eq!(cfg.stt.provider, SttProvider::Local);
+        assert_eq!(cfg.model_path, "/no/such/dansk.gguf");
+        assert_eq!(cfg.effective_asr_language(), Some("da"));
+        // Its file is missing, so it is dropped: still no server.
+        cfg.ensure_discovered_profiles();
+        assert_eq!(cfg.stt.provider, SttProvider::Local);
+        assert_ne!(cfg.active_profile_label(), "English");
+
+        cfg.select_profile("English").unwrap();
+        cfg.use_file("/some/file.gguf");
+        assert_eq!(cfg.stt.provider, SttProvider::Local);
+        assert_eq!(cfg.effective_asr_language(), Some("da"));
+    }
+
+    #[test]
+    fn an_unknown_or_half_written_profile_sends_nothing() {
+        let unknown = "profile = \"Typo\"\n[stt]\nprovider = \"api\"\n";
+        let (cfg, warning) = load(&scratch("typo", unknown));
+        assert!(warning.expect("warning").contains("Typo"));
+        assert_eq!(cfg.stt.provider, SttProvider::Local);
+
+        let half = TWO.replace("provider = \"api\"\n", "");
+        let (cfg, _) = load(&scratch("half", &half));
+        assert_eq!(cfg.stt.provider, SttProvider::Local);
+    }
+
+    #[test]
+    fn an_old_stt_table_becomes_a_profile_and_stays_active() {
+        let old =
+            "language = \"en\"\n[stt]\nprovider = \"api\"\nurl = \"http://h\"\nmodel = \"m\"\n";
+        let path = scratch("old-stt", old);
+        let (mut cfg, _) = load(&path);
+        cfg.ensure_discovered_profiles();
+        cfg.ensure_discovered_profiles();
+        assert_eq!(cfg.profile, "My server");
+        let servers = cfg.asr_profiles.iter().filter(|p| p.server().is_some());
+        assert_eq!(servers.count(), 1);
+        save(&path, &cfg).expect("save");
+        // An older version reads only `[stt]`.
+        let raw: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["stt"]["provider"].as_str(), Some("api"));
+        assert_eq!(raw["stt"]["url"].as_str(), Some("http://h"));
+    }
+
+    #[test]
+    fn direct_edits_keep_the_profile_in_step() {
+        let mut before: AppConfig = toml::from_str(TWO).unwrap();
+        before.select_profile("English").unwrap();
+
+        let mut next = before.clone();
+        next.stt.url = "http://other".to_string();
+        next.language = "de".to_string();
+        next.follow_edits(&before);
+        next.ensure_discovered_profiles();
+        assert_eq!(next.profile, "English");
+        assert_eq!(next.stt.url, "http://other");
+        assert_eq!(next.effective_asr_language(), Some("de"));
+
+        let mut next = before.clone();
+        next.stt.provider = SttProvider::Local;
+        next.follow_edits(&before);
+        next.ensure_discovered_profiles();
+        assert_eq!(next.stt.provider, SttProvider::Local);
+        assert_ne!(next.profile, "English");
+        assert!(next.asr_profiles.iter().any(|p| p.name == "English"));
     }
 
     #[test]
