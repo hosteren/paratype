@@ -55,4 +55,6 @@ transcripts of the recordings. No audio is included.
 
 **TinyASR** (Telegram Messenger / dkaraush, Apache-2.0) was benchmarked with `scripts/bench-tinyasr.py`. Paratype does not include, download or use it.
 
+**Pianissimo-da** (Klang, CC BY 4.0, based on NVIDIA Parakeet TDT 0.6B v3) and **Cohere Transcribe 2.0 Nano** (Cohere Labs, Apache-2.0; GGUF by handy-computer) were benchmarked. Paratype does not include or download them.
+
 `scripts/setup-models.sh` pins each download to a revision and SHA-256.

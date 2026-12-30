@@ -12,6 +12,7 @@ Two parts: [speech models](#held-out-results-start-here) and [cleanup](#cleanup-
 English) that no recipe or setting was chosen on. Scored with `paratype score`:
 the shipped Rust engine, shipped defaults, no vocabulary and no cleanup.
 TinyASR is not in the app; `scripts/bench-tinyasr.py` ran it with the same scoring rules.
+Cohere Nano is not in the app either; it ran in transcribe.cpp.
 December 2026, RTX 4060 Ti. Word error rate, lower is better.
 
 | Model | All | Danish | English |
@@ -21,6 +22,8 @@ December 2026, RTX 4060 Ti. Word error rate, lower is better.
 | `ggml-large-v3-turbo-q5_0` | 10.51 | 14.37 | 5.15 |
 | `parakeet-tdt-0.6b-v3-Q8_0` (CPU, the default download) | 13.30 | 18.64 | 5.87 |
 | TinyASR, two packs, language detected (CPU, tested only, [report](reports/2026-12-30-tinyasr-benchmark.md)) | 13.70 | 17.55 | 8.36 |
+| Pianissimo-da Q8 (CPU, Danish only, [report](reports/2026-12-30-pianissimo-and-nano-screening.md)) | - | 7.54 | - |
+| Cohere Nano Q8 (tested only, no Danish, [report](reports/2026-12-30-pianissimo-and-nano-screening.md)) | - | - | 4.74 |
 | `ggml-edda-v0.2-q5_0` (Danish only) | 29.27 | 7.51 | 59.52 |
 
 No merge passes the [factory's gate](FACTORY.md): all of them give up more

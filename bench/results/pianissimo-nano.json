@@ -1,0 +1,138 @@
+{
+ "date": "2026-12-30",
+ "models": [
+  {
+   "repo": "handy-computer/cohere-transcribe-2.0-nano-gguf",
+   "revision": "e964315c3683c5c767418452ccce0819f455ac11",
+   "file": "cohere-transcribe-2.0-nano-Q8_0.gguf",
+   "sha256": "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+   "licence": "Apache-2.0"
+  },
+  {
+   "repo": "KlangAI/pianissimo-da-gguf",
+   "revision": "8527d8f1b0ecbcc126692828801fdd98fb7864bd",
+   "file": "pianissimo-da-Q8_0.gguf",
+   "sha256": "37ba52ff29ce3d03e202df15fc80cf41653918eceb97a28694bf7675918b0cfb",
+   "licence": "CC-BY-4.0"
+  }
+ ],
+ "transcribe_cpp_commit": "fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+ "dev": {
+  "danish_100_clips": {
+   "pianissimo_paratype_cpu": {
+    "clips": 100,
+    "failed": 0,
+    "loops": 0,
+    "errors": 136,
+    "words": 2003,
+    "wer": 6.79
+   },
+   "pianissimo_transcribe_cpp_vulkan": {
+    "clips": 100,
+    "failed": 0,
+    "loops": 0,
+    "errors": 145,
+    "words": 2003,
+    "wer": 7.24
+   },
+   "r3-base-lin30": {
+    "clips": 100,
+    "failed": 0,
+    "loops": 0,
+    "errors": 152,
+    "words": 2003,
+    "wer": 7.59
+   },
+   "edda-v0.2": {
+    "clips": 100,
+    "failed": 0,
+    "loops": 0,
+    "errors": 141,
+    "words": 2003,
+    "wer": 7.04
+   }
+  },
+  "english_394_clips": {
+   "nano_clean_language_given": {
+    "clips": 394,
+    "failed": 0,
+    "loops": 0,
+    "errors": 441,
+    "words": 8244,
+    "wer": 5.35
+   },
+   "nano_clean_language_detected": {
+    "clips": 394,
+    "failed": 0,
+    "loops": 0,
+    "errors": 441,
+    "words": 8244,
+    "wer": 5.35
+   },
+   "nano_verbatim_language_given": {
+    "clips": 394,
+    "failed": 0,
+    "loops": 0,
+    "errors": 447,
+    "words": 8244,
+    "wer": 5.42
+   },
+   "r3-base-lin30": {
+    "clips": 394,
+    "failed": 0,
+    "loops": 0,
+    "errors": 568,
+    "words": 8244,
+    "wer": 6.89
+   },
+   "large-v3-turbo": {
+    "clips": 394,
+    "failed": 0,
+    "loops": 0,
+    "errors": 455,
+    "words": 8244,
+    "wer": 5.52
+   }
+  }
+ },
+ "test": {
+  "danish_930_clips": {
+   "pianissimo_paratype_cpu": {
+    "clips": 930,
+    "failed": 0,
+    "loops": 0,
+    "errors": 1517,
+    "words": 20130,
+    "wer": 7.54
+   }
+  },
+  "english_647_clips": {
+   "nano_clean_language_detected": {
+    "clips": 647,
+    "failed": 0,
+    "loops": 0,
+    "errors": 686,
+    "words": 14479,
+    "wer": 4.74
+   },
+   "nano_clean_language_given": {
+    "clips": 647,
+    "failed": 0,
+    "loops": 0,
+    "errors": 690,
+    "words": 14479,
+    "wer": 4.77
+   }
+  },
+  "english_50_clips": {
+   "pianissimo_paratype_cpu": {
+    "clips": 50,
+    "failed": 0,
+    "loops": 0,
+    "errors": 111,
+    "words": 1104,
+    "wer": 10.05
+   }
+  }
+ }
+}
