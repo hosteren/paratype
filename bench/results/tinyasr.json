@@ -1,0 +1,367 @@
+{
+ "date": "2026-12-30",
+ "source": {
+  "code": "https://github.com/dkaraush/tinyasr",
+  "code_commit": "c2e03f26442ab2e4b9e14c3919a85eede2f86d84",
+  "models": "https://huggingface.co/TelegramMessenger/TinyASR",
+  "models_revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+  "licence": "Apache-2.0"
+ },
+ "dev": {
+  "da-nl-sv-no-da-is-af-b1": {
+   "clips": 395,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 1341,
+     "words": 8018,
+     "wer": 16.724869044649537
+    },
+    "da": {
+     "errors": 1341,
+     "words": 8018,
+     "wer": 16.724869044649537
+    },
+    "en": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    }
+   }
+  },
+  "da-nl-sv-no-da-is-af-b4": {
+   "clips": 395,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 1293,
+     "words": 8018,
+     "wer": 16.12621601396857
+    },
+    "da": {
+     "errors": 1293,
+     "words": 8018,
+     "wer": 16.12621601396857
+    },
+    "en": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    }
+   }
+  },
+  "en-en-es-it-pt-b1": {
+   "clips": 394,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 894,
+     "words": 8244,
+     "wer": 10.844250363901018
+    },
+    "da": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    },
+    "en": {
+     "errors": 894,
+     "words": 8244,
+     "wer": 10.844250363901018
+    }
+   }
+  },
+  "en-en-es-it-pt-b4": {
+   "clips": 394,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 865,
+     "words": 8244,
+     "wer": 10.492479378942262
+    },
+    "da": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    },
+    "en": {
+     "errors": 865,
+     "words": 8244,
+     "wer": 10.492479378942262
+    }
+   }
+  },
+  "en-en-fa-b1": {
+   "clips": 394,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 953,
+     "words": 8244,
+     "wer": 11.55992236778263
+    },
+    "da": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    },
+    "en": {
+     "errors": 953,
+     "words": 8244,
+     "wer": 11.55992236778263
+    }
+   }
+  },
+  "en-en-fa-b4": {
+   "clips": 394,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 995,
+     "words": 8244,
+     "wer": 12.069383794274623
+    },
+    "da": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    },
+    "en": {
+     "errors": 995,
+     "words": 8244,
+     "wer": 12.069383794274623
+    }
+   }
+  },
+  "en-en-km-b1": {
+   "clips": 394,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 941,
+     "words": 8244,
+     "wer": 11.414361960213489
+    },
+    "da": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    },
+    "en": {
+     "errors": 941,
+     "words": 8244,
+     "wer": 11.414361960213489
+    }
+   }
+  },
+  "en-en-km-b4": {
+   "clips": 394,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 911,
+     "words": 8244,
+     "wer": 11.050460941290636
+    },
+    "da": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    },
+    "en": {
+     "errors": 911,
+     "words": 8244,
+     "wer": 11.050460941290636
+    }
+   }
+  },
+  "en-en-ru-uk-b1": {
+   "clips": 394,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 800,
+     "words": 8244,
+     "wer": 9.70402717127608
+    },
+    "da": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    },
+    "en": {
+     "errors": 800,
+     "words": 8244,
+     "wer": 9.70402717127608
+    }
+   }
+  },
+  "en-en-ru-uk-b4": {
+   "clips": 394,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 752,
+     "words": 8244,
+     "wer": 9.121785540999515
+    },
+    "da": {
+     "errors": 0,
+     "words": 0,
+     "wer": null
+    },
+    "en": {
+     "errors": 752,
+     "words": 8244,
+     "wer": 9.121785540999515
+    }
+   }
+  }
+ },
+ "test": {
+  "language_given": {
+   "clips": 1577,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 4734,
+     "words": 34609,
+     "wer": 13.678522927562195
+    },
+    "da": {
+     "errors": 3524,
+     "words": 20130,
+     "wer": 17.506209637357177
+    },
+    "en": {
+     "errors": 1210,
+     "words": 14479,
+     "wer": 8.35693072726017
+    }
+   }
+  },
+  "language_detected": {
+   "clips": 1577,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 4743,
+     "words": 34609,
+     "wer": 13.704527724002427
+    },
+    "da": {
+     "errors": 3533,
+     "words": 20130,
+     "wer": 17.550919026328863
+    },
+    "en": {
+     "errors": 1210,
+     "words": 14479,
+     "wer": 8.35693072726017
+    }
+   },
+   "no_speech": 1,
+   "detect_accuracy": {
+    "da": {
+     "right": 928,
+     "clips": 930
+    },
+    "en": {
+     "right": 647,
+     "clips": 647
+    }
+   }
+  },
+  "parakeet-tdt-0.6b-v3-Q8_0": {
+   "clips": 1577,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 4603,
+     "words": 34609,
+     "wer": 13.30000866826548
+    },
+    "da": {
+     "errors": 3753,
+     "words": 20130,
+     "wer": 18.64381520119225
+    },
+    "en": {
+     "errors": 850,
+     "words": 14479,
+     "wer": 5.870571172042268
+    }
+   }
+  }
+ },
+ "test_every_fifth_clip": {
+  "stream": {
+   "clips": 316,
+   "failed": 0,
+   "loops": 0,
+   "wer": {
+    "all": {
+     "errors": 922,
+     "words": 7076,
+     "wer": 13.029960429621255
+    },
+    "da": {
+     "errors": 623,
+     "words": 3918,
+     "wer": 15.90096988259316
+    },
+    "en": {
+     "errors": 299,
+     "words": 3158,
+     "wer": 9.468017732742242
+    }
+   }
+  },
+  "file_errors": {
+   "da": 634,
+   "en": 307
+  }
+ },
+ "speed_120_clips": {
+  "tinyasr_4_threads": {
+   "median_ms": 191,
+   "p95_ms": 411,
+   "x_realtime": 49.6,
+   "peak_rss_mib": 253
+  },
+  "tinyasr_1_thread": {
+   "median_ms": 424,
+   "p95_ms": 1012,
+   "x_realtime": 21.3,
+   "peak_rss_mib": 194
+  },
+  "parakeet": {
+   "median_ms": 673,
+   "p95_ms": 1085,
+   "x_realtime": 15.4,
+   "peak_rss_mib": 921
+  }
+ },
+ "own_dictation_26_clips": {
+  "words": 442,
+  "errors": {
+   "tinyasr_detected": 55,
+   "parakeet": 58,
+   "edda_turbo_en_da_biased": 18
+  }
+ }
+}

@@ -11,6 +11,7 @@ Two parts: [speech models](#held-out-results-start-here) and [cleanup](#cleanup-
 1,577 clips from the FLEURS `test` split (930 recordings in Danish, 647 in
 English) that no recipe or setting was chosen on. Scored with `paratype score`:
 the shipped Rust engine, shipped defaults, no vocabulary and no cleanup.
+TinyASR is not in the app; `scripts/bench-tinyasr.py` ran it with the same scoring rules.
 December 2026, RTX 4060 Ti. Word error rate, lower is better.
 
 | Model | All | Danish | English |
@@ -19,6 +20,7 @@ December 2026, RTX 4060 Ti. Word error rate, lower is better.
 | Edda-turbo merge, `dare_ties` 60/25 (the recipe in [MERGING.md](MERGING.md)) | 7.93 | 8.21 | 7.55 |
 | `ggml-large-v3-turbo-q5_0` | 10.51 | 14.37 | 5.15 |
 | `parakeet-tdt-0.6b-v3-Q8_0` (CPU, the default download) | 13.30 | 18.64 | 5.87 |
+| TinyASR, two packs, language detected (CPU, tested only, [report](reports/2026-12-30-tinyasr-benchmark.md)) | 13.70 | 17.55 | 8.36 |
 | `ggml-edda-v0.2-q5_0` (Danish only) | 29.27 | 7.51 | 59.52 |
 
 No merge passes the [factory's gate](FACTORY.md): all of them give up more

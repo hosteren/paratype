@@ -11,6 +11,7 @@
   - **Compact 0-loop option — `q4_k`** (`452.03 MiB`, SHA-256 `4537dedbfd08…`): `test 7.07% / da 7.77% / en 6.11%`, `0` loops (`dev`+`test`), `37.98×` RTF (`PASS` vs 3-parent `test` gate).
   - **Max-accuracy reference — `q8_0`** (`833.69 MiB`): `test 6.90% / da 7.55% / en 6.01%`, `36.44×` RTF (note: `1` repetition loop on `dev`; not retained in factory models dir).
   - Both `q5_0` and `q4_k` are cached on `devbox` (`~/.cache/paratype/factory/models/`); no `.bin` weights committed or uploaded.
+- **TinyASR benchmark ([report](reports/2026-12-30-tinyasr-benchmark.md)):** not worth integrating. `test 13.70% / da 17.55% / en 8.36%` against Parakeet `13.30 / 18.64 / 5.87`; about 3.5x faster on the CPU and much smaller, but English missed the limit by 1.49 points.
 - **Honest caveats:**
   - FLEURS `test` (1,577 clips) was reused across Rounds 1, 3, and 4 — no longer a blind holdout.
   - `thorhojhus/whisper-large-v3-turbo-danish` reports training partly on FLEURS (split unspecified), so Danish WER may be optimistic.

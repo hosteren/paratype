@@ -53,4 +53,6 @@ transcripts of the recordings. No audio is included.
 - **munin-qwen3.5-9B** (Flow cleanup) — Apache-2.0 on its model card
 - **Ternary-Bonsai-2 2B / 4B / 9B, Bonsai-8B** (PrismML, Flow cleanup) — Apache-2.0
 
+**TinyASR** (Telegram Messenger / dkaraush, Apache-2.0) was benchmarked with `scripts/bench-tinyasr.py`. Paratype does not include, download or use it.
+
 `scripts/setup-models.sh` pins each download to a revision and SHA-256.
