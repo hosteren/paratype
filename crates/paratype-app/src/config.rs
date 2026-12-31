@@ -366,6 +366,7 @@ impl AppConfig {
                 "ggml-edda-turbo-en-da-q8_0.bin",
                 "auto",
             ),
+            ("DA·Pianissimo", "pianissimo-da-Q8_0.gguf", "da"),
             ("DA·Edda", "ggml-edda-v0.2-q5_0.bin", "da"),
             ("DA·Edda Q8", "ggml-edda-v0.2-q8_0.bin", "da"),
             ("DA·Ekko (experimental)", "ekko-v1-tiny-q5_0.gguf", "da"),
@@ -464,6 +465,8 @@ impl AppConfig {
                     "EN+DA·EddaTurbo".to_string()
                 } else if s.contains("edda") {
                     "DA·Edda".to_string()
+                } else if s.contains("pianissimo-da") {
+                    "DA·Pianissimo".to_string()
                 } else if s.contains("ekko") {
                     "DA·Ekko".to_string()
                 } else if s.contains("parakeet") {
@@ -497,6 +500,22 @@ impl AppConfig {
     }
 }
 
+/// Whether a file in the models folder is for cleanup. Speech models live there too.
+fn is_cleanup_model(file: &str) -> bool {
+    let speech = [
+        "parakeet",
+        "pianissimo",
+        "ekko",
+        "whisper",
+        "edda",
+        "mmproj",
+        "dflash",
+        "ggml-",
+    ];
+    let file = file.to_ascii_lowercase();
+    file.ends_with(".gguf") && !speech.iter().any(|name| file.contains(name))
+}
+
 pub fn discover_flow_models() -> Vec<(String, String)> {
     let models_dir = dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from(".cache"))
@@ -504,9 +523,6 @@ pub fn discover_flow_models() -> Vec<(String, String)> {
     let Ok(entries) = fs::read_dir(&models_dir) else {
         return Vec::new();
     };
-    let excluded = [
-        "parakeet", "ekko", "whisper", "edda", "mmproj", "dflash", "ggml-",
-    ];
     let mut found = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -516,8 +532,7 @@ pub fn discover_flow_models() -> Vec<(String, String)> {
         let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        let lower = fname.to_ascii_lowercase();
-        if !lower.ends_with(".gguf") || excluded.iter().any(|p| lower.contains(p)) {
+        if !is_cleanup_model(fname) {
             continue;
         }
         let mib = entry
@@ -895,6 +910,14 @@ api_key = "sk-planted"
         assert_eq!(raw["stt"]["url"].as_str(), Some("http://h"));
         let profiles = raw["asr_profiles"].as_array().unwrap();
         assert!(profiles.iter().all(|p| p.get("model_path").is_some()));
+    }
+
+    #[test]
+    fn speech_models_are_not_offered_for_cleanup() {
+        assert!(is_cleanup_model("Qwen3.5-4B-Q4_K_M.gguf"));
+        assert!(!is_cleanup_model("pianissimo-da-Q8_0.gguf"));
+        assert!(!is_cleanup_model("parakeet-tdt-0.6b-v3-Q8_0.gguf"));
+        assert!(!is_cleanup_model("ggml-edda-v0.2-q5_0.bin"));
     }
 
     #[test]

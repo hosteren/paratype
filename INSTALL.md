@@ -38,6 +38,7 @@ Debian 13 or Arch-family for the package names below. Rust 1.88+.
    ```bash
    scripts/setup-models.sh --starter
    ```
+   If they mostly dictate in Danish, offer `--pianissimo-da` as well (another 740 MB, Danish only, no graphics card needed).
 5. Offer the two ways to start dictating, least access first:
    - a desktop shortcut running `paratype toggle` (no special access);
    - hold-to-talk, which needs the `input` group *(ask)*.

@@ -125,7 +125,9 @@ pub fn profile(args: &[String]) -> i32 {
 
 pub fn doctor(args: &[String]) -> i32 {
     let (as_json, _) = split(args, "--json");
-    let (cfg, warning) = load(&config_path());
+    let (mut cfg, warning) = load(&config_path());
+    // As at startup, so this reports the model that would really be used.
+    cfg.ensure_discovered_profiles();
     let keys = diagnose_input_permissions();
     let inject = diagnose_inject();
     let devices = paratype_audio::list_input_devices().unwrap_or_default();

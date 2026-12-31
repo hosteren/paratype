@@ -5,6 +5,12 @@ and command output may change between minor versions.
 
 ## Unreleased
 
+- **A profile for each language:** a speech profile can use a local model or a server, with its own
+  language. Switch by clicking its name on the bar, or with `paratype profile next`. A switch
+  while you are talking waits until you stop.
+- **Danish without a graphics card:** `scripts/setup-models.sh --pianissimo-da` downloads Pianissimo by Klang.
+- `paratype doctor` checks the model Paratype will really use, also when it is not the starter model.
+- `transcribe --model` and `replay <model>` always run on this computer, also when a server is in use.
 - Themes can draw pictures and motion: bars, rings, meters, stars, light beams and
   pixel art, with a different look for ready, listening, thinking, done and error,
   and their own words. Still data only, so a shared theme cannot run code.

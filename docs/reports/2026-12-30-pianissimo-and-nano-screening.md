@@ -8,7 +8,7 @@ The whole gain is in English. In Danish, Pianissimo ties with our merge, but nee
 - [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) by Cohere Labs, Apache-2.0,
   converted to GGUF by handy-computer and run with their [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT).
 
-Neither is included in Paratype.
+Neither is included in Paratype. Pianissimo can be downloaded with `scripts/setup-models.sh --pianissimo-da`.
 
 ## Accuracy
 
@@ -44,9 +44,25 @@ FLEURS `test`, word error rate in percent, lower is better.
 | Parakeet, same clips | 0.71 s | 948 MiB RAM |
 | Nano, RTX 4060 Ti, Vulkan (394 clips) | 0.06 s | about 0.9 GiB GPU, a rough reading on a card in use |
 
+### Long recordings (added 2026-12-31)
+
+112 Danish `dev` clips, joined into longer recordings with one second of silence between them. Paratype stops a recording after five minutes.
+
+| Length | Pianissimo errors | Memory | Parakeet errors | Memory |
+|---|---:|---:|---:|---:|
+| 11 s (112) | 7.22 | 957 MiB | 18.64 | 956 MiB |
+| 44 s (28) | 7.48 | 1,242 MiB | not run | |
+| 5 min 12 s (4) | 8.14 | **7,662 MiB** | **56.02** | **7,662 MiB** |
+
+- Pianissimo holds up. Parakeet, the default, does not on Danish recordings this long.
+- Memory grows with the square of the length for both, because the engine looks at the whole recording at once. With
+  `PARAKEET_ATT_CONTEXT=128` it looks 10 seconds each way: 3,368 MiB at five minutes, with 7.75 (Pianissimo) and 36.37 (Parakeet),
+  but 8.01 for Pianissimo at 44 s. Splitting long recordings at pauses is probably better; not built.
+
 ## What to be careful about
 
-- Klang says it trained on FLEURS (and CoRal) without saying which part, so 7.54 may be too good. It needs a test on spontaneous Danish.
+- Klang says it trained on FLEURS (and CoRal) without saying which part, so 7.54 may be too good. We have not tested spontaneous Danish.
+  Klang [reports](https://huggingface.co/KlangAI/pianissimo-da) 9.4 on DanPASS, conversations they kept out of the training, against 28.0 for Parakeet v3.
 - FLEURS is read speech, and `test` has been used in earlier Paratype rounds.
 - Sentences that mix Danish and English were not tested. Pianissimo is weak in English and Nano has no Danish.
 - Nano's own card says it detects the language less well on clips under 4 seconds.

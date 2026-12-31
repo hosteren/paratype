@@ -71,7 +71,7 @@ def resolve_lang(model_name: str, mode: str) -> bytes | None:
     low = model_name.lower()
     if "edda-turbo" in low or "en-da" in low or "turbo" in low:
         return b"auto"
-    if "edda" in low or "ekko" in low:
+    if "edda" in low or "ekko" in low or "pianissimo-da" in low:
         return b"da"
     return None
 

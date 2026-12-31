@@ -134,5 +134,79 @@
     "wer": 10.05
    }
   }
+ },
+ "long_danish_dev_2026_12_31": {
+  "pianissimo_11s": {
+   "clips": 112,
+   "errors": 165,
+   "words": 2285,
+   "wer": 7.22,
+   "loops": 0,
+   "failed": 0,
+   "peak_mib": 957
+  },
+  "pianissimo_44s": {
+   "clips": 28,
+   "errors": 171,
+   "words": 2285,
+   "wer": 7.48,
+   "loops": 0,
+   "failed": 0,
+   "peak_mib": 1242
+  },
+  "pianissimo_312s": {
+   "clips": 4,
+   "errors": 186,
+   "words": 2285,
+   "wer": 8.14,
+   "loops": 0,
+   "failed": 0,
+   "peak_mib": 7662
+  },
+  "pianissimo_44s_window128": {
+   "clips": 28,
+   "errors": 183,
+   "words": 2285,
+   "wer": 8.01,
+   "loops": 0,
+   "failed": 0,
+   "peak_mib": 1213
+  },
+  "pianissimo_312s_window128": {
+   "clips": 4,
+   "errors": 177,
+   "words": 2285,
+   "wer": 7.75,
+   "loops": 0,
+   "failed": 0,
+   "peak_mib": 3368
+  },
+  "parakeet_11s": {
+   "clips": 112,
+   "errors": 426,
+   "words": 2285,
+   "wer": 18.64,
+   "loops": 0,
+   "failed": 0,
+   "peak_mib": 956
+  },
+  "parakeet_312s": {
+   "clips": 4,
+   "errors": 1280,
+   "words": 2285,
+   "wer": 56.02,
+   "loops": 0,
+   "failed": 0,
+   "peak_mib": 7662
+  },
+  "parakeet_312s_window128": {
+   "clips": 4,
+   "errors": 831,
+   "words": 2285,
+   "wer": 36.37,
+   "loops": 0,
+   "failed": 0,
+   "peak_mib": 3368
+  }
  }
 }

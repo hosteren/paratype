@@ -1,7 +1,7 @@
 # Plan: every profile chooses its own engine
 
 - **Date:** 2026-12-30
-- **Status:** Steps 1 and 2 built; steps 3 and 4 proposed
+- **Status:** Steps 1 to 3 built; step 4 proposed
 - **Why:** Danish and English are best on different models ([report](../reports/2026-12-30-pianissimo-and-nano-screening.md)),
   and people should be able to bring their own model or API.
 
@@ -60,11 +60,14 @@ a local profile never falls back to a server, a key goes only to the address it 
 - A switch during a recording waits until it ends: the engine is read when a recording *stops*, so switching at once could have sent
   words started locally to a server. A switch is also handled before a start that arrives with it.
 
-## Step 3: Pianissimo as a download
+## Step 3: Pianissimo as a download (built)
 
-Add `--pianissimo-da` to `scripts/setup-models.sh` (pinned, checksum in the results file), a "DA·Pianissimo" entry in `config.rs`,
-and credit to Klang and NVIDIA in `NOTICES.md` and `README.md`. **First** test it on about 100 clips of spontaneous Danish it was not trained on (its training included CoRal and FLEURS) against the merge and Edda.
-If it is more than 2 points worse than the merge, offer it only as the choice for computers without a graphics card.
+`scripts/setup-models.sh --pianissimo-da`, shown as "DA·Pianissimo". It is offered as the Danish choice for computers without a
+graphics card, and is not the default: the planned test on spontaneous Danish has **not** been done. The clips must be ones it was not
+trained on, and its training included CoRal, Common Voice, FLEURS and FT Speech. Own corrected dictations are the best source.
+
+Found on the way: five-minute recordings take 7.7 GB of memory, and Parakeet, the default, gets 56% of the words wrong on Danish ones
+([numbers](../reports/2026-12-30-pianissimo-and-nano-screening.md)). Next: split long recordings at pauses.
 
 ## Step 4: more local models through transcribe.cpp
 

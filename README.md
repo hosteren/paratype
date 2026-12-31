@@ -54,6 +54,11 @@ scripts/install.sh --autostart      # also start it when you log in (options com
 scripts/setup-models.sh --starter   # ~740 MB, checksum verified
 ```
 
+**Mostly dictating in Danish?** Add `scripts/setup-models.sh --pianissimo-da` (~740 MB, no graphics card needed).
+[Pianissimo](https://huggingface.co/KlangAI/pianissimo-da) by Klang gets 7.5% of the words wrong in our Danish test, where the
+starter model gets 18.6% wrong (Klang also trained on FLEURS, where that test comes from, so the real gap may be smaller). It is Danish only, so keep the starter for other languages and
+[switch between them](#a-profile-for-each-language). Restart Paratype, then choose **DA·Pianissimo** in Settings → Speech.
+
 After changing the code or pulling a new version, `scripts/rebuild.sh` builds and installs it
 again and restarts Paratype if it was running.
 

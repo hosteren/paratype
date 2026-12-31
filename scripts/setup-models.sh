@@ -12,6 +12,7 @@ Start here:
   --starter        Parakeet TDT 0.6B v3 Q8_0 (~740 MB, 25 European languages, CPU)
 
 Other speech models:
+  --pianissimo-da  Pianissimo Q8_0 by Klang (~740 MB, Danish only, CPU)
   --whisper-turbo  Whisper large-v3-turbo Q5_0 (~574 MB, 99 languages, GPU recommended)
   --edda-q5        Edda v0.2 Danish Whisper Q5_0 (~574 MB)
   --edda-q8        Edda v0.2 Danish Whisper Q8_0 (~874 MB)
@@ -67,6 +68,10 @@ while [[ $# -gt 0 ]]; do
     --starter|--parakeet)
       fetch_model "handy-computer/parakeet-tdt-0.6b-v3-gguf" "d8d8c32cb2017c57e5307767343e97870f8a7f53" "parakeet-tdt-0.6b-v3-Q8_0.gguf" \
         "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7"
+      ;;
+    --pianissimo-da)
+      fetch_model "KlangAI/pianissimo-da-gguf" "8527d8f1b0ecbcc126692828801fdd98fb7864bd" "pianissimo-da-Q8_0.gguf" \
+        "37ba52ff29ce3d03e202df15fc80cf41653918eceb97a28694bf7675918b0cfb"
       ;;
     --edda-q5)
       fetch_model "ladll/edda-v0.2-ggml" "2c4aaee895dcd155adc9adcab9ed07be5b1eed8a" "ggml-edda-v0.2-q5_0.bin" \

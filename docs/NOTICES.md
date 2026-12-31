@@ -45,6 +45,7 @@ transcripts of the recordings. No audio is included.
 `paratype` does not redistribute model weights in git. When configured, users download models directly from upstream hubs and remain bound by those upstream licenses:
 
 - **Parakeet TDT 0.6B v3** (default; NVIDIA, GGUF conversion from `handy-computer/parakeet-tdt-0.6b-v3-gguf`) — CC-BY-4.0, attribution to NVIDIA required
+- **Pianissimo-da** (`KlangAI/pianissimo-da-gguf`, by [Klang](https://klang.ai)) — [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), attribution to Klang required. Fine-tuned from NVIDIA's Parakeet TDT 0.6B v3 (CC-BY-4.0) and used unchanged
 - **Parakeet Redux** (`moondream/parakeet-redux`, supported if you supply the file) — CC-BY-4.0
 - **Whisper large-v3-turbo** (OpenAI, GGML conversion from `ggerganov/whisper.cpp`) — MIT
 - **Edda v0.2** (`danish-foundation-models/edda-v0.2`) — Apache-2.0 on its model card. It was trained on CoRal-v3 (OpenRAIL-D), whose use restrictions carry over to derived models and their users; read that licence before use
@@ -55,6 +56,6 @@ transcripts of the recordings. No audio is included.
 
 **TinyASR** (Telegram Messenger / dkaraush, Apache-2.0) was benchmarked with `scripts/bench-tinyasr.py`. Paratype does not include, download or use it.
 
-**Pianissimo-da** (Klang, CC BY 4.0, based on NVIDIA Parakeet TDT 0.6B v3) and **Cohere Transcribe 2.0 Nano** (Cohere Labs, Apache-2.0; GGUF by handy-computer) were benchmarked. Paratype does not include or download them.
+**Cohere Transcribe 2.0 Nano** (Cohere Labs, Apache-2.0; GGUF by handy-computer) was benchmarked. Paratype does not include or download it.
 
 `scripts/setup-models.sh` pins each download to a revision and SHA-256.
