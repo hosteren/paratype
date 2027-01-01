@@ -94,6 +94,7 @@ pub(crate) fn show_settings_window(
     hk_mode_dropdown.set_selected(match cfg.hotkey.mode {
         HotkeyMode::Hold => 0,
         HotkeyMode::Toggle => 1,
+        HotkeyMode::Hybrid => 2,
     });
     row(
         &key_card,
@@ -662,6 +663,7 @@ pub(crate) fn show_settings_window(
 
         next.hotkey.mode = match hk_mode_dropdown.selected() {
             1 => HotkeyMode::Toggle,
+            2 => HotkeyMode::Hybrid,
             _ => HotkeyMode::Hold,
         };
         next.hotkey.keys = keys_entry

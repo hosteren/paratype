@@ -5,11 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use evdev::{Device, InputEventKind, Key};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+fn default_tap_threshold_ms() -> u64 {
+    350
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,6 +21,14 @@ pub enum HotkeyMode {
     #[default]
     Hold,
     Toggle,
+    /// Short tap latches recording on/off; longer hold stops on release.
+    Hybrid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingKind {
+    Dictate,
+    Rewrite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +36,8 @@ pub enum HotkeyMode {
 pub struct HotkeyBinding {
     pub keys: Vec<String>,
     pub mode: HotkeyMode,
+    #[serde(default = "default_tap_threshold_ms")]
+    pub tap_threshold_ms: u64,
 }
 
 impl Default for HotkeyBinding {
@@ -31,6 +45,7 @@ impl Default for HotkeyBinding {
         Self {
             keys: vec!["KEY_LEFTALT".to_string(), "KEY_LEFTMETA".to_string()],
             mode: HotkeyMode::Hold,
+            tap_threshold_ms: default_tap_threshold_ms(),
         }
     }
 }
@@ -42,6 +57,9 @@ pub enum HotkeyEvent {
     /// Toggle mode: the listener does not know whether a recording is running
     /// (the HUD or `paratype stop` may have ended it), so the app decides.
     ToggleRecording,
+    StartRewrite,
+    StopRewrite,
+    ToggleRewrite,
 }
 
 #[derive(Debug, Clone)]
@@ -184,22 +202,70 @@ fn is_keyboard_device(dev: &Device) -> bool {
 pub struct HotkeyStateMachine {
     combo: Vec<Key>,
     mode: HotkeyMode,
+    tap_threshold: Duration,
+    kind: BindingKind,
     pressed: HashSet<Key>,
     combo_active: bool,
+    pressed_at: Option<Instant>,
+    latched: bool,
 }
 
 impl HotkeyStateMachine {
     pub fn new(combo: Vec<Key>, mode: HotkeyMode) -> Self {
+        Self::with_options(
+            combo,
+            mode,
+            Duration::from_millis(default_tap_threshold_ms()),
+            BindingKind::Dictate,
+        )
+    }
+
+    pub fn with_options(
+        combo: Vec<Key>,
+        mode: HotkeyMode,
+        tap_threshold: Duration,
+        kind: BindingKind,
+    ) -> Self {
         Self {
             combo,
             mode,
+            tap_threshold,
+            kind,
             pressed: HashSet::new(),
             combo_active: false,
+            pressed_at: None,
+            latched: false,
+        }
+    }
+
+    fn start_event(&self) -> HotkeyEvent {
+        match self.kind {
+            BindingKind::Dictate => HotkeyEvent::StartRecording,
+            BindingKind::Rewrite => HotkeyEvent::StartRewrite,
+        }
+    }
+
+    fn stop_event(&self) -> HotkeyEvent {
+        match self.kind {
+            BindingKind::Dictate => HotkeyEvent::StopRecording,
+            BindingKind::Rewrite => HotkeyEvent::StopRewrite,
+        }
+    }
+
+    fn toggle_event(&self) -> HotkeyEvent {
+        match self.kind {
+            BindingKind::Dictate => HotkeyEvent::ToggleRecording,
+            BindingKind::Rewrite => HotkeyEvent::ToggleRewrite,
         }
     }
 
     /// Processes a raw evdev key value (`0 = release`, `1 = press`, `2 = repeat`).
     pub fn on_key(&mut self, key: Key, value: i32) -> Option<HotkeyEvent> {
+        self.on_key_at(key, value, Instant::now())
+    }
+
+    /// Deterministic version of `on_key` accepting an explicit timestamp for tests.
+    pub fn on_key_at(&mut self, key: Key, value: i32, now: Instant) -> Option<HotkeyEvent> {
         match value {
             1 => {
                 self.pressed.insert(key);
@@ -216,10 +282,10 @@ impl HotkeyStateMachine {
             HotkeyMode::Hold => {
                 if all_down && !self.combo_active {
                     self.combo_active = true;
-                    Some(HotkeyEvent::StartRecording)
+                    Some(self.start_event())
                 } else if !all_down && self.combo_active {
                     self.combo_active = false;
-                    Some(HotkeyEvent::StopRecording)
+                    Some(self.stop_event())
                 } else {
                     None
                 }
@@ -227,10 +293,213 @@ impl HotkeyStateMachine {
             HotkeyMode::Toggle => {
                 if all_down && !self.combo_active {
                     self.combo_active = true;
-                    Some(HotkeyEvent::ToggleRecording)
+                    Some(self.toggle_event())
                 } else if !all_down {
                     self.combo_active = false;
                     None
+                } else {
+                    None
+                }
+            }
+            HotkeyMode::Hybrid => {
+                if all_down && !self.combo_active {
+                    self.combo_active = true;
+                    if self.latched {
+                        self.latched = false;
+                        self.pressed_at = None;
+                        Some(self.toggle_event())
+                    } else {
+                        self.pressed_at = Some(now);
+                        Some(self.start_event())
+                    }
+                } else if !all_down && self.combo_active {
+                    self.combo_active = false;
+                    if let Some(down_at) = self.pressed_at.take() {
+                        if now.saturating_duration_since(down_at) < self.tap_threshold {
+                            self.latched = true;
+                            None
+                        } else {
+                            Some(self.stop_event())
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Evaluates multiple chords on a shared evdev stream, preferring the longest
+/// matching chord so e.g. `Alt+Shift+Super` never misfires `Alt+Super`.
+pub struct MultiHotkeyStateMachine {
+    slots: Vec<HotkeySlot>,
+    pressed: HashSet<Key>,
+    active_slot: Option<usize>,
+}
+
+struct HotkeySlot {
+    combo: Vec<Key>,
+    mode: HotkeyMode,
+    tap_threshold: Duration,
+    kind: BindingKind,
+    pressed_at: Option<Instant>,
+    latched: bool,
+    swallow_release: bool,
+}
+
+impl HotkeySlot {
+    fn start_event(&self) -> HotkeyEvent {
+        match self.kind {
+            BindingKind::Dictate => HotkeyEvent::StartRecording,
+            BindingKind::Rewrite => HotkeyEvent::StartRewrite,
+        }
+    }
+
+    fn stop_event(&self) -> HotkeyEvent {
+        match self.kind {
+            BindingKind::Dictate => HotkeyEvent::StopRecording,
+            BindingKind::Rewrite => HotkeyEvent::StopRewrite,
+        }
+    }
+
+    fn toggle_event(&self) -> HotkeyEvent {
+        match self.kind {
+            BindingKind::Dictate => HotkeyEvent::ToggleRecording,
+            BindingKind::Rewrite => HotkeyEvent::ToggleRewrite,
+        }
+    }
+}
+
+impl MultiHotkeyStateMachine {
+    pub fn new(bindings: Vec<(BindingKind, Vec<Key>, HotkeyMode, Duration)>) -> Self {
+        let mut slots: Vec<HotkeySlot> = bindings
+            .into_iter()
+            .filter(|(_, combo, _, _)| !combo.is_empty())
+            .map(|(kind, combo, mode, tap_threshold)| HotkeySlot {
+                combo,
+                mode,
+                tap_threshold,
+                kind,
+                pressed_at: None,
+                latched: false,
+                swallow_release: false,
+            })
+            .collect();
+        // Longest chord first so supersets win on press.
+        slots.sort_by_key(|a| std::cmp::Reverse(a.combo.len()));
+        Self {
+            slots,
+            pressed: HashSet::new(),
+            active_slot: None,
+        }
+    }
+
+    pub fn on_key(&mut self, key: Key, value: i32) -> Option<HotkeyEvent> {
+        self.on_key_at(key, value, Instant::now())
+    }
+
+    pub fn on_key_at(&mut self, key: Key, value: i32, now: Instant) -> Option<HotkeyEvent> {
+        match value {
+            1 => {
+                self.pressed.insert(key);
+            }
+            0 => {
+                self.pressed.remove(&key);
+            }
+            _ => return None,
+        }
+
+        // If a slot is currently active, watch for its chord breaking (or promotion to a longer chord).
+        if let Some(active_idx) = self.active_slot {
+            let active_all_down = self.slots[active_idx]
+                .combo
+                .iter()
+                .all(|k| self.pressed.contains(k));
+            if value == 1 && active_all_down {
+                // Allow promoting from a shorter chord (e.g. Alt+Super held briefly) to a strict superset
+                // (e.g. Alt+Shift+Super) only if the longer chord matches right now.
+                if let Some(sup_idx) = self.slots.iter().position(|slot| {
+                    slot.combo.len() > self.slots[active_idx].combo.len()
+                        && slot.combo.iter().all(|k| self.pressed.contains(k))
+                }) {
+                    let prev = &mut self.slots[active_idx];
+                    prev.pressed_at = None;
+                    prev.swallow_release = false;
+                    let slot = &mut self.slots[sup_idx];
+                    self.active_slot = Some(sup_idx);
+                    return Some(Self::activate_slot(slot, now));
+                }
+                return None;
+            }
+            if !active_all_down {
+                let slot = &mut self.slots[active_idx];
+                self.active_slot = None;
+                let event = Self::deactivate_slot(slot, now);
+                // Mark shorter subset chords as swallowed until their keys release so
+                // lifting Shift before Alt+Super doesn't trigger Dictate.
+                for (idx, other) in self.slots.iter_mut().enumerate() {
+                    if idx != active_idx
+                        && !other.combo.is_empty()
+                        && other.combo.iter().all(|k| self.pressed.contains(k))
+                    {
+                        other.swallow_release = true;
+                    }
+                }
+                return event;
+            }
+            return None;
+        }
+
+        // Clear swallow flags once a chord is no longer fully pressed.
+        for slot in &mut self.slots {
+            if slot.swallow_release && !slot.combo.iter().all(|k| self.pressed.contains(k)) {
+                slot.swallow_release = false;
+            }
+        }
+
+        if value == 1 {
+            if let Some(idx) = self.slots.iter().position(|slot| {
+                !slot.swallow_release && slot.combo.iter().all(|k| self.pressed.contains(k))
+            }) {
+                self.active_slot = Some(idx);
+                return Some(Self::activate_slot(&mut self.slots[idx], now));
+            }
+        }
+        None
+    }
+
+    fn activate_slot(slot: &mut HotkeySlot, now: Instant) -> HotkeyEvent {
+        match slot.mode {
+            HotkeyMode::Hold => slot.start_event(),
+            HotkeyMode::Toggle => slot.toggle_event(),
+            HotkeyMode::Hybrid => {
+                if slot.latched {
+                    slot.latched = false;
+                    slot.pressed_at = None;
+                    slot.toggle_event()
+                } else {
+                    slot.pressed_at = Some(now);
+                    slot.start_event()
+                }
+            }
+        }
+    }
+
+    fn deactivate_slot(slot: &mut HotkeySlot, now: Instant) -> Option<HotkeyEvent> {
+        match slot.mode {
+            HotkeyMode::Hold => Some(slot.stop_event()),
+            HotkeyMode::Toggle => None,
+            HotkeyMode::Hybrid => {
+                if let Some(down_at) = slot.pressed_at.take() {
+                    if now.saturating_duration_since(down_at) < slot.tap_threshold {
+                        slot.latched = true;
+                        None
+                    } else {
+                        Some(slot.stop_event())
+                    }
                 } else {
                     None
                 }
@@ -257,7 +526,33 @@ pub fn spawn_listener(
     binding: &HotkeyBinding,
     tx: Sender<HotkeyEvent>,
 ) -> Result<HotkeyHandle, HotkeyError> {
-    let combo = resolve_keys(binding)?;
+    spawn_multi_listener(vec![(BindingKind::Dictate, binding.clone())], tx)
+}
+
+pub fn spawn_multi_listener(
+    bindings: Vec<(BindingKind, HotkeyBinding)>,
+    tx: Sender<HotkeyEvent>,
+) -> Result<HotkeyHandle, HotkeyError> {
+    let mut resolved = Vec::new();
+    for (kind, binding) in bindings {
+        if binding.keys.is_empty() {
+            if kind == BindingKind::Dictate {
+                return Err(HotkeyError::EmptyBinding);
+            }
+            continue;
+        }
+        let combo = resolve_keys(&binding)?;
+        resolved.push((
+            kind,
+            combo,
+            binding.mode,
+            Duration::from_millis(binding.tap_threshold_ms.max(80)),
+        ));
+    }
+    if resolved.is_empty() {
+        return Err(HotkeyError::EmptyBinding);
+    }
+
     let keyboards: Vec<_> = evdev::enumerate()
         .filter(|(_, dev)| is_keyboard_device(dev))
         .collect();
@@ -266,7 +561,7 @@ pub fn spawn_listener(
     }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let machine = Arc::new(Mutex::new(HotkeyStateMachine::new(combo, binding.mode)));
+    let machine = Arc::new(Mutex::new(MultiHotkeyStateMachine::new(resolved)));
     let open_paths = Arc::new(Mutex::new(HashSet::new()));
 
     let stop = Arc::clone(&stop_flag);
@@ -315,7 +610,7 @@ fn spawn_reader(
     path: PathBuf,
     mut dev: Device,
     stop: Arc<AtomicBool>,
-    machine: Arc<Mutex<HotkeyStateMachine>>,
+    machine: Arc<Mutex<MultiHotkeyStateMachine>>,
     tx: Sender<HotkeyEvent>,
     open_paths: Arc<Mutex<HashSet<PathBuf>>>,
 ) {
@@ -424,5 +719,111 @@ mod tests {
             Some(HotkeyEvent::ToggleRecording)
         );
         assert_eq!(sm.on_key(Key::KEY_F8, 0), None);
+    }
+
+    #[test]
+    fn hybrid_mode_latches_on_short_tap_and_stops_on_long_hold() {
+        let t0 = Instant::now();
+        let mut sm = HotkeyStateMachine::with_options(
+            vec![Key::KEY_LEFTALT, Key::KEY_LEFTMETA],
+            HotkeyMode::Hybrid,
+            Duration::from_millis(350),
+            BindingKind::Dictate,
+        );
+        // Short tap -> latches open
+        assert_eq!(sm.on_key_at(Key::KEY_LEFTALT, 1, t0), None);
+        assert_eq!(
+            sm.on_key_at(Key::KEY_LEFTMETA, 1, t0),
+            Some(HotkeyEvent::StartRecording)
+        );
+        assert_eq!(
+            sm.on_key_at(Key::KEY_LEFTMETA, 0, t0 + Duration::from_millis(120)),
+            None
+        );
+        assert_eq!(
+            sm.on_key_at(Key::KEY_LEFTALT, 0, t0 + Duration::from_millis(140)),
+            None
+        );
+        // Second tap -> emits ToggleRecording to stop cleanly even if HUD changed state
+        assert_eq!(
+            sm.on_key_at(Key::KEY_LEFTALT, 1, t0 + Duration::from_millis(500)),
+            None
+        );
+        assert_eq!(
+            sm.on_key_at(Key::KEY_LEFTMETA, 1, t0 + Duration::from_millis(500)),
+            Some(HotkeyEvent::ToggleRecording)
+        );
+        assert_eq!(
+            sm.on_key_at(Key::KEY_LEFTALT, 0, t0 + Duration::from_millis(550)),
+            None
+        );
+        assert_eq!(
+            sm.on_key_at(Key::KEY_LEFTMETA, 0, t0 + Duration::from_millis(550)),
+            None
+        );
+
+        // Long hold -> stops on release
+        let t1 = t0 + Duration::from_secs(2);
+        assert_eq!(sm.on_key_at(Key::KEY_LEFTALT, 1, t1), None);
+        assert_eq!(
+            sm.on_key_at(Key::KEY_LEFTMETA, 1, t1),
+            Some(HotkeyEvent::StartRecording)
+        );
+        assert_eq!(
+            sm.on_key_at(Key::KEY_LEFTALT, 0, t1 + Duration::from_millis(500)),
+            Some(HotkeyEvent::StopRecording)
+        );
+    }
+
+    #[test]
+    fn multi_listener_disambiguates_rewrite_superset_chord() {
+        let t0 = Instant::now();
+        let mut mm = MultiHotkeyStateMachine::new(vec![
+            (
+                BindingKind::Dictate,
+                vec![Key::KEY_LEFTALT, Key::KEY_LEFTMETA],
+                HotkeyMode::Hold,
+                Duration::from_millis(350),
+            ),
+            (
+                BindingKind::Rewrite,
+                vec![Key::KEY_LEFTALT, Key::KEY_LEFTSHIFT, Key::KEY_LEFTMETA],
+                HotkeyMode::Hold,
+                Duration::from_millis(350),
+            ),
+        ]);
+        // Press Alt, Shift, Super -> only Rewrite fires
+        assert_eq!(mm.on_key_at(Key::KEY_LEFTALT, 1, t0), None);
+        assert_eq!(mm.on_key_at(Key::KEY_LEFTSHIFT, 1, t0), None);
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTMETA, 1, t0),
+            Some(HotkeyEvent::StartRewrite)
+        );
+        // Releasing Shift first must NOT misfire Dictate
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTSHIFT, 0, t0 + Duration::from_millis(500)),
+            Some(HotkeyEvent::StopRewrite)
+        );
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTALT, 0, t0 + Duration::from_millis(520)),
+            None
+        );
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTMETA, 0, t0 + Duration::from_millis(520)),
+            None
+        );
+        // Now plain Alt+Super triggers Dictate normally
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTALT, 1, t0 + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTMETA, 1, t0 + Duration::from_secs(1)),
+            Some(HotkeyEvent::StartRecording)
+        );
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTMETA, 0, t0 + Duration::from_secs(2)),
+            Some(HotkeyEvent::StopRecording)
+        );
     }
 }

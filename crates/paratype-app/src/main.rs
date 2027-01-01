@@ -147,6 +147,8 @@ fn resolve_toggle(event: HotkeyEvent, recording: bool) -> HotkeyEvent {
     match event {
         HotkeyEvent::ToggleRecording if recording => HotkeyEvent::StopRecording,
         HotkeyEvent::ToggleRecording => HotkeyEvent::StartRecording,
+        HotkeyEvent::ToggleRewrite if recording => HotkeyEvent::StopRewrite,
+        HotkeyEvent::ToggleRewrite => HotkeyEvent::StartRewrite,
         other => other,
     }
 }
@@ -582,7 +584,8 @@ fn build_ui(app: &Application) {
         while let Ok(ev) = hk_rx.try_recv() {
             let is_recording = state_tick.borrow().recording;
             match resolve_toggle(ev, is_recording) {
-                HotkeyEvent::ToggleRecording => {}
+                HotkeyEvent::ToggleRecording | HotkeyEvent::ToggleRewrite => {}
+                HotkeyEvent::StartRewrite | HotkeyEvent::StopRewrite => {}
                 HotkeyEvent::StartRecording => {
                     let mut st = state_tick.borrow_mut();
                     if st.recording {
@@ -1309,6 +1312,7 @@ pub(crate) fn format_hotkey(hk: &paratype_hotkey::HotkeyBinding) -> String {
     let prefix = match hk.mode {
         HotkeyMode::Hold => "Hold",
         HotkeyMode::Toggle => "Toggle",
+        HotkeyMode::Hybrid => "Hybrid",
     };
     let short: Vec<String> = hk
         .keys

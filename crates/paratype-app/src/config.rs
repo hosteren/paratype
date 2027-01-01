@@ -123,6 +123,7 @@ pub struct AppConfig {
     pub whisper_temp_inc: f32,
     /// Pause music and video while recording, and continue them afterwards.
     pub pause_media: bool,
+    pub sound_cues: bool,
     pub preserve_clipboard: bool,
     pub min_audio_secs: f32,
     /// A recording stops by itself after this long (stuck key, forgotten toggle).
@@ -197,6 +198,7 @@ impl Default for AppConfig {
             whisper_beam_size: default_whisper_beam_size(),
             whisper_temp_inc: default_whisper_temp_inc(),
             pause_media: true,
+            sound_cues: false,
             preserve_clipboard: true,
             min_audio_secs: 0.25,
             max_record_secs: 300,

@@ -11,6 +11,9 @@ use cpal::{Sample, SampleFormat, Stream};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod chunker;
+pub mod cues;
+
 pub const METER_BARS: usize = 20;
 
 #[derive(Debug, Error)]
@@ -171,7 +174,7 @@ pub struct AudioRecorder {
     device_label: String,
 }
 
-fn command_exists(bin: &str) -> bool {
+pub(crate) fn command_exists(bin: &str) -> bool {
     let Some(path_var) = env::var_os("PATH") else {
         return false;
     };
@@ -216,6 +219,68 @@ pub fn parse_pactl_sources(raw: &str, default_source: &str) -> Vec<AudioDeviceIn
 
     out.sort_by(|a, b| b.is_default.cmp(&a.is_default).then(a.name.cmp(&b.name)));
     out
+}
+
+/// Parses `pactl list sources` output, keeping only `.monitor` sources for meeting capture.
+pub fn parse_pactl_monitor_sources(raw: &str, default_sink: &str) -> Vec<AudioDeviceInfo> {
+    let preferred = if default_sink.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}.monitor", default_sink.trim())
+    };
+    let mut out = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_desc: Option<String> = None;
+
+    let flush = |name_opt: &mut Option<String>,
+                 desc_opt: &mut Option<String>,
+                 out: &mut Vec<AudioDeviceInfo>| {
+        if let Some(id) = name_opt.take() {
+            let desc = desc_opt.take().unwrap_or_else(|| id.clone());
+            if id.ends_with(".monitor") {
+                let is_default = !preferred.is_empty() && id == preferred;
+                out.push(AudioDeviceInfo {
+                    id,
+                    name: desc,
+                    is_default,
+                });
+            }
+        } else {
+            *desc_opt = None;
+        }
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("Source #") {
+            flush(&mut cur_name, &mut cur_desc, &mut out);
+        } else if let Some(val) = trimmed.strip_prefix("Name:") {
+            cur_name = Some(val.trim().to_string());
+        } else if let Some(val) = trimmed.strip_prefix("Description:") {
+            cur_desc = Some(val.trim().to_string());
+        }
+    }
+    flush(&mut cur_name, &mut cur_desc, &mut out);
+
+    out.sort_by(|a, b| b.is_default.cmp(&a.is_default).then(a.name.cmp(&b.name)));
+    out
+}
+
+/// Returns the `.monitor` source corresponding to the current default sink, if present.
+pub fn default_monitor_source() -> Option<String> {
+    if !command_exists("pactl") {
+        return None;
+    }
+    let sink = default_sink()?;
+    let wanted = format!("{sink}.monitor");
+    let out = pactl().args(["list", "short", "sources"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .any(|line| line.split('\t').nth(1) == Some(wanted.as_str()))
+        .then_some(wanted)
 }
 
 /// The output sound goes to right now.
@@ -969,6 +1034,27 @@ Source #1940
         assert_eq!(list[0].name, "OpenRun by Shokz");
         assert!(list[0].is_default);
         assert_eq!(list[1].id, "alsa_input.usb-SteelSeries.mono-chat");
+        assert!(!list[1].is_default);
+    }
+
+    #[test]
+    fn parses_pactl_monitor_sources() {
+        let sample = "\
+Source #50
+\tName: alsa_output.usb-SteelSeries.mono-chat.monitor
+\tDescription: Monitor of SteelSeries Arctis 7 Chat
+Source #52
+\tName: alsa_input.usb-SteelSeries.mono-chat
+\tDescription: SteelSeries Arctis 7 Chat
+Source #60
+\tName: alsa_output.pci-0000.analog-stereo.monitor
+\tDescription: Monitor of Built-in Audio
+";
+        let list = parse_pactl_monitor_sources(sample, "alsa_output.pci-0000.analog-stereo");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "alsa_output.pci-0000.analog-stereo.monitor");
+        assert!(list[0].is_default);
+        assert_eq!(list[1].id, "alsa_output.usb-SteelSeries.mono-chat.monitor");
         assert!(!list[1].is_default);
     }
 }

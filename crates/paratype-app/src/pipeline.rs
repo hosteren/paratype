@@ -32,6 +32,38 @@ pub(crate) fn recognise(
     samples: &[f32],
     sample_rate: u32,
 ) -> Result<(Vec<String>, f64), String> {
+    let chunk_cfg = paratype_audio::chunker::ChunkConfig::default();
+    let max_single = (chunk_cfg.max_secs * sample_rate.max(1) as f32).round() as usize;
+    if samples.len() > max_single {
+        let chunks = paratype_audio::chunker::split_at_pauses(samples, sample_rate, &chunk_cfg);
+        let total_s = samples.len() as f32 / sample_rate.max(1) as f32;
+        eprintln!(
+            "[paratype] chunked chunks={} total_s={total_s:.1}",
+            chunks.len()
+        );
+        let mut parts = Vec::with_capacity(chunks.len());
+        let mut total_ms = 0.0;
+        for chunk in chunks {
+            let (hyps, ms) = recognise_single(cfg, engine, chunk.samples, sample_rate)?;
+            total_ms += ms;
+            if let Some(best) = hyps.into_iter().next() {
+                parts.push(best);
+            }
+        }
+        return Ok((
+            vec![paratype_audio::chunker::stitch_transcripts(&parts)],
+            total_ms,
+        ));
+    }
+    recognise_single(cfg, engine, samples, sample_rate)
+}
+
+fn recognise_single(
+    cfg: &AppConfig,
+    engine: Option<&Engine>,
+    samples: &[f32],
+    sample_rate: u32,
+) -> Result<(Vec<String>, f64), String> {
     let lang = cfg.effective_asr_language();
     // API mode is an explicit choice. Local mode never falls back to the network.
     if cfg.stt.provider == SttProvider::Api {
