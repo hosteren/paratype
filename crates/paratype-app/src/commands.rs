@@ -555,6 +555,98 @@ fn review(clips: &[PathBuf]) -> i32 {
     0
 }
 
+/// `paratype history list [--limit N] | search <q> | stats | export <file> | clear [--json]`
+pub fn history_command(args: &[String]) -> i32 {
+    const USAGE: &str =
+        "history list [--limit N] | search <query> | stats | export <file> | clear [--json]";
+    let (as_json, rest) = split(args, "--json");
+    let file = crate::history::path();
+    let cfg = loaded_config();
+    match rest.as_slice() {
+        ["list"] | ["list", "--limit", _] => {
+            let limit = match rest.as_slice() {
+                ["list", "--limit", n] => n.parse::<usize>().unwrap_or(50),
+                _ => 50,
+            };
+            let all = crate::history::load_all(&file);
+            let hits = crate::history::search(&all, "", limit);
+            print_history_hits(&hits, as_json);
+            0
+        }
+        ["search", query @ ..] if !query.is_empty() => {
+            let q = query.join(" ");
+            let all = crate::history::load_all(&file);
+            let hits = crate::history::search(&all, &q, 100);
+            print_history_hits(&hits, as_json);
+            0
+        }
+        ["stats"] => {
+            let all = crate::history::load_all(&file);
+            let stats = crate::history::compute_stats(&all, f32::from(cfg.baseline_typing_wpm));
+            if as_json {
+                print_json(&serde_json::to_value(&stats).unwrap_or_default());
+            } else {
+                println!(
+                    "entries: {}\nwords: {}\naudio_secs: {:.1}\navg_wpm: {:.1}\nest_mins_saved: {:.1}\nstreak_days: {} (longest {})",
+                    stats.total_entries,
+                    stats.total_words,
+                    stats.total_audio_secs,
+                    stats.avg_wpm,
+                    stats.estimated_mins_saved,
+                    stats.current_streak_days,
+                    stats.longest_streak_days
+                );
+            }
+            0
+        }
+        ["export", out] => match crate::history::export_json(&file, Path::new(out)) {
+            Ok(n) => {
+                if as_json {
+                    print_json(&json!({ "exported": n, "path": out }));
+                } else {
+                    println!("exported {n} entries to {out}");
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        },
+        ["clear"] => match crate::history::clear(&file) {
+            Ok(()) => {
+                if as_json {
+                    print_json(&json!({ "cleared": true }));
+                } else {
+                    println!("cleared");
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                1
+            }
+        },
+        _ => usage(USAGE),
+    }
+}
+
+fn print_history_hits(hits: &[&crate::history::HistoryEntry], as_json: bool) {
+    if as_json {
+        print_json(&serde_json::to_value(hits).unwrap_or_default());
+    } else {
+        for e in hits {
+            println!(
+                "{}  {}  {:<9}  {}",
+                crate::history::format_timestamp_short(e.id),
+                e.id,
+                e.kind.as_str(),
+                paratype_inject::displayable(&e.final_text)
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

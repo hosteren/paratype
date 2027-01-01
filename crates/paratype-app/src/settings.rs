@@ -90,7 +90,11 @@ pub(crate) fn show_settings_window(
     }
 
     let key_card = card(&general, "Hotkey");
-    let hk_mode_dropdown = DropDown::from_strings(&["Hold to talk", "Press to start and stop"]);
+    let hk_mode_dropdown = DropDown::from_strings(&[
+        "Hold to talk",
+        "Press to start and stop",
+        "Hybrid (tap or hold)",
+    ]);
     hk_mode_dropdown.set_selected(match cfg.hotkey.mode {
         HotkeyMode::Hold => 0,
         HotkeyMode::Toggle => 1,
@@ -99,7 +103,7 @@ pub(crate) fn show_settings_window(
     row(
         &key_card,
         "How it works",
-        "Hold: talk while the keys are down. Press: once to start, once more to stop.",
+        "Hold: talk while the keys are down. Press: once to start, once more to stop. Hybrid: quick tap toggles, long hold stops on release.",
         &hk_mode_dropdown,
     );
     let keys_entry = entry_row(
@@ -122,6 +126,28 @@ pub(crate) fn show_settings_window(
         presets.append(&btn);
     }
     key_card.append(&presets);
+    let rewrite_keys_entry = entry_row(
+        &key_card,
+        "Rewrite keys",
+        "Hold to speak an instruction that rewrites the currently selected text. Clear to disable.",
+        &cfg.rewrite_hotkey.keys.join(", "),
+    );
+    let rw_presets = GtkBox::new(Orientation::Horizontal, 6);
+    rw_presets.set_halign(gtk4::Align::End);
+    for (label, combo) in [
+        (
+            "Alt+Shift+Super",
+            "KEY_LEFTALT, KEY_LEFTSHIFT, KEY_LEFTMETA",
+        ),
+        ("Disable", ""),
+    ] {
+        let btn = Button::with_label(label);
+        btn.add_css_class("paratype-icon-btn");
+        let ke = rewrite_keys_entry.clone();
+        btn.connect_clicked(move |_| ke.set_text(combo));
+        rw_presets.append(&btn);
+    }
+    key_card.append(&rw_presets);
     note(&key_card, "A new hotkey works after you restart Paratype.");
 
     let lang_card = card(&general, "Languages you speak");
@@ -164,6 +190,12 @@ pub(crate) fn show_settings_window(
         "Pause while I dictate",
         "What was playing continues when you stop talking. What you had paused stays paused.",
         cfg.pause_media,
+    );
+    let cues_switch = switch_row(
+        &media_card,
+        "Play soft sound cues",
+        "Subtle start, stop, rewrite, and error chimes. Off by default.",
+        cfg.sound_cues,
     );
 
     let type_card = card(&general, "Typing");
@@ -307,19 +339,17 @@ pub(crate) fn show_settings_window(
     show_when(&flow_backend_dropdown, &server_box, |i| i == 2);
     show_when(&flow_mode_dropdown, &cleanup_box, |i| i != 0);
 
-    let word_card = card(&cleanup, "Your words");
-    let vocab_entry = wide_entry(
-        &word_card,
-        "Names and words to get right",
-        "Commas between. Correcting a dictation in the bar adds to this list by itself.",
-        &cfg.flow.vocabulary.join(", "),
-    );
-    let replacements_entry = wide_entry(
-        &word_card,
-        "Always replace",
-        "Written as: wrong => right, with commas between. Works even when cleanup is off.",
-        &cfg.flow.replacements.join(", "),
-    );
+    // --- Words & Snippets ---
+    let words = page(&stack, "words", "Words & Snippets");
+    let words_page = words_page::build(&words, &cfg);
+
+    // --- App Rules ---
+    let rules = page(&stack, "rules", "App Rules");
+    let rules_page = rules_page::build(&rules, &cfg);
+
+    // --- History & Stats ---
+    let hist = page(&stack, "history", "History & Stats");
+    let history_page = history_page::build(&hist, &cfg, Rc::clone(&state));
 
     // --- Prompts ---
     let prompts = page(&stack, "prompts", "Prompts");
@@ -672,7 +702,14 @@ pub(crate) fn show_settings_window(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        next.rewrite_hotkey.keys = rewrite_keys_entry
+            .text()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         next.pause_media = media_switch.is_active();
+        next.sound_cues = cues_switch.is_active();
         next.preserve_clipboard = clip_switch.is_active();
         next.save_recordings = record_switch.is_active();
         next.append_trailing_space = space_switch.is_active();
@@ -734,18 +771,9 @@ pub(crate) fn show_settings_window(
         flow_server.read().put_in(&mut next.flow);
         profile_page.save(&mut next, model_entry.text().trim());
         warn_cleartext(&next);
-        next.flow.vocabulary = vocab_entry
-            .text()
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        next.flow.replacements = replacements_entry
-            .text()
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        words_page.save(&mut next);
+        rules_page.save(&mut next);
+        history_page.save(&mut next);
         next.flow.nbest_enabled = nbest_switch.is_active();
         next.flow.fast_path_bypass = fast_path_switch.is_active();
         next.flow.dynamic_max_tokens = dyn_tokens_switch.is_active();
@@ -876,6 +904,9 @@ pub(crate) fn resting_state(cfg: AppConfig) -> RuntimeState {
         last_recording: None,
         pending_window: None,
         active_rewrite_selection: None,
+        last_history_id: None,
+        last_app_id: String::new(),
+        last_duration_secs: 0.0,
         next_profile: None,
     }
 }
@@ -1019,7 +1050,7 @@ fn wide_entry(parent: &GtkBox, text: &str, tip: &str, value: &str) -> Entry {
     entry
 }
 
-fn switch_row(parent: &GtkBox, text: &str, tip: &str, active: bool) -> Switch {
+pub(crate) fn switch_row(parent: &GtkBox, text: &str, tip: &str, active: bool) -> Switch {
     let switch = Switch::builder().active(active).build();
     row(parent, text, tip, &switch);
     switch

@@ -3,6 +3,8 @@ mod clean;
 mod cli;
 mod commands;
 mod config;
+mod history;
+mod history_page;
 mod look_page;
 mod maker;
 mod media;
@@ -11,11 +13,13 @@ mod pipeline;
 mod profiles_page;
 mod prompts_page;
 mod recordings;
+mod rules_page;
 mod score;
 mod server_rows;
 mod settings;
 mod sleeper;
 mod theme;
+mod words_page;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -116,6 +120,9 @@ pub(crate) struct RuntimeState {
     pub(crate) last_recording: Option<PathBuf>,
     pub(crate) pending_window: Option<ActiveWindow>,
     pub(crate) active_rewrite_selection: Option<String>,
+    pub(crate) last_history_id: Option<u64>,
+    pub(crate) last_app_id: String,
+    pub(crate) last_duration_secs: f32,
     /// Chosen during a recording. It waits, so that what was started with a local
     /// model never ends up at a server.
     pub(crate) next_profile: Option<String>,
@@ -267,6 +274,7 @@ fn main() {
         Some("clean") => std::process::exit(clean::clean(&args[2..])),
         Some("config") => std::process::exit(commands::config(&args[2..])),
         Some("models") => std::process::exit(commands::models(&args[2..])),
+        Some("history") => std::process::exit(commands::history_command(&args[2..])),
         Some("recordings") => std::process::exit(commands::recordings_command(&args[2..])),
         Some("--version") => return println!("paratype {}", env!("CARGO_PKG_VERSION")),
         Some("theme") => std::process::exit(cli::theme_command(&args[2..])),
@@ -477,6 +485,9 @@ fn build_ui(app: &Application) {
         st.last_final_text = corrected.clone();
         if let Some(wav) = &st.last_recording {
             recordings::update(wav, |note| note.said = corrected.clone());
+        }
+        if let Some(hist_id) = st.last_history_id {
+            let _ = history::update_said(&history::path(), hist_id, &corrected);
         }
         if let Err(err) = save(&config_path(), &st.cfg) {
             eprintln!("[paratype] failed saving learned correction: {err}");
@@ -775,6 +786,10 @@ fn build_ui(app: &Application) {
                     let engine_snap = st.engine.clone();
                     let flow_snap = st.flow_engine.clone();
                     let win_snap = st.pending_window.take();
+                    st.last_app_id = win_snap
+                        .as_ref()
+                        .map(|w| w.app_id.clone())
+                        .unwrap_or_default();
                     let job_kind = match st.active_rewrite_selection.take() {
                         Some(selection) => JobKind::Rewrite { selection },
                         None => JobKind::Dictate,
@@ -821,6 +836,7 @@ fn build_ui(app: &Application) {
                                 None
                             };
                             state_tick.borrow_mut().last_recording = recording.clone();
+                            state_tick.borrow_mut().last_duration_secs = audio.duration_secs;
                             if !passes_noise_gate(
                                 &audio,
                                 cfg_snap.min_audio_secs,
@@ -1009,8 +1025,41 @@ fn build_ui(app: &Application) {
                 } => {
                     {
                         let mut st_mut = state_tick.borrow_mut();
-                        st_mut.last_raw_asr = raw_asr;
+                        st_mut.last_raw_asr = raw_asr.clone();
                         st_mut.last_final_text = text.clone();
+                        if st_mut.cfg.save_history {
+                            let id = history::next_id();
+                            let entry = history::HistoryEntry {
+                                id,
+                                kind: if original_selection.is_some() {
+                                    history::EntryKind::Rewrite
+                                } else {
+                                    history::EntryKind::Dictation
+                                },
+                                profile: st_mut.cfg.active_profile_label(),
+                                flow_mode: format!("{:?}", st_mut.cfg.flow.mode).to_lowercase(),
+                                app_id: st_mut.last_app_id.clone(),
+                                duration_secs: st_mut.last_duration_secs,
+                                word_count: history::count_words(&text),
+                                raw_asr,
+                                final_text: text.clone(),
+                                original_selection: original_selection.clone(),
+                                said: String::new(),
+                                recording_wav: st_mut
+                                    .last_recording
+                                    .as_ref()
+                                    .map(|p| p.to_string_lossy().into_owned()),
+                            };
+                            if let Err(err) = history::append(
+                                &history::path(),
+                                &entry,
+                                st_mut.cfg.history_max_entries,
+                            ) {
+                                eprintln!("[paratype] history save failed: {err}");
+                            } else {
+                                st_mut.last_history_id = Some(id);
+                            }
+                        }
                     }
                     pill_tick.update_bars([0.08; METER_BARS]);
                     pill_tick.set_preview(style, &prefix, Some(&text), false);

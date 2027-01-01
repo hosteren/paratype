@@ -27,6 +27,7 @@ paratype profile next | <name>              switch speech profile in the running
 paratype transcribe <file.wav>…             print what was said (nothing is typed)
 paratype config get [key] | set <key> <value> | path
 paratype models list
+paratype history list | search <q> | stats | export <file> | clear
 paratype recordings list | review | delete <name|all>
 paratype replay [model]      transcribe kept recordings again and score them
 paratype score <clips.jsonl> [--model m]    word error rates for a model

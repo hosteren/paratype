@@ -142,6 +142,10 @@ pub struct AppConfig {
     pub append_trailing_space: bool,
     /// Keep audio and transcripts locally for debugging. Off unless asked for.
     pub save_recordings: bool,
+    /// Opt-in lightweight local JSONL history (separate from WAV recordings).
+    pub save_history: bool,
+    pub history_max_entries: usize,
+    pub baseline_typing_wpm: u16,
     pub hotkey: HotkeyBinding,
     pub rewrite_hotkey: HotkeyBinding,
     pub flow: FlowConfig,
@@ -229,6 +233,9 @@ impl Default for AppConfig {
             status_timeout_secs: default_status_timeout_secs(),
             append_trailing_space: false,
             save_recordings: false,
+            save_history: false,
+            history_max_entries: 500,
+            baseline_typing_wpm: 45,
             hotkey: HotkeyBinding::default(),
             rewrite_hotkey: default_rewrite_hotkey(),
             flow: FlowConfig::default(),
