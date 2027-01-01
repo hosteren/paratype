@@ -177,6 +177,14 @@ fn has_self_correction_cue(raw: &str) -> bool {
     .any(|cue| lower.contains(cue))
 }
 
+/// Words that can take back something already said ("bread too, forget the bread"). Common in
+/// ordinary sentences as well, so they only excuse a short text made of the speaker's own words.
+fn may_take_back(raw_words: &[String]) -> bool {
+    raw_words
+        .iter()
+        .any(|w| matches!(w.as_str(), "forget" | "sorry" | "glem" | "undskyld"))
+}
+
 /// Speech models can get stuck repeating a phrase. Returns the text cut after
 /// the first copy, or `None` when nothing repeats often enough to be a loop.
 pub fn collapse_loop(text: &str) -> Option<String> {
@@ -479,7 +487,10 @@ pub fn verify_llm_output(
     } else {
         0.30
     };
-    if best_sim < min_sim {
+    let only_shortened = (has_self_correction_cue(&fallback) || may_take_back(&raw_words))
+        && cleaned_words.len() >= 2
+        && cleaned_words.iter().all(|w| raw_words.contains(w));
+    if best_sim < min_sim && !only_shortened {
         return GuardrailDecision {
             text: fallback,
             accepted_llm: false,
@@ -563,8 +574,11 @@ pub fn learn_correction(
     let orig_span = &orig_words[prefix..orig_words.len() - suffix];
     let new_span = &new_words[prefix..new_words.len() - suffix];
 
+    // A dot inside or before a word belongs to it (main.rs, .env); one at the end closes the
+    // sentence, and learning it would put a full stop in the middle of later sentences.
     let strip_punct = |s: &str| {
         s.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.')
+            .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
             .to_string()
     };
 
@@ -712,6 +726,30 @@ mod tests {
         let res = learn_correction("Mister Bowlin", "Mister Bowlin", "Mister Ballen");
         assert_eq!(res.replacement_rule.as_deref(), Some("Bowlin => Ballen"));
         assert_eq!(res.vocab_terms, vec!["Ballen".to_string()]);
+    }
+
+    #[test]
+    fn a_long_take_back_may_leave_a_short_text_of_spoken_words() {
+        let heard = "køb mælk og brød glem brødet vi har stadig noget";
+        let check = |text| verify_llm_output(&[heard], text, CleanupMode::Clean).accepted_llm;
+        assert!(check("Køb mælk."));
+        assert!(!check("Køb smør."), "a word nobody said");
+        let question = "svar kun ja eller nej skal vi udgive den i dag";
+        assert!(!verify_llm_output(&[question], "Ja.", CleanupMode::Clean).accepted_llm);
+    }
+
+    #[test]
+    fn learned_words_leave_the_sentence_full_stop_behind() {
+        let res = learn_correction("I use Wisdom World.", "", "I use WisdomVault.");
+        let rule = res.replacement_rule.expect("a rule");
+        assert_eq!(rule, "Wisdom World => WisdomVault");
+        assert_eq!(res.vocab_terms, vec!["WisdomVault".to_string()]);
+        assert_eq!(
+            apply_exact_aliases("Is Wisdom World running?", &[rule]),
+            "Is WisdomVault running?"
+        );
+        let file = learn_correction("open main dot rs", "", "open main.rs.");
+        assert_eq!(file.vocab_terms, vec!["main.rs".to_string()]);
     }
 }
 

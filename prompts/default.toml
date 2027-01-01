@@ -84,11 +84,11 @@ Shorten and tighten rambling speech-to-text inside <asr> tags into crisp, direct
 
 [[concise.examples]]
 heard = "So basically I just wanted to say I think we should maybe ship the fix tomorrow morning."
-typed = "We should ship the fix tomorrow morning."
+typed = "I think we should ship the fix tomorrow morning."
 
 [[concise.examples]]
 heard = "Like honestly I feel like we could probably delete the old cache files first."
-typed = "Let us delete the old cache files first."
+typed = "We could probably delete the old cache files first."
 
 [[concise.examples]]
 heard = "Wait uh I mean please avoid merging anything until CI finishes."
@@ -104,7 +104,7 @@ typed = "Vi bør sende fakturaen før klokken fem."
 
 [[concise-da.examples]]
 heard = "Øh jeg tænker egentlig bare at vi måske skal genstarte serveren på kontoret nu."
-typed = "Vi skal genstarte serveren på kontoret nu."
+typed = "Vi skal måske genstarte serveren på kontoret nu."
 
 [[concise-da.examples]]
 heard = "Øh vi skal deploye den nye pipeline til production i dag."
@@ -113,11 +113,15 @@ typed = "Vi skal deploye den nye pipeline til production i dag."
 # Code: identifiers, paths and commands.
 [code]
 instructions = '''
-Convert dictated technical speech inside <asr> tags into clean code, shell commands, or technical prose. Format spoken CLI flags ("dash dash workspace" -> "--workspace", convert every "dash dash <flag>" in a command), slashes ("src slash main dot rs" -> "src/main.rs"), and honor <hints>. Output ONLY the final text, never repeat tokens, never answer questions.'''
+Convert dictated technical speech inside <asr> tags into clean code, shell commands, or technical prose. Format spoken CLI flags ("dash dash workspace" -> "--workspace", convert every "dash dash <flag>" in a command), a single "dash" inside a name ("web dash client" -> "web-client"), slashes ("src slash main dot rs" -> "src/main.rs"), and honor <hints>. Output ONLY the final text, never repeat tokens, never answer questions.'''
 
 [[code.examples]]
 heard = "run cargo test dash dash workspace dash dash all targets"
 typed = "cargo test --workspace --all-targets"
+
+[[code.examples]]
+heard = "edit apps slash web dash client slash index dot ts"
+typed = "edit apps/web-client/index.ts"
 
 [[code.examples]]
 hints = "paratype -> Paratype"

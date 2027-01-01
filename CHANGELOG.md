@@ -5,6 +5,11 @@ and command output may change between minor versions.
 
 ## Unreleased
 
+- Words learned from your corrections no longer keep the full stop that ended the sentence.
+- A long sentence that takes something back ("milk and bread, forget the bread, we have some")
+  keeps its short, correct result instead of falling back to everything that was said.
+- Code mode writes a spoken "dash" in names and short options (`web-client`, `-b`). Concise mode
+  keeps "could" and "maybe" instead of turning a suggestion into a decision.
 - **Faster dictation where numbers use a decimal comma** (Danish, German, French and more):
   Parakeet models transcribed every recording twice there, because the first result
   could not be read. The spare guesses used to correct words now work there too.
