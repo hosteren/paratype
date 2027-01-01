@@ -40,14 +40,14 @@ use paratype_audio::{
 use paratype_core_sys::{CoreError, Engine, FlowEngine, TranscribeOutput};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
-    apply_exact_aliases, apply_snippets, ask_server, build_whisper_initial_prompt,
+    active_window, apply_exact_aliases, apply_snippets, ask_server, build_whisper_initial_prompt,
     clean_hypotheses_with_http_fail_open, collapse_loop, compute_flow_max_tokens,
     copy_to_clipboard, diagnose_inject, effective_speculative_mode, encode_wav_pcm16,
     format_flow_user_prompt, inject_text_with_options, is_cleartext_remote, learn_correction,
-    leaves_this_machine, log_text, phonetic, retrieve_phonetic_hints,
+    leaves_this_machine, log_text, match_app_rule, phonetic, retrieve_phonetic_hints,
     should_skip_llm_fast_path_with_limit, strip_thinking_blocks, transcribe_via_api,
-    verify_llm_output, CleanupMode, FlowBackend, FlowConfig, FlowPromptPack, FlowSpeculativeMode,
-    FlowVerifyMode, GuardrailDecision, LocalStamp, PhoneticHint, SttProvider,
+    verify_llm_output, ActiveWindow, CleanupMode, FlowBackend, FlowConfig, FlowPromptPack,
+    FlowSpeculativeMode, FlowVerifyMode, GuardrailDecision, LocalStamp, PhoneticHint, SttProvider,
 };
 
 use crate::config::{
@@ -107,6 +107,7 @@ pub(crate) struct RuntimeState {
     pub(crate) last_raw_asr: String,
     pub(crate) last_final_text: String,
     pub(crate) last_recording: Option<PathBuf>,
+    pub(crate) pending_window: Option<ActiveWindow>,
     /// Chosen during a recording. It waits, so that what was started with a local
     /// model never ends up at a server.
     pub(crate) next_profile: Option<String>,
@@ -545,15 +546,7 @@ fn build_ui(app: &Application) {
 
     let results = work_tx.clone();
     let jobs = spawn_worker(move |job: Job| {
-        run_pipeline(
-            job.cfg,
-            job.engine,
-            job.flow_engine,
-            job.samples,
-            job.sample_rate,
-            job.recording,
-            results.clone(),
-        );
+        run_pipeline(job, results.clone());
     });
 
     let pill_tick = Rc::clone(&pill);
@@ -592,6 +585,12 @@ fn build_ui(app: &Application) {
                         continue;
                     }
                     wake_models(&st);
+                    st.pending_window =
+                        if st.cfg.app_context_enabled && !st.cfg.app_rules.is_empty() {
+                            active_window()
+                        } else {
+                            None
+                        };
                     // Set here too: a quick tap starts and stops within one tick.
                     busy.set(true);
                     st.mic_instead = None;
@@ -701,6 +700,7 @@ fn build_ui(app: &Application) {
                     let cfg_snap = st.cfg.clone();
                     let engine_snap = st.engine.clone();
                     let flow_snap = st.flow_engine.clone();
+                    let win_snap = st.pending_window.take();
                     let stop_res = if let Some(rec) = st.recorder.take() {
                         drop(st);
                         rec.stop()
@@ -787,6 +787,7 @@ fn build_ui(app: &Application) {
                                 samples: audio.samples,
                                 sample_rate: audio.sample_rate,
                                 recording,
+                                active_window: win_snap,
                             });
                         }
                         Err(err) => {

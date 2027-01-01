@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use paratype_audio::BluetoothHfpProfile;
 use paratype_hotkey::HotkeyBinding;
-use paratype_inject::{FlowConfig, FlowVerifyMode, PromptSet, SttConfig, SttProvider};
+use paratype_inject::{AppRule, FlowConfig, FlowVerifyMode, PromptSet, SttConfig, SttProvider};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +146,9 @@ pub struct AppConfig {
     pub flow: FlowConfig,
     /// Optional post-cleanup round-trip verifier (`off` | `diff` | `restt`).
     pub flow_verify: FlowVerifyMode,
+    /// Opt-in per-app context rules that adjust cleanup style or profile by active window.
+    pub app_context_enabled: bool,
+    pub app_rules: Vec<AppRule>,
     pub stt: SttConfig,
     /// Pre-release name of the `[stt]` table; read once, never written.
     #[serde(skip_serializing)]
@@ -216,6 +219,8 @@ impl Default for AppConfig {
             hotkey: HotkeyBinding::default(),
             flow: FlowConfig::default(),
             flow_verify: FlowVerifyMode::Off,
+            app_context_enabled: false,
+            app_rules: Vec::new(),
             stt: SttConfig::default(),
             larynx: None,
         }
@@ -223,6 +228,37 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Applies a matching per-app rule to a cloned config for a single dictation job.
+    /// Remote speech profiles are switched ONLY when already explicitly ticked in `quick_profiles`.
+    pub fn with_app_rule(&self, rule: &AppRule) -> AppConfig {
+        let mut next = self.clone();
+        if let Some(mode) = rule.flow_mode {
+            next.flow.mode = mode;
+        }
+        if !rule.prompt_note.trim().is_empty() {
+            next.flow.prompt_note = rule.prompt_note.clone();
+        }
+        if let Some(profile_name) = rule
+            .profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(target) = self.asr_profiles.iter().find(|p| p.name == profile_name) {
+                let remote_approved = target.server().is_none()
+                    || self.quick_profiles.iter().any(|q| q == profile_name);
+                if remote_approved {
+                    let _ = next.select_profile(profile_name);
+                } else {
+                    eprintln!(
+                        "[paratype] app_context refused unapproved remote profile {profile_name:?}"
+                    );
+                }
+            }
+        }
+        next
+    }
+
     /// Makes the named profile the active one.
     pub fn select_profile(&mut self, name: &str) -> Result<(), String> {
         let Some(idx) = self.asr_profiles.iter().position(|p| p.name == name) else {
@@ -1009,5 +1045,30 @@ api_key = "sk-planted"
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert!(!fs::read_to_string(&path).unwrap().contains("larynx"));
+    }
+
+    #[test]
+    fn app_rule_refuses_unapproved_remote_profile() {
+        let mut cfg: AppConfig = toml::from_str(TWO).unwrap();
+        cfg.select_profile("Dansk").unwrap();
+        let rule = AppRule {
+            name: "Try remote".to_string(),
+            app_id: "*".to_string(),
+            title: String::new(),
+            flow_mode: Some(paratype_inject::CleanupMode::Code),
+            profile: Some("English".to_string()),
+            prompt_note: "Keep identifiers verbatim.".to_string(),
+        };
+        // Not in quick_profiles -> must NOT switch to remote server profile
+        let blocked = cfg.with_app_rule(&rule);
+        assert_eq!(blocked.stt.provider, SttProvider::Local);
+        assert_eq!(blocked.flow.mode, paratype_inject::CleanupMode::Code);
+        assert_eq!(blocked.flow.prompt_note, "Keep identifiers verbatim.");
+
+        // Approved via quick_profiles -> allowed to switch
+        cfg.quick_profiles = vec!["Dansk".into(), "English".into()];
+        let allowed = cfg.with_app_rule(&rule);
+        assert_eq!(allowed.stt.provider, SttProvider::Api);
+        assert_eq!(allowed.profile, "English");
     }
 }

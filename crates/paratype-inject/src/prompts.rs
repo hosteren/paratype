@@ -134,6 +134,17 @@ impl PromptSet {
         languages: &[String],
         hypotheses: &[&str],
     ) -> FlowPromptPack {
+        self.pack_with_note(mode, languages, hypotheses, "")
+    }
+
+    /// Same as `pack`, appending a sanitized per-app context tone hint when non-empty.
+    pub fn pack_with_note(
+        &self,
+        mode: CleanupMode,
+        languages: &[String],
+        hypotheses: &[&str],
+        prompt_note: &str,
+    ) -> FlowPromptPack {
         let base = match mode {
             CleanupMode::Off => {
                 return FlowPromptPack {
@@ -153,6 +164,11 @@ impl PromptSet {
         if routed.is_none() {
             system.push(' ');
             system.push_str(&language_clause(languages));
+        }
+        let clean_note = crate::app_context::sanitize_prompt_note(prompt_note);
+        if !clean_note.is_empty() {
+            system.push(' ');
+            system.push_str(&clean_note);
         }
         let spoken = |e: &&Example| {
             e.language.is_empty()

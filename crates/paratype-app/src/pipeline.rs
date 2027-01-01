@@ -10,6 +10,7 @@ pub(crate) struct Job {
     pub(crate) samples: Vec<f32>,
     pub(crate) sample_rate: u32,
     pub(crate) recording: Option<PathBuf>,
+    pub(crate) active_window: Option<ActiveWindow>,
 }
 
 /// Runs jobs one at a time in the order given. Parallel pipelines could paste out
@@ -124,7 +125,9 @@ pub(crate) fn clean_locally(
     hypotheses: &[&str],
     hints: &[PhoneticHint],
 ) -> Result<(TranscribeOutput, GuardrailDecision), CoreError> {
-    let pack = cfg.prompts.pack(cfg.mode, languages, hypotheses);
+    let pack = cfg
+        .prompts
+        .pack_with_note(cfg.mode, languages, hypotheses, &cfg.prompt_note);
     let user_prompt = format_flow_user_prompt(hypotheses, hints);
     let first = hypotheses.first().copied().unwrap_or_default();
     let max_tokens = compute_flow_max_tokens(cfg, first) as i32;
@@ -723,16 +726,45 @@ fn apply_verify_guardrail(
     }
 }
 
-pub(crate) fn run_pipeline(
-    cfg: AppConfig,
-    engine: Option<Arc<Sleeper<Engine>>>,
-    flow_engine: Option<Arc<Sleeper<FlowEngine>>>,
-    samples: Vec<f32>,
-    sample_rate: u32,
-    recording: Option<PathBuf>,
-    tx: mpsc::Sender<WorkerMsg>,
-) {
+pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
+    let Job {
+        cfg,
+        engine,
+        flow_engine,
+        samples,
+        sample_rate,
+        recording,
+        active_window,
+    } = job;
     let asked = Instant::now();
+    let prev_model_path = cfg.model_path.clone();
+    let cfg = if cfg.app_context_enabled {
+        if let Some(win) = &active_window {
+            if let Some(rule) = match_app_rule(win, &cfg.app_rules) {
+                eprintln!(
+                    "[paratype] app_context app_id={} rule={}",
+                    log_text(&win.app_id),
+                    log_text(&rule.name)
+                );
+                cfg.with_app_rule(rule)
+            } else {
+                cfg
+            }
+        } else {
+            cfg
+        }
+    } else {
+        cfg
+    };
+    let switched_local_engine = if cfg.stt.provider == SttProvider::Local
+        && cfg.model_path != prev_model_path
+        && std::path::Path::new(&cfg.model_path).exists()
+    {
+        Sleeper::<Engine>::open(&cfg.model_path).ok()
+    } else {
+        None
+    };
+    let engine = switched_local_engine.or(engine);
     // Both may still be loading after a rest; the recording is safe meanwhile.
     let engine = engine.map(|e| e.get()).transpose();
     let heard = engine.and_then(|e| recognise(&cfg, e.as_deref(), &samples, sample_rate));

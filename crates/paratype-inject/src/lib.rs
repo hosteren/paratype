@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use thiserror::Error;
 
+pub mod app_context;
 pub mod cloud;
 pub mod command_mode;
 pub mod guardrails;
@@ -15,6 +16,8 @@ pub mod phonetic;
 pub mod prompts;
 pub mod remote;
 pub mod snippets;
+
+pub use app_context::{active_window, glob_match, match_app_rule, ActiveWindow, AppRule};
 
 pub use guardrails::{
     apply_exact_aliases, collapse_loop, learn_correction, should_skip_llm_fast_path,
@@ -172,6 +175,9 @@ pub struct FlowConfig {
     /// Kept in its own file, `prompts.toml`.
     #[serde(skip)]
     pub prompts: PromptSet,
+    /// Ephemeral per-job tone hint injected by a matching `AppRule`.
+    #[serde(skip)]
+    pub prompt_note: String,
 }
 
 impl Default for FlowConfig {
@@ -198,6 +204,7 @@ impl Default for FlowConfig {
             draft_model: String::new(),
             command_mode: false,
             prompts: PromptSet::default(),
+            prompt_note: String::new(),
         }
     }
 }
@@ -836,7 +843,9 @@ pub fn clean_hypotheses_with_http_fail_open(
         };
     }
 
-    let pack = cfg.prompts.pack(cfg.mode, preferred_languages, &hyp_refs);
+    let pack =
+        cfg.prompts
+            .pack_with_note(cfg.mode, preferred_languages, &hyp_refs, &cfg.prompt_note);
     let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
     let max_tokens = compute_flow_max_tokens(cfg, &fallback);
 
