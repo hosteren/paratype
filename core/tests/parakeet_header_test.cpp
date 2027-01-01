@@ -2,9 +2,11 @@
 // writes a metadata-only GGUF with one value changed and checks ModelLoader::load.
 // Built on request (target parakeet-header-test) and run by scripts/sanitize-loader.sh.
 #include "model_loader.hpp"
+#include "transcription_json.hpp"
 #include "ggml.h"
 #include "gguf.h"
 
+#include <clocale>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -62,6 +64,17 @@ int main() {
         int32_t vals[] = {1};
         gguf_set_arr_data(g, "parakeet.prompt.dictionary.values", GGUF_TYPE_INT32, vals, 1);
     });
+    // GTK switches the process to the user's locale. JSON has to keep its decimal point.
+    const char* comma = nullptr;
+    for (const char* name : {"da_DK.UTF-8", "de_DE.UTF-8", "fr_FR.UTF-8"}) {
+        if (!comma) comma = std::setlocale(LC_NUMERIC, name);
+    }
+    std::string number;
+    pk::append_json_float(number, 3, -0.0804f);
+    std::printf("%-44s %s\n", comma ? "JSON numbers under a decimal comma" : "JSON numbers (no comma locale here)",
+                number == "-0.080" ? "ok" : "FAILED");
+    if (number != "-0.080") ++failures;
+
     std::printf("%d failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

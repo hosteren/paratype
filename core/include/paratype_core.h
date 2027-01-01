@@ -45,6 +45,16 @@ paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
                                                int sample_rate,
                                                const char* lang);
 
+/* Like paratype_core_transcribe_pcm, for text that is only shown while someone speaks.
+   Set `*cancel` to non-zero from any thread to stop it early with an error, so that the
+   real transcription does not have to wait. Only Parakeet models on the CPU stop early. */
+paratype_result_t paratype_core_transcribe_pcm_preview(paratype_engine_t* engine,
+                                                       const float* samples,
+                                                       int n_samples,
+                                                       int sample_rate,
+                                                       const char* lang,
+                                                       const int* cancel);
+
 /* Transcribe mono float32 PCM samples with an optional initial prompt / hotwords
    (used by Whisper backend; ignored on Parakeet). */
 paratype_result_t paratype_core_transcribe_pcm_prompt(paratype_engine_t* engine,

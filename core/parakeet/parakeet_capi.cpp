@@ -696,7 +696,7 @@ std::string stream_json(const std::string& text, int eou, int eob,
     out += ",\"eob\":";
     out += (eob ? "1" : "0");
     out += ",\"frame_sec\":";
-    pk::append_json_float(out, "%.6f", frame_sec);
+    pk::append_json_float(out, 6, frame_sec);
     out += ",\"events\":[";
     for (size_t i = 0; i < events.size(); ++i) {
         if (i) out += ',';
@@ -705,7 +705,7 @@ std::string stream_json(const std::string& text, int eou, int eob,
         out += ",\"frame\":";
         pk::append_json_int(out, events[i].encoder_frame);
         out += ",\"t\":";
-        pk::append_json_float(out, "%.3f", (float)events[i].time_sec);
+        pk::append_json_float(out, 3, (float)events[i].time_sec);
         out += '}';
     }
     out += "],\"words\":[";
@@ -714,11 +714,11 @@ std::string stream_json(const std::string& text, int eou, int eob,
         out += "{\"w\":";
         pk::append_json_string(out, words[i].text);
         out += ",\"start\":";
-        pk::append_json_float(out, "%.3f", words[i].start);
+        pk::append_json_float(out, 3, words[i].start);
         out += ",\"end\":";
-        pk::append_json_float(out, "%.3f", words[i].end);
+        pk::append_json_float(out, 3, words[i].end);
         out += ",\"conf\":";
-        pk::append_json_float(out, "%.4f", words[i].conf);
+        pk::append_json_float(out, 4, words[i].conf);
         out += '}';
     }
     out += "]}";

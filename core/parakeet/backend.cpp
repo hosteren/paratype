@@ -8,6 +8,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 
+#include <stdexcept>
 #include <cassert>
 #include <cctype>
 #include <cstdlib>
@@ -67,6 +68,15 @@ struct Backend::Impl {
 // is not re-entrant on a single thread (a build lambda never calls compute), so
 // a single pointer is sufficient.
 static thread_local Backend* t_active = nullptr;
+
+static thread_local const int* t_cancel = nullptr;
+
+CancelScope::CancelScope(const int* cancel) { t_cancel = cancel; }
+CancelScope::~CancelScope() { t_cancel = nullptr; }
+
+static bool cancelled(void* flag) {
+    return flag && __atomic_load_n(static_cast<const int*>(flag), __ATOMIC_RELAXED) != 0;
+}
 
 Backend::Backend(int n_threads) : impl_(new Impl()) {
     // Optional override via PARAKEET_DEVICE:
@@ -299,14 +309,22 @@ bool Backend::compute(const std::function<ggml_tensor*(ggml_context*)>& build,
     }
     impl_->pending.clear();
 
+    if (ggml_backend_is_cpu(impl_->backend)) {
+        ggml_backend_cpu_set_abort_callback(
+            impl_->backend, t_cancel ? cancelled : nullptr, const_cast<int*>(t_cancel));
+    }
     enum ggml_status status = need_sched
         ? ggml_backend_sched_graph_compute(impl_->sched, gf)
         : ggml_backend_graph_compute(impl_->backend, gf);
     if (status != GGML_STATUS_SUCCESS) {
-        PK_LOG("Backend::compute: ggml_backend_graph_compute failed (status=%d)",
-               (int)status);
+        if (status != GGML_STATUS_ABORTED) {
+            PK_LOG("Backend::compute: ggml_backend_graph_compute failed (status=%d)",
+                   (int)status);
+        }
         impl_->captures.clear();
         ggml_free(ctx);
+        // Not every caller looks at the result before it reads the output.
+        if (status == GGML_STATUS_ABORTED) throw std::runtime_error("cancelled");
         return false;
     }
 

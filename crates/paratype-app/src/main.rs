@@ -20,7 +20,7 @@ mod theme;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -476,6 +476,7 @@ fn build_ui(app: &Application) {
     });
 
     let preview_busy = Arc::new(AtomicBool::new(false));
+    let preview_cancel = Arc::new(AtomicI32::new(0));
 
     let pill = Rc::new(PillWidgets::build(
         app,
@@ -681,6 +682,8 @@ fn build_ui(app: &Application) {
                         continue;
                     }
                     st.recording = false;
+                    // The words on screen no longer matter; the whole recording does.
+                    preview_cancel.store(1, Ordering::Relaxed);
                     if st.bt_pending_capture {
                         st.bt_pending_capture = false;
                         drop(st);
@@ -851,8 +854,12 @@ fn build_ui(app: &Application) {
                     if let (Some(eng), Some((samples, sr))) = (eng_opt, pcm_pair) {
                         let tx = work_tx.clone();
                         let busy_flag = Arc::clone(&preview_busy);
+                        preview_cancel.store(0, Ordering::Relaxed);
+                        let cancel = Arc::clone(&preview_cancel);
                         thread::spawn(move || {
-                            if let Ok(out) = eng.transcribe_pcm(&samples, sr, lang.as_deref()) {
+                            if let Ok(out) =
+                                eng.transcribe_pcm_preview(&samples, sr, lang.as_deref(), &cancel)
+                            {
                                 if !out.text.trim().is_empty() {
                                     let _ = tx.send(WorkerMsg::LivePreview(out.text));
                                 }

@@ -1,6 +1,7 @@
 #include "transcription_json.hpp"
 #include "model.hpp"
 
+#include <charconv>
 #include <cstdio>
 
 namespace pk {
@@ -39,16 +40,18 @@ void append_json_int(std::string& out, int v) {
     out += buf;
 }
 
-// Append a float to `out` formatted with `fmt` (e.g. "%.3f"). NaN/Inf are
+// Append a float to `out` with `decimals` digits after the point. Not printf: that
+// follows the system locale, and "0,08" (Danish, German, ...) is not JSON. NaN/Inf are
 // emitted as 0 (JSON has no NaN/Inf literal); confidences/times are finite here.
-void append_json_float(std::string& out, const char* fmt, float v) {
-    char buf[32];
+void append_json_float(std::string& out, int decimals, float v) {
+    char buf[64];
     if (!(v == v) || v > 1e30f || v < -1e30f) {  // NaN or huge -> 0
         out += '0';
         return;
     }
-    std::snprintf(buf, sizeof(buf), fmt, v);
-    out += buf;
+    const auto end = std::to_chars(buf, buf + sizeof(buf), (double)v,
+                                   std::chars_format::fixed, decimals);
+    out.append(buf, end.ptr);
 }
 
 // Serialize a pk::Transcription to the C-API JSON document (see the header doc
@@ -63,18 +66,18 @@ std::string transcription_to_json(const Transcription& tr, float frame_sec) {
     // segment gap threshold (NeMo segment_gap_threshold) to the seconds gap
     // between words when forming segments.
     out += ",\"frame_sec\":";
-    append_json_float(out, "%.6f", frame_sec);
+    append_json_float(out, 6, frame_sec);
     out += ",\"words\":[";
     for (size_t i = 0; i < tr.words.size(); ++i) {
         if (i) out += ',';
         out += "{\"w\":";
         append_json_string(out, tr.words[i].text);
         out += ",\"start\":";
-        append_json_float(out, "%.3f", tr.words[i].start);
+        append_json_float(out, 3, tr.words[i].start);
         out += ",\"end\":";
-        append_json_float(out, "%.3f", tr.words[i].end);
+        append_json_float(out, 3, tr.words[i].end);
         out += ",\"conf\":";
-        append_json_float(out, "%.4f", tr.words[i].conf);
+        append_json_float(out, 4, tr.words[i].conf);
         out += '}';
     }
     out += "],\"tokens\":[";
@@ -83,9 +86,9 @@ std::string transcription_to_json(const Transcription& tr, float frame_sec) {
         out += "{\"id\":";
         append_json_int(out, tr.tokens[i].id);
         out += ",\"t\":";
-        append_json_float(out, "%.3f", (float)tr.tokens[i].frame * frame_sec);
+        append_json_float(out, 3, (float)tr.tokens[i].frame * frame_sec);
         out += ",\"conf\":";
-        append_json_float(out, "%.4f", tr.tokens[i].conf);
+        append_json_float(out, 4, tr.tokens[i].conf);
         out += '}';
     }
     out += "]}";
@@ -102,7 +105,7 @@ std::string nbest_transcriptions_to_json(
     out += ",\"score_norm\":";
     out += score_norm ? "true" : "false";
     out += ",\"frame_sec\":";
-    append_json_float(out, "%.6f", frame_sec);
+    append_json_float(out, 6, frame_sec);
     out += ",\"hypotheses\":[";
     for (size_t i = 0; i < hypotheses.size(); ++i) {
         if (i) out += ',';
@@ -110,9 +113,9 @@ std::string nbest_transcriptions_to_json(
         out += "{\"text\":";
         append_json_string(out, hyp.text);
         out += ",\"score\":";
-        append_json_float(out, "%.6f", hyp.score);
+        append_json_float(out, 6, hyp.score);
         out += ",\"normalized_score\":";
-        append_json_float(out, "%.6f", hyp.normalized_score);
+        append_json_float(out, 6, hyp.normalized_score);
         out += ",\"tokens\":[";
         for (size_t j = 0; j < hyp.tokens.size(); ++j) {
             if (j) out += ',';
@@ -122,11 +125,11 @@ std::string nbest_transcriptions_to_json(
             out += ",\"frame\":";
             append_json_int(out, token.frame);
             out += ",\"t\":";
-            append_json_float(out, "%.3f", (float)token.frame * frame_sec);
+            append_json_float(out, 3, (float)token.frame * frame_sec);
             out += ",\"duration_frames\":";
             append_json_int(out, token.duration);
             out += ",\"duration\":";
-            append_json_float(out, "%.3f", (float)token.duration * frame_sec);
+            append_json_float(out, 3, (float)token.duration * frame_sec);
             out += '}';
         }
         out += "]}";

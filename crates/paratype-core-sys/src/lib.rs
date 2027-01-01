@@ -1,6 +1,7 @@
 use std::ffi::{c_char, c_double, c_float, c_int, CStr, CString};
 use std::path::Path;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicI32;
 use std::sync::Mutex;
 
 use serde::Deserialize;
@@ -47,6 +48,14 @@ extern "C" {
         n_samples: c_int,
         sample_rate: c_int,
         lang: *const c_char,
+    ) -> ParatypeResultRaw;
+    fn paratype_core_transcribe_pcm_preview(
+        engine: *mut ParatypeEngineOpaque,
+        samples: *const c_float,
+        n_samples: c_int,
+        sample_rate: c_int,
+        lang: *const c_char,
+        cancel: *const c_int,
     ) -> ParatypeResultRaw;
     fn paratype_core_transcribe_pcm_prompt(
         engine: *mut ParatypeEngineOpaque,
@@ -241,6 +250,37 @@ impl Engine {
         self.transcribe_pcm_with_prompt(samples, sample_rate, lang, None)
     }
 
+    /// Text to show while someone is still speaking. Setting `cancel` to non-zero stops
+    /// it, so the real transcription gets the model at once.
+    pub fn transcribe_pcm_preview(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        lang: Option<&str>,
+        cancel: &AtomicI32,
+    ) -> Result<TranscribeOutput, CoreError> {
+        if samples.is_empty() {
+            return Err(CoreError::EmptyAudio);
+        }
+        let c_lang = match lang {
+            Some(l) if !l.trim().is_empty() => Some(CString::new(l.trim())?),
+            _ => None,
+        };
+        let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
+        // SAFETY: every pointer outlives the call; C++ only reads `cancel`, atomically.
+        let mut raw = unsafe {
+            paratype_core_transcribe_pcm_preview(
+                guard.0.as_ptr(),
+                samples.as_ptr(),
+                c_int::try_from(samples.len()).unwrap_or(c_int::MAX),
+                c_int::try_from(sample_rate).unwrap_or(16_000),
+                c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                cancel.as_ptr(),
+            )
+        };
+        extract_result(&mut raw)
+    }
+
     pub fn transcribe_pcm_with_prompt(
         &self,
         samples: &[f32],
@@ -331,19 +371,21 @@ impl Engine {
                 prompt_ptr,
             )
         };
-        if raw.code == 0 {
-            let out = extract_result(&mut raw)?;
-            if let Ok(parsed) = serde_json::from_str::<NBestPayload>(&out.text) {
-                let hypotheses = deduplicate_hypotheses(parsed.hypotheses);
-                if !hypotheses.is_empty() {
-                    return Ok(NBestOutput {
-                        hypotheses,
-                        transcribe_ms: out.transcribe_ms,
-                    });
+        let first_ms = raw.transcribe_ms;
+        match extract_result(&mut raw) {
+            Ok(out) => match serde_json::from_str::<NBestPayload>(&out.text) {
+                Ok(parsed) => {
+                    let hypotheses = deduplicate_hypotheses(parsed.hypotheses);
+                    if !hypotheses.is_empty() {
+                        return Ok(NBestOutput {
+                            hypotheses,
+                            transcribe_ms: out.transcribe_ms,
+                        });
+                    }
                 }
-            }
-        } else {
-            unsafe { paratype_core_free_result(&mut raw) };
+                Err(err) => eprintln!("[paratype] n-best unreadable, transcribing again: {err}"),
+            },
+            Err(err) => eprintln!("[paratype] n-best failed, transcribing again: {err}"),
         }
 
         // Fall back transparently to greedy 1-best if beam search failed or produced invalid JSON.
@@ -368,7 +410,7 @@ impl Engine {
         };
         Ok(NBestOutput {
             hypotheses: hyps,
-            transcribe_ms: out.transcribe_ms,
+            transcribe_ms: first_ms + out.transcribe_ms,
         })
     }
 

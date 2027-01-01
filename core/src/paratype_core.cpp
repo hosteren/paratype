@@ -1,5 +1,6 @@
 #include "paratype_core.h"
 #include "parakeet_capi.h"
+#include "backend.hpp"
 #include "audio_io.hpp"
 #include "bonsai.h"
 #include "whisper.h"
@@ -432,6 +433,19 @@ paratype_result_t paratype_core_transcribe_pcm(paratype_engine_t* engine,
                                                const char* lang) {
     return paratype_core_transcribe_pcm_prompt(
         engine, samples, n_samples, sample_rate, lang, nullptr);
+}
+
+paratype_result_t paratype_core_transcribe_pcm_preview(paratype_engine_t* engine,
+                                                       const float* samples,
+                                                       int n_samples,
+                                                       int sample_rate,
+                                                       const char* lang,
+                                                       const int* cancel) {
+    if (cancel && __atomic_load_n(cancel, __ATOMIC_RELAXED) != 0) {
+        return paratype_result_t{nullptr, dup_cstr("cancelled"), 0.0, 4};
+    }
+    const pk::CancelScope scope(cancel);
+    return paratype_core_transcribe_pcm(engine, samples, n_samples, sample_rate, lang);
 }
 
 paratype_result_t paratype_core_transcribe_pcm_nbest_prompt_json(paratype_engine_t* engine,

@@ -36,6 +36,16 @@ class ModelLoader;
 // AFTER alloc (via `ggml_backend_tensor_set`), never inline in the build
 // lambda. The build lambda registers each host-backed input by calling
 // `pk::add_graph_input(...)`; Backend defers the copy until after alloc.
+// While one of these is alive, a CPU graph run started by this thread stops early, by
+// throwing, once `*cancel` is non-zero. Other threads' runs are not affected.
+class CancelScope {
+public:
+    explicit CancelScope(const int* cancel);
+    ~CancelScope();
+    CancelScope(const CancelScope&) = delete;
+    CancelScope& operator=(const CancelScope&) = delete;
+};
+
 class Backend {
 public:
     // Construct a CPU backend with `n_threads` worker threads (<=0 -> 1). The

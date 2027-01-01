@@ -700,6 +700,7 @@ pub(crate) fn run_pipeline(
     recording: Option<PathBuf>,
     tx: mpsc::Sender<WorkerMsg>,
 ) {
+    let asked = Instant::now();
     // Both may still be loading after a rest; the recording is safe meanwhile.
     let engine = engine.map(|e| e.get()).transpose();
     let heard = engine.and_then(|e| recognise(&cfg, e.as_deref(), &samples, sample_rate));
@@ -718,8 +719,9 @@ pub(crate) fn run_pipeline(
         .unwrap_or_default();
 
     eprintln!(
-        "[paratype] stt={:.1}ms hyps={} text={}",
+        "[paratype] stt={:.1}ms wait={:.1}ms hyps={} text={}",
         stt_ms,
+        (asked.elapsed().as_secs_f64() * 1000.0 - stt_ms).max(0.0),
         hypotheses.len(),
         log_text(&raw_asr)
     );

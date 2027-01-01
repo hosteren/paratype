@@ -5,6 +5,12 @@ and command output may change between minor versions.
 
 ## Unreleased
 
+- **Faster dictation where numbers use a decimal comma** (Danish, German, French and more):
+  Parakeet models transcribed every recording twice there, because the first result
+  could not be read. The spare guesses used to correct words now work there too.
+- Letting go of the key stops the live preview at once, so it no longer delays the final text
+  (Parakeet models on the processor).
+- The log shows `wait=` next to `stt=`: time spent before and around the transcription itself.
 - **A profile for each language:** a speech profile can use a local model or a server, with its own
   language. Switch by clicking its name on the bar, or with `paratype profile next`. A switch
   while you are talking waits until you stop.
