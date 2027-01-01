@@ -8,6 +8,7 @@ mod history_page;
 mod local_api;
 mod look_page;
 mod maker;
+mod mcp;
 mod media;
 mod meeting;
 mod onboarding;
@@ -275,6 +276,7 @@ fn main() {
         Some("repaste") => std::process::exit(commands::repaste()),
         Some("rewrite") => std::process::exit(commands::rewrite(&args[2..])),
         Some("meet") => std::process::exit(commands::meet(&args[2..])),
+        Some("mcp") => std::process::exit(mcp::run_stdio()),
         Some("profile") => std::process::exit(commands::profile(&args[2..])),
         Some("transcribe") => std::process::exit(commands::transcribe(&args[2..])),
         Some("score") => std::process::exit(score::score(&args[2..])),
