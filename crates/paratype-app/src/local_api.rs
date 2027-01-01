@@ -1,15 +1,20 @@
 //! Opt-in loopback-only HTTP/1.1 API (`127.0.0.1`) reusing the warm daemon model.
 //!
 //! Hardcodes `Ipv4Addr::LOCALHOST` so non-loopback binds are unrepresentable.
-//! Refuses to proxy to remote STT profiles unless `allow_remote = true`, and
-//! refuses `/v1/history` unless `save_history = true`.
+//! Auto-generates a 32-byte random bearer token when none is configured and
+//! writes an owner-only (`0o600`) discovery file at `local-api.json` (removed
+//! on clean shutdown). Also exposes `/v1/streams` for live 16 kHz mono PCM input.
 
+use std::collections::HashMap;
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -20,6 +25,9 @@ use crate::recordings;
 pub const DEFAULT_LOCAL_API_PORT: u16 = 47_733;
 const MAX_BODY_BYTES: usize = 25 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_STREAMS: usize = 8;
+const MAX_STREAM_SAMPLES: usize = 16_000 * 300;
+const STREAM_IDLE_SECS: u64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -30,7 +38,7 @@ pub struct LocalApiConfig {
     pub token: String,
     /// Optional env var holding bearer token (wins over `token`).
     pub token_env: String,
-    /// When false, `/v1/audio/transcriptions` refuses remote API profiles with 403.
+    /// When false, transcription & stream endpoints refuse remote API profiles with 403.
     pub allow_remote: bool,
 }
 
@@ -59,6 +67,38 @@ impl LocalApiConfig {
     }
 }
 
+pub fn discovery_path() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from(".local/share"))
+        .join("paratype/local-api.json")
+}
+
+pub fn generate_random_token(n_bytes: usize) -> String {
+    let mut bytes = vec![0u8; n_bytes];
+    let filled = fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok();
+    if !filled {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let mut x =
+            (nanos as u64) ^ (std::process::id() as u64).rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
+        for b in &mut bytes {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = (x & 0xff) as u8;
+        }
+    }
+    let mut out = String::with_capacity(n_bytes * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 pub struct HealthSnapshot {
     pub profile: String,
     pub model_loaded: bool,
@@ -67,20 +107,61 @@ pub struct HealthSnapshot {
     pub is_remote_profile: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct StreamChunkOutcome {
+    pub partial: String,
+    pub finalized: String,
+    pub eou: bool,
+}
+
+/// Optional incremental streaming session (backed by native Parakeet streaming when supported).
+pub trait LiveStreamSession: Send {
+    fn feed(&mut self, samples: &[f32], sample_rate: u32) -> Result<StreamChunkOutcome, String>;
+    fn finalize(self: Box<Self>) -> Result<String, String>;
+}
+
 pub type TranscribeFn =
     Arc<dyn Fn(&[f32], u32, Option<&str>) -> Result<String, String> + Send + Sync>;
+pub type StreamFactoryFn =
+    Arc<dyn Fn(Option<&str>) -> Option<Box<dyn LiveStreamSession>> + Send + Sync>;
 
 pub struct ApiBackend {
     pub cfg: LocalApiConfig,
     pub health: Arc<dyn Fn() -> HealthSnapshot + Send + Sync>,
     pub transcribe: TranscribeFn,
-    pub history_path: std::path::PathBuf,
+    pub stream_factory: Option<StreamFactoryFn>,
+    pub history_path: PathBuf,
+    pub discovery_path: Option<PathBuf>,
+}
+
+struct StreamEntry {
+    token: String,
+    language: Option<String>,
+    samples: Vec<f32>,
+    last_text: String,
+    live: Option<Box<dyn LiveStreamSession>>,
+    last_touch: Instant,
+}
+
+#[derive(Default)]
+struct StreamStore {
+    sessions: HashMap<String, StreamEntry>,
+}
+
+impl StreamStore {
+    fn prune_expired(&mut self) {
+        let limit = Duration::from_secs(STREAM_IDLE_SECS);
+        self.sessions
+            .retain(|_, entry| entry.last_touch.elapsed() < limit);
+    }
 }
 
 pub struct LocalApiHandle {
     stop: Arc<AtomicBool>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub addr: SocketAddr,
+    discovery: Option<PathBuf>,
+    pid: u32,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -90,7 +171,57 @@ impl Drop for LocalApiHandle {
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
+        if let Some(path) = &self.discovery {
+            // Only remove the file if it still points to our own process.
+            let ours = fs::read(path)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+                .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
+                .is_some_and(|p| p == u64::from(self.pid));
+            if ours {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
+}
+
+fn write_discovery_file(path: &Path, port: u16, token: &str, pid: u32) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    let payload = json!({
+        "apiVersion": 1,
+        "host": "127.0.0.1",
+        "port": port,
+        "token": token,
+        "pid": pid,
+    });
+    let bytes = serde_json::to_vec_pretty(&payload).map_err(std::io::Error::other)?;
+    let temp = path.with_extension(format!("json.tmp-{pid}"));
+    let res = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temp)
+        .and_then(|mut f| {
+            f.write_all(&bytes)?;
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(&temp, path));
+    if res.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    res
+}
+
+struct RunningState {
+    backend: ApiBackend,
+    token: String,
+    streams: Mutex<StreamStore>,
 }
 
 pub fn spawn_local_api(backend: ApiBackend) -> Result<LocalApiHandle, String> {
@@ -101,18 +232,35 @@ pub fn spawn_local_api(backend: ApiBackend) -> Result<LocalApiHandle, String> {
         .set_nonblocking(true)
         .map_err(|e| format!("local_api nonblocking: {e}"))?;
 
+    let pid = std::process::id();
+    let effective_token = backend
+        .cfg
+        .resolved_token()
+        .unwrap_or_else(|| generate_random_token(32));
+
+    let discovery = backend.discovery_path.clone();
+    if let Some(path) = &discovery {
+        if let Err(err) = write_discovery_file(path, bound_addr.port(), &effective_token, pid) {
+            eprintln!("[paratype] local_api discovery write failed: {err}");
+        }
+    }
+
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);
-    let backend = Arc::new(backend);
+    let shared = Arc::new(RunningState {
+        backend,
+        token: effective_token,
+        streams: Mutex::new(StreamStore::default()),
+    });
     eprintln!("[paratype] local_api listening on http://{bound_addr}");
 
     let handle = thread::spawn(move || {
         while !stop_flag.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    let b = Arc::clone(&backend);
+                    let s = Arc::clone(&shared);
                     thread::spawn(move || {
-                        let _ = handle_connection(stream, &b);
+                        let _ = handle_connection(stream, &s);
                     });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -126,6 +274,8 @@ pub fn spawn_local_api(backend: ApiBackend) -> Result<LocalApiHandle, String> {
     Ok(LocalApiHandle {
         stop,
         addr: bound_addr,
+        discovery,
+        pid,
         thread: Some(handle),
     })
 }
@@ -144,10 +294,7 @@ fn ct_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-fn check_auth(cfg: &LocalApiConfig, auth_header: Option<&str>) -> bool {
-    let Some(expected) = cfg.resolved_token() else {
-        return true;
-    };
+fn check_auth(expected: &str, auth_header: Option<&str>) -> bool {
     let Some(header) = auth_header else {
         return false;
     };
@@ -157,10 +304,42 @@ fn check_auth(cfg: &LocalApiConfig, auth_header: Option<&str>) -> bool {
     else {
         return false;
     };
-    ct_eq(token.trim(), &expected)
+    ct_eq(token.trim(), expected)
 }
 
-fn handle_connection(mut stream: TcpStream, backend: &ApiBackend) -> std::io::Result<()> {
+fn decode_pcm(bytes: &[u8], format: &str) -> Result<Vec<f32>, &'static str> {
+    if format.eq_ignore_ascii_case("i16") {
+        if !bytes.len().is_multiple_of(2) {
+            return Err("i16 PCM body length must be a multiple of 2");
+        }
+        Ok(bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| f32::from(i16::from_le_bytes(b)) / 32_768.0)
+            .collect())
+    } else {
+        if !bytes.len().is_multiple_of(4) {
+            return Err("f32 PCM body length must be a multiple of 4");
+        }
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| {
+                let v = f32::from_le_bytes(b);
+                if v.is_finite() {
+                    v.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect())
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Result<()> {
+    let backend = &state.backend;
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
 
@@ -198,6 +377,7 @@ fn handle_connection(mut stream: TcpStream, backend: &ApiBackend) -> std::io::Re
     let mut content_length = 0usize;
     let mut content_type = String::new();
     let mut auth_header: Option<String> = None;
+    let mut stream_token_header: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
@@ -218,6 +398,7 @@ fn handle_connection(mut stream: TcpStream, backend: &ApiBackend) -> std::io::Re
                 }
                 "content-type" => content_type = val.to_string(),
                 "authorization" => auth_header = Some(val.to_string()),
+                "x-paratype-stream-token" => stream_token_header = Some(val.to_string()),
                 _ => {}
             }
         }
@@ -232,7 +413,7 @@ fn handle_connection(mut stream: TcpStream, backend: &ApiBackend) -> std::io::Re
         );
     }
 
-    if !check_auth(&backend.cfg, auth_header.as_deref()) {
+    if !check_auth(&state.token, auth_header.as_deref()) {
         return write_json(
             &mut stream,
             401,
@@ -291,6 +472,246 @@ fn handle_connection(mut stream: TcpStream, backend: &ApiBackend) -> std::io::Re
                 "OK",
                 &serde_json::to_value(&hits).unwrap_or_else(|_| json!([])),
             )
+        }
+        ("POST", "/v1/streams") => {
+            let snap = (backend.health)();
+            if snap.is_remote_profile && !backend.cfg.allow_remote {
+                return write_json(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    &json!({ "error": "active profile is remote; enable local_api.allow_remote to proxy" }),
+                );
+            }
+            let lang = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| {
+                    v.get("language")
+                        .and_then(|l| l.as_str())
+                        .map(|s| s.trim().to_string())
+                })
+                .filter(|s| !s.is_empty());
+
+            let mut store = state
+                .streams
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            store.prune_expired();
+            if store.sessions.len() >= MAX_STREAMS {
+                return write_json(
+                    &mut stream,
+                    429,
+                    "Too Many Requests",
+                    &json!({ "error": "too many active streams" }),
+                );
+            }
+            let id = generate_random_token(12);
+            let stream_token = generate_random_token(16);
+            let live = backend
+                .stream_factory
+                .as_ref()
+                .and_then(|f| f(lang.as_deref()));
+            store.sessions.insert(
+                id.clone(),
+                StreamEntry {
+                    token: stream_token.clone(),
+                    language: lang,
+                    samples: Vec::new(),
+                    last_text: String::new(),
+                    live,
+                    last_touch: Instant::now(),
+                },
+            );
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &json!({ "id": id, "stream_token": stream_token }),
+            )
+        }
+        ("POST", p) if p.starts_with("/v1/streams/") && p.ends_with("/audio") => {
+            let snap = (backend.health)();
+            if snap.is_remote_profile && !backend.cfg.allow_remote {
+                return write_json(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    &json!({ "error": "active profile is remote; enable local_api.allow_remote to proxy" }),
+                );
+            }
+            let id = &p["/v1/streams/".len()..p.len() - "/audio".len()];
+            let format = query_param(query, "format").unwrap_or_else(|| "f32".to_string());
+            let pcm = match decode_pcm(&body, &format) {
+                Ok(v) => v,
+                Err(msg) => {
+                    return write_json(&mut stream, 400, "Bad Request", &json!({ "error": msg }));
+                }
+            };
+            let mut store = state
+                .streams
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            store.prune_expired();
+            let Some(entry) = store.sessions.get_mut(id) else {
+                return write_json(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    &json!({ "error": "unknown stream id" }),
+                );
+            };
+            let provided = stream_token_header.as_deref().unwrap_or_default();
+            if !ct_eq(provided, &entry.token) {
+                return write_json(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    &json!({ "error": "invalid X-Paratype-Stream-Token" }),
+                );
+            }
+            if entry.samples.len() + pcm.len() > MAX_STREAM_SAMPLES {
+                return write_json(
+                    &mut stream,
+                    413,
+                    "Payload Too Large",
+                    &json!({ "error": "stream exceeded 5 minute limit" }),
+                );
+            }
+            entry.last_touch = Instant::now();
+            if let Some(live) = entry.live.as_mut() {
+                match live.feed(&pcm, 16_000) {
+                    Ok(out) => {
+                        if !out.partial.is_empty() {
+                            entry.last_text = out.partial.clone();
+                        } else if !out.finalized.is_empty() {
+                            entry.last_text.push_str(&out.finalized);
+                        }
+                        return write_json(
+                            &mut stream,
+                            200,
+                            "OK",
+                            &json!({
+                                "partial": out.partial,
+                                "finalized": out.finalized,
+                                "eou": out.eou,
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        return write_json(
+                            &mut stream,
+                            500,
+                            "Internal Server Error",
+                            &json!({ "error": err }),
+                        );
+                    }
+                }
+            }
+            entry.samples.extend_from_slice(&pcm);
+            let samples_copy = entry.samples.clone();
+            let lang_copy = entry.language.clone();
+            drop(store);
+            let text = match (backend.transcribe)(&samples_copy, 16_000, lang_copy.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    return write_json(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        &json!({ "error": err }),
+                    );
+                }
+            };
+            if let Ok(mut store) = state.streams.lock() {
+                if let Some(e) = store.sessions.get_mut(id) {
+                    e.last_text = text.clone();
+                }
+            }
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &json!({ "partial": text, "finalized": "", "eou": false }),
+            )
+        }
+        ("POST", p) if p.starts_with("/v1/streams/") && p.ends_with("/finish") => {
+            let id = &p["/v1/streams/".len()..p.len() - "/finish".len()];
+            let entry = {
+                let mut store = state
+                    .streams
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                store.prune_expired();
+                let Some(existing) = store.sessions.get(id) else {
+                    return write_json(
+                        &mut stream,
+                        404,
+                        "Not Found",
+                        &json!({ "error": "unknown stream id" }),
+                    );
+                };
+                let provided = stream_token_header.as_deref().unwrap_or_default();
+                if !ct_eq(provided, &existing.token) {
+                    return write_json(
+                        &mut stream,
+                        403,
+                        "Forbidden",
+                        &json!({ "error": "invalid X-Paratype-Stream-Token" }),
+                    );
+                }
+                store.sessions.remove(id).unwrap()
+            };
+            let result = if let Some(live) = entry.live {
+                live.finalize().map(|tail| {
+                    let mut full = entry.last_text;
+                    if !tail.trim().is_empty() {
+                        if !full.is_empty() && !full.ends_with(' ') {
+                            full.push(' ');
+                        }
+                        full.push_str(tail.trim());
+                    }
+                    full
+                })
+            } else if entry.samples.is_empty() {
+                Ok(entry.last_text)
+            } else {
+                (backend.transcribe)(&entry.samples, 16_000, entry.language.as_deref())
+            };
+            match result {
+                Ok(text) => write_json(&mut stream, 200, "OK", &json!({ "text": text })),
+                Err(err) => write_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &json!({ "error": err }),
+                ),
+            }
+        }
+        ("DELETE", p) if p.starts_with("/v1/streams/") => {
+            let id = &p["/v1/streams/".len()..];
+            let mut store = state
+                .streams
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(existing) = store.sessions.get(id) else {
+                return write_json(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    &json!({ "error": "unknown stream id" }),
+                );
+            };
+            let provided = stream_token_header.as_deref().unwrap_or_default();
+            if !ct_eq(provided, &existing.token) {
+                return write_json(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    &json!({ "error": "invalid X-Paratype-Stream-Token" }),
+                );
+            }
+            store.sessions.remove(id);
+            write_json(&mut stream, 200, "OK", &json!({ "deleted": true }))
         }
         ("POST", "/v1/audio/transcriptions") => {
             let snap = (backend.health)();
@@ -471,6 +892,7 @@ fn parse_disposition_name(headers: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn raw_http(addr: SocketAddr, req: &[u8]) -> String {
         let mut sock = TcpStream::connect(addr).unwrap();
@@ -481,7 +903,12 @@ mod tests {
         resp
     }
 
-    fn backend(cfg: LocalApiConfig, history_enabled: bool, is_remote: bool) -> ApiBackend {
+    fn backend(
+        cfg: LocalApiConfig,
+        history_enabled: bool,
+        is_remote: bool,
+        disc: Option<PathBuf>,
+    ) -> ApiBackend {
         ApiBackend {
             cfg,
             health: Arc::new(move || HealthSnapshot {
@@ -499,11 +926,18 @@ mod tests {
                     lang.unwrap_or("auto")
                 ))
             }),
+            stream_factory: None,
             history_path: std::env::temp_dir().join(format!(
                 "paratype-api-hist-none-{}.jsonl",
                 std::process::id()
             )),
+            discovery_path: disc,
         }
+    }
+
+    fn json_body(resp: &str) -> serde_json::Value {
+        let (_, body) = resp.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str(body).unwrap()
     }
 
     #[test]
@@ -515,7 +949,7 @@ mod tests {
             token_env: String::new(),
             allow_remote: false,
         };
-        let srv = spawn_local_api(backend(cfg, false, false)).unwrap();
+        let srv = spawn_local_api(backend(cfg, false, false, None)).unwrap();
 
         let unauth = raw_http(
             srv.addr,
@@ -538,6 +972,84 @@ mod tests {
     }
 
     #[test]
+    fn discovery_file_auto_token_and_streams_roundtrip() {
+        let disc_dir = std::env::temp_dir().join(format!("paratype-disc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&disc_dir);
+        let disc = disc_dir.join("local-api.json");
+
+        let srv = spawn_local_api(backend(
+            LocalApiConfig {
+                enabled: true,
+                port: 0,
+                ..LocalApiConfig::default()
+            },
+            false,
+            false,
+            Some(disc.clone()),
+        ))
+        .unwrap();
+
+        assert_eq!(
+            fs::metadata(&disc).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let meta: serde_json::Value = serde_json::from_slice(&fs::read(&disc).unwrap()).unwrap();
+        let token = meta["token"].as_str().unwrap().to_string();
+        assert!(token.len() >= 64);
+
+        // Create stream
+        let create_req = format!(
+            "POST /v1/streams HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n{{\"language\":\"da\"}}"
+        );
+        let created = raw_http(srv.addr, create_req.as_bytes());
+        assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+        let cv = json_body(&created);
+        let sid = cv["id"].as_str().unwrap();
+        let stoken = cv["stream_token"].as_str().unwrap();
+
+        // Wrong stream token -> 403
+        let bad_feed = format!(
+            "POST /v1/streams/{sid}/audio HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Paratype-Stream-Token: wrong\r\nContent-Length: 8\r\n\r\n\0\0\0\0\0\0\0\0"
+        );
+        assert!(raw_http(srv.addr, bad_feed.as_bytes()).starts_with("HTTP/1.1 403"));
+
+        // Feed 2 f32 samples then 2 i16 samples
+        let mut feed_f32 = format!(
+            "POST /v1/streams/{sid}/audio?format=f32 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Paratype-Stream-Token: {stoken}\r\nContent-Length: 8\r\n\r\n"
+        )
+        .into_bytes();
+        feed_f32.extend_from_slice(&0.25f32.to_le_bytes());
+        feed_f32.extend_from_slice(&(-0.25f32).to_le_bytes());
+        let r1 = raw_http(srv.addr, &feed_f32);
+        assert!(r1.starts_with("HTTP/1.1 200"), "{r1}");
+        assert!(r1.contains("ok:2:16000:da"), "{r1}");
+
+        let mut feed_i16 = format!(
+            "POST /v1/streams/{sid}/audio?format=i16 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Paratype-Stream-Token: {stoken}\r\nContent-Length: 4\r\n\r\n"
+        )
+        .into_bytes();
+        feed_i16.extend_from_slice(&1000i16.to_le_bytes());
+        feed_i16.extend_from_slice(&(-1000i16).to_le_bytes());
+        let r2 = raw_http(srv.addr, &feed_i16);
+        assert!(r2.contains("ok:4:16000:da"), "{r2}");
+
+        // Finish returns final text and deletes session
+        let fin_req = format!(
+            "POST /v1/streams/{sid}/finish HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Paratype-Stream-Token: {stoken}\r\nContent-Length: 0\r\n\r\n"
+        );
+        let fin = raw_http(srv.addr, fin_req.as_bytes());
+        assert!(fin.starts_with("HTTP/1.1 200"), "{fin}");
+        assert!(fin.contains("ok:4:16000:da"), "{fin}");
+        assert!(raw_http(srv.addr, fin_req.as_bytes()).starts_with("HTTP/1.1 404"));
+
+        let addr = srv.addr;
+        let _ = addr;
+        drop(srv);
+        assert!(!disc.exists(), "discovery file must be cleaned up on drop");
+        let _ = fs::remove_dir_all(&disc_dir);
+    }
+
+    #[test]
     fn transcribes_multipart_wav_and_blocks_unapproved_remote() {
         let wav = paratype_inject::encode_wav_pcm16(&[0.0, 0.25, -0.25, 0.1], 16_000);
         let boundary = "----ptbound";
@@ -555,23 +1067,24 @@ mod tests {
         body.extend_from_slice(&wav);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
-        let mut req = format!(
-            "POST /v1/audio/transcriptions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        )
-        .into_bytes();
-        req.extend_from_slice(&body);
-
         let local_srv = spawn_local_api(backend(
             LocalApiConfig {
                 enabled: true,
                 port: 0,
+                token: "t".to_string(),
                 ..LocalApiConfig::default()
             },
             false,
             false,
+            None,
         ))
         .unwrap();
+        let mut req = format!(
+            "POST /v1/audio/transcriptions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer t\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(&body);
         let resp = raw_http(local_srv.addr, &req);
         assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
         assert!(resp.contains("\"ok:4:16000:en\""), "{resp}");
@@ -580,11 +1093,13 @@ mod tests {
             LocalApiConfig {
                 enabled: true,
                 port: 0,
+                token: "t".to_string(),
                 allow_remote: false,
                 ..LocalApiConfig::default()
             },
             false,
             true,
+            None,
         ))
         .unwrap();
         let blocked = raw_http(remote_srv.addr, &req);

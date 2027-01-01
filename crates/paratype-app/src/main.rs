@@ -631,7 +631,9 @@ fn build_ui(app: &Application) {
                 let (hyps, _) = recognise(&cfg_snap, eng.as_deref(), samples, rate)?;
                 Ok(hyps.into_iter().next().unwrap_or_default())
             }),
+            stream_factory: None,
             history_path: history::path(),
+            discovery_path: Some(local_api::discovery_path()),
         };
         match local_api::spawn_local_api(backend) {
             Ok(h) => Some(h),
