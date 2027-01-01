@@ -143,6 +143,7 @@ pub struct AppConfig {
     /// Keep audio and transcripts locally for debugging. Off unless asked for.
     pub save_recordings: bool,
     pub hotkey: HotkeyBinding,
+    pub rewrite_hotkey: HotkeyBinding,
     pub flow: FlowConfig,
     /// Optional post-cleanup round-trip verifier (`off` | `diff` | `restt`).
     pub flow_verify: FlowVerifyMode,
@@ -177,6 +178,18 @@ fn default_flow_model_path() -> String {
         .join("paratype/models/Qwen3.5-4B-Q4_K_M.gguf")
         .to_string_lossy()
         .into_owned()
+}
+
+fn default_rewrite_hotkey() -> HotkeyBinding {
+    HotkeyBinding {
+        keys: vec![
+            "KEY_LEFTALT".to_string(),
+            "KEY_LEFTSHIFT".to_string(),
+            "KEY_LEFTMETA".to_string(),
+        ],
+        mode: paratype_hotkey::HotkeyMode::Hold,
+        tap_threshold_ms: 350,
+    }
 }
 
 impl Default for AppConfig {
@@ -217,6 +230,7 @@ impl Default for AppConfig {
             append_trailing_space: false,
             save_recordings: false,
             hotkey: HotkeyBinding::default(),
+            rewrite_hotkey: default_rewrite_hotkey(),
             flow: FlowConfig::default(),
             flow_verify: FlowVerifyMode::Off,
             app_context_enabled: false,

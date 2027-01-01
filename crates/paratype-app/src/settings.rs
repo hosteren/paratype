@@ -875,6 +875,7 @@ pub(crate) fn resting_state(cfg: AppConfig) -> RuntimeState {
         last_final_text: String::new(),
         last_recording: None,
         pending_window: None,
+        active_rewrite_selection: None,
         next_profile: None,
     }
 }

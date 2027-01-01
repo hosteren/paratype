@@ -21,11 +21,34 @@ pub struct CommandOutcome {
 
 /// Reads the primary selection without touching the clipboard.
 pub fn read_primary_selection() -> Result<String, InjectError> {
+    read_selection(false)
+}
+
+/// Reads the primary selection, optionally falling back to the standard clipboard
+/// when explicitly requested (e.g. via CLI `--from-clipboard`).
+pub fn read_selection(allow_clipboard_fallback: bool) -> Result<String, InjectError> {
     let doc = diagnose_inject();
-    let raw = read_primary_raw(&doc)?;
+    let raw = match read_primary_raw(&doc) {
+        Ok(bytes) => bytes,
+        Err(err) if allow_clipboard_fallback => read_clipboard_raw(&doc).map_err(|_| err)?,
+        Err(err) => return Err(err),
+    };
     let text = String::from_utf8(raw)
         .map_err(|_| InjectError::Server("the primary selection is not UTF-8 text".to_string()))?;
     validate_selection(&text)
+}
+
+fn read_clipboard_raw(doc: &InjectDoctorReport) -> Result<Vec<u8>, InjectError> {
+    let x11 = doc.display_server == DisplayServer::X11;
+    if !x11 && doc.has_wl_paste {
+        return read_stdout("wl-paste", &["-n"])
+            .map_err(|_| InjectError::Server("the clipboard is not available".to_string()));
+    }
+    if doc.has_xsel {
+        return read_stdout("xsel", &["-ob"])
+            .map_err(|_| InjectError::Server("the clipboard is not available".to_string()));
+    }
+    Err(InjectError::NoBackendAvailable)
 }
 
 fn read_primary_raw(doc: &InjectDoctorReport) -> Result<Vec<u8>, InjectError> {
@@ -43,7 +66,7 @@ fn read_primary_raw(doc: &InjectDoctorReport) -> Result<Vec<u8>, InjectError> {
     Err(InjectError::NoBackendAvailable)
 }
 
-fn validate_selection(text: &str) -> Result<String, InjectError> {
+pub fn validate_selection(text: &str) -> Result<String, InjectError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(InjectError::Server("no text is selected".to_string()));
@@ -57,13 +80,23 @@ fn validate_selection(text: &str) -> Result<String, InjectError> {
     Ok(trimmed.to_string())
 }
 
-fn prompt_pack(command: &str) -> FlowPromptPack {
+pub fn rewrite_prompt_pack(command: &str) -> FlowPromptPack {
     FlowPromptPack {
         system: format!(
             "You edit the selected text according to the command. Reply with only the edited text, no quotes or explanation.\nCommand: {command}"
         ),
         examples: Vec::new(),
     }
+}
+
+pub fn finalize_rewrite(raw: &str) -> Result<String, InjectError> {
+    let text = strip_thinking_blocks(raw).trim().to_string();
+    if text.is_empty() {
+        return Err(InjectError::Server(
+            "the model returned no text".to_string(),
+        ));
+    }
+    Ok(text)
 }
 
 /// Sends the selection and command through the configured Flow HTTP backend
@@ -80,14 +113,9 @@ pub fn transform_selection(
     }
     let max_tokens = compute_flow_max_tokens(cfg, &selection);
     let t0 = Instant::now();
-    let raw = cloud::chat(cfg, &prompt_pack(command), &selection, max_tokens)?;
+    let raw = cloud::chat(cfg, &rewrite_prompt_pack(command), &selection, max_tokens)?;
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let text = strip_thinking_blocks(&raw).trim().to_string();
-    if text.is_empty() {
-        return Err(InjectError::Server(
-            "the model returned no text".to_string(),
-        ));
-    }
+    let text = finalize_rewrite(&raw)?;
     Ok(CommandOutcome { text, elapsed_ms })
 }
 

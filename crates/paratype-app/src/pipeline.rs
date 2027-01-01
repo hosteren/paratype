@@ -2,6 +2,11 @@
 
 use super::*;
 
+pub(crate) enum JobKind {
+    Dictate,
+    Rewrite { selection: String },
+}
+
 /// One recording on its way to text.
 pub(crate) struct Job {
     pub(crate) cfg: AppConfig,
@@ -11,6 +16,7 @@ pub(crate) struct Job {
     pub(crate) sample_rate: u32,
     pub(crate) recording: Option<PathBuf>,
     pub(crate) active_window: Option<ActiveWindow>,
+    pub(crate) kind: JobKind,
 }
 
 /// Runs jobs one at a time in the order given. Parallel pipelines could paste out
@@ -735,6 +741,7 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
         sample_rate,
         recording,
         active_window,
+        kind,
     } = job;
     let asked = Instant::now();
     let prev_model_path = cfg.model_path.clone();
@@ -809,6 +816,47 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
         .copied()
         .unwrap_or(raw_asr.as_str())
         .to_string();
+
+    if let JobKind::Rewrite { selection } = kind {
+        let instruction = alias_fallback.trim();
+        let rewrite_res =
+            rewrite_selection_text(&cfg, flow_engine.as_ref(), &selection, instruction);
+        match rewrite_res {
+            Ok((rewritten, flow_ms)) => {
+                if let Some(wav) = &recording {
+                    recordings::update(wav, |note| note.typed = rewritten.clone());
+                }
+                match inject_text_with_options(&rewritten, cfg.preserve_clipboard, true) {
+                    Ok(backend) => {
+                        eprintln!(
+                            "[paratype] rewrite ok backend={backend} stt={:.1}ms flow={:.1}ms chars={}",
+                            stt_ms,
+                            flow_ms,
+                            rewritten.chars().count()
+                        );
+                        let _ = tx.send(WorkerMsg::Finished {
+                            raw_asr,
+                            text: rewritten,
+                            stt_ms,
+                            flow_ms,
+                            backend: backend.to_string(),
+                            problem: None,
+                            original_selection: Some(selection),
+                        });
+                    }
+                    Err(err) => {
+                        eprintln!("[paratype] rewrite inject failed: {err}");
+                        let _ = tx.send(WorkerMsg::Failed(err.to_string()));
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("[paratype] rewrite failed (selection preserved): {err}");
+                let _ = tx.send(WorkerMsg::Failed(format!("Rewrite failed: {err}")));
+            }
+        }
+        return;
+    }
 
     let mut problem = None;
     let (cleaned_text, flow_ms) = if cfg.flow.mode == CleanupMode::Off {
@@ -929,6 +977,7 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
                 flow_ms,
                 backend: backend.to_string(),
                 problem,
+                original_selection: None,
             });
         }
         Err(err) => {
@@ -974,6 +1023,55 @@ pub(crate) fn write_debug_wav(samples: &[f32], sample_rate: u32) {
         Ok(()) => eprintln!("[paratype] wrote {}", path.display()),
         Err(err) => eprintln!("[paratype] debug wav write failed: {err}"),
     }
+}
+
+fn rewrite_selection_text(
+    cfg: &AppConfig,
+    flow_engine: Option<&Arc<Sleeper<FlowEngine>>>,
+    selection: &str,
+    instruction: &str,
+) -> Result<(String, f64), String> {
+    let selection =
+        paratype_inject::command_mode::validate_selection(selection).map_err(|e| e.to_string())?;
+    let instruction = instruction.trim();
+    if instruction.is_empty() {
+        return Err("no rewrite instruction was heard".to_string());
+    }
+    if cfg.flow.backend != FlowBackend::Http {
+        if let Some(sleeper) = flow_engine {
+            let flow = sleeper.get()?;
+            let pack = paratype_inject::command_mode::rewrite_prompt_pack(instruction);
+            let max_tokens = compute_flow_max_tokens(&cfg.flow, &selection) as i32;
+            let out = flow
+                .clean_chat_fewshot(&pack.system, &pack.examples, &selection, max_tokens)
+                .map_err(|e| e.to_string())?;
+            let text = paratype_inject::command_mode::finalize_rewrite(&out.text)
+                .map_err(|e| e.to_string())?;
+            return Ok((text, out.transcribe_ms));
+        }
+        if cfg.flow.backend == FlowBackend::InProcess {
+            return Err("no local cleanup model loaded for rewrite".to_string());
+        }
+    }
+    let out =
+        paratype_inject::command_mode::transform_selection(&cfg.flow, &selection, instruction)
+            .map_err(|e| e.to_string())?;
+    Ok((out.text, out.elapsed_ms))
+}
+
+pub(crate) fn rewrite_selection_headless(
+    cfg: &AppConfig,
+    selection: &str,
+    instruction: &str,
+) -> Result<(String, f64), String> {
+    let local = if cfg.flow.backend != FlowBackend::Http
+        && std::path::Path::new(&cfg.flow_model_path).exists()
+    {
+        Sleeper::<FlowEngine>::open(&cfg.flow_model_path).ok()
+    } else {
+        None
+    };
+    rewrite_selection_text(cfg, local.as_ref(), selection, instruction)
 }
 
 #[cfg(test)]

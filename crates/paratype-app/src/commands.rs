@@ -82,6 +82,46 @@ pub fn control(verb: &str) -> i32 {
     send(verb, None)
 }
 
+/// Triggers voice rewrite on the running daemon (`start` | `stop` | `toggle`),
+/// or runs a headless rewrite directly on the primary selection for `<instruction>`.
+pub fn rewrite(args: &[String]) -> i32 {
+    let (from_clipboard, rest) = split(args, "--from-clipboard");
+    match rest.as_slice() {
+        [] | ["toggle"] => send("rewrite", Some(&"toggle".to_variant())),
+        ["start"] => send("rewrite", Some(&"start".to_variant())),
+        ["stop"] => send("rewrite", Some(&"stop".to_variant())),
+        words => {
+            let instruction = words.join(" ");
+            let selection = match paratype_inject::command_mode::read_selection(from_clipboard) {
+                Ok(sel) => sel,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 1;
+                }
+            };
+            let cfg = loaded_config();
+            let (text, ms) = match crate::rewrite_selection_headless(&cfg, &selection, &instruction)
+            {
+                Ok(out) => out,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 1;
+                }
+            };
+            match paratype_inject::inject_text_with_options(&text, cfg.preserve_clipboard, true) {
+                Ok(backend) => {
+                    eprintln!("[paratype] rewrite backend={backend} flow={ms:.1}ms");
+                    0
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    1
+                }
+            }
+        }
+    }
+}
+
 fn send(verb: &str, what: Option<&gtk4::glib::Variant>) -> i32 {
     let Some(app) = running() else {
         eprintln!("paratype is not running: start it first");

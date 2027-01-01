@@ -32,13 +32,16 @@ use gtk4::{
     Label, Orientation, PolicyType, ScrolledWindow, Stack, StackSidebar, StackTransitionType,
     Switch, TextView, Window, STYLE_PROVIDER_PRIORITY_APPLICATION, STYLE_PROVIDER_PRIORITY_USER,
 };
+use paratype_audio::cues::{play_cue_async, CueKind};
 use paratype_audio::{
     is_bluetooth_source, list_input_devices, passes_noise_gate, resolve_default_source_id,
     AudioDeviceInfo, AudioRecorder, BluetoothHfpProfile, CapturedAudio, WarmBluetoothMic,
     METER_BARS,
 };
 use paratype_core_sys::{CoreError, Engine, FlowEngine, TranscribeOutput};
-use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
+use paratype_hotkey::{
+    diagnose_input_permissions, spawn_multi_listener, BindingKind, HotkeyEvent, HotkeyMode,
+};
 use paratype_inject::{
     active_window, apply_exact_aliases, apply_snippets, ask_server, build_whisper_initial_prompt,
     clean_hypotheses_with_http_fail_open, collapse_loop, compute_flow_max_tokens,
@@ -57,7 +60,10 @@ use crate::config::{
 use crate::media::Media;
 use crate::pill::{PillPhase, PillWidgets};
 pub(crate) use crate::pipeline::recognise;
-use crate::pipeline::{keep_recording, run_pipeline, spawn_worker, write_debug_wav, Job};
+use crate::pipeline::{
+    keep_recording, rewrite_selection_headless, run_pipeline, spawn_worker, write_debug_wav, Job,
+    JobKind,
+};
 use crate::server_rows::Server;
 use crate::settings::{resting_state, show_settings_window};
 use crate::sleeper::Sleeper;
@@ -72,6 +78,7 @@ pub(crate) enum WorkerMsg {
         backend: String,
         /// Cleanup did not happen, and why.
         problem: Option<String>,
+        original_selection: Option<String>,
     },
     /// The chosen microphone is gone; this one is being used.
     MicInstead(String),
@@ -108,6 +115,7 @@ pub(crate) struct RuntimeState {
     pub(crate) last_final_text: String,
     pub(crate) last_recording: Option<PathBuf>,
     pub(crate) pending_window: Option<ActiveWindow>,
+    pub(crate) active_rewrite_selection: Option<String>,
     /// Chosen during a recording. It waits, so that what was started with a local
     /// model never ends up at a server.
     pub(crate) next_profile: Option<String>,
@@ -251,6 +259,7 @@ fn main() {
         Some("--doctor" | "doctor") => std::process::exit(commands::doctor(&args[2..])),
         Some("status") => std::process::exit(commands::status(&args[2..])),
         Some(verb @ ("toggle" | "start" | "stop")) => std::process::exit(commands::control(verb)),
+        Some("rewrite") => std::process::exit(commands::rewrite(&args[2..])),
         Some("profile") => std::process::exit(commands::profile(&args[2..])),
         Some("transcribe") => std::process::exit(commands::transcribe(&args[2..])),
         Some("score") => std::process::exit(score::score(&args[2..])),
@@ -304,6 +313,7 @@ fn remote_actions(
         });
         app.add_action(&action);
     }
+    let hk_tx_action = tx.clone();
     let switch = gio::SimpleAction::new("profile", Some(gtk4::glib::VariantTy::STRING));
     let tx = switch_tx.clone();
     switch.connect_activate(move |_, name| {
@@ -311,6 +321,19 @@ fn remote_actions(
         let _ = tx.send(name);
     });
     app.add_action(&switch);
+    let rewrite = gio::SimpleAction::new("rewrite", Some(gtk4::glib::VariantTy::STRING));
+    let tx_rw = hk_tx_action;
+    let rec_rw = Rc::clone(recording);
+    rewrite.connect_activate(move |_, verb| {
+        let verb = verb.and_then(|v| v.get::<String>()).unwrap_or_default();
+        let start = verb == "start" || (verb != "stop" && !rec_rw.get());
+        let _ = tx_rw.send(if start {
+            HotkeyEvent::StartRewrite
+        } else {
+            HotkeyEvent::StopRewrite
+        });
+    });
+    app.add_action(&rewrite);
     let state = gio::SimpleAction::new_stateful("recording", None, &false.to_variant());
     app.add_action(&state);
     state
@@ -530,7 +553,11 @@ fn build_ui(app: &Application) {
     let remote_recording = Rc::new(Cell::new(false));
     let recording_state = remote_actions(app, &hk_tx, &switch_tx, &remote_recording);
     let hk_tx_limit = hk_tx.clone();
-    let _hk_handle = spawn_listener(&cfg.hotkey, hk_tx);
+    let mut bindings = vec![(BindingKind::Dictate, cfg.hotkey.clone())];
+    if !cfg.rewrite_hotkey.keys.is_empty() {
+        bindings.push((BindingKind::Rewrite, cfg.rewrite_hotkey.clone()));
+    }
+    let _hk_handle = spawn_multi_listener(bindings, hk_tx);
     if let Err(err) = &_hk_handle {
         eprintln!("[paratype] hotkey listener unavailable: {err}");
     }
@@ -578,12 +605,43 @@ fn build_ui(app: &Application) {
             let is_recording = state_tick.borrow().recording;
             match resolve_toggle(ev, is_recording) {
                 HotkeyEvent::ToggleRecording | HotkeyEvent::ToggleRewrite => {}
-                HotkeyEvent::StartRewrite | HotkeyEvent::StopRewrite => {}
-                HotkeyEvent::StartRecording => {
+                ev @ (HotkeyEvent::StartRecording | HotkeyEvent::StartRewrite) => {
                     let mut st = state_tick.borrow_mut();
                     if st.recording {
                         continue;
                     }
+                    let rewrite_sel = if ev == HotkeyEvent::StartRewrite {
+                        match paratype_inject::command_mode::read_primary_selection() {
+                            Ok(sel) => Some(sel),
+                            Err(err) => {
+                                if st.cfg.sound_cues {
+                                    play_cue_async(CueKind::Error);
+                                }
+                                let msg = err.to_string();
+                                drop(st);
+                                pill_tick.set_state(
+                                    PillPhase::Error,
+                                    &format!("✕ {msg}"),
+                                    "rewrite",
+                                );
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let listening_msg = match &rewrite_sel {
+                        Some(sel) => {
+                            format!("✎ Rewrite ({} chars) · Listening…", sel.chars().count())
+                        }
+                        None => "● Listening…".to_string(),
+                    };
+                    let cue_kind = if rewrite_sel.is_some() {
+                        CueKind::RewriteStart
+                    } else {
+                        CueKind::Start
+                    };
+                    st.active_rewrite_selection = rewrite_sel;
                     wake_models(&st);
                     st.pending_window =
                         if st.cfg.app_context_enabled && !st.cfg.app_rules.is_empty() {
@@ -591,6 +649,9 @@ fn build_ui(app: &Application) {
                         } else {
                             None
                         };
+                    if st.cfg.sound_cues {
+                        play_cue_async(cue_kind);
+                    }
                     // Set here too: a quick tap starts and stops within one tick.
                     busy.set(true);
                     st.mic_instead = None;
@@ -618,7 +679,7 @@ fn build_ui(app: &Application) {
                             st.bt_pending_capture = false;
                             st.last_preview_poll = Instant::now();
                             pill_tick.set_preview(style, &prefix, None, true);
-                            pill_tick.set_state(PillPhase::Recording, "● Listening…", "0.0 s");
+                            pill_tick.set_state(PillPhase::Recording, &listening_msg, "0.0 s");
                         } else {
                             if let Some(old) = st.warm_bt.take() {
                                 old.shutdown();
@@ -655,7 +716,7 @@ fn build_ui(app: &Application) {
                             st.bt_pending_capture = false;
                             st.last_preview_poll = Instant::now();
                             pill_tick.set_preview(style, &prefix, None, true);
-                            pill_tick.set_state(PillPhase::Recording, "● Listening…", "0.0 s");
+                            pill_tick.set_state(PillPhase::Recording, &listening_msg, "0.0 s");
                             // The sound system quietly picks another microphone when the
                             // chosen one is gone. Checked after the start, not to delay it.
                             if let Some(chosen) = preferred {
@@ -669,6 +730,11 @@ fn build_ui(app: &Application) {
                             }
                         }
                         Err(err) => {
+                            st.active_rewrite_selection = None;
+                            st.pending_window = None;
+                            if st.cfg.sound_cues {
+                                play_cue_async(CueKind::Error);
+                            }
                             eprintln!("[paratype] mic error: {err}");
                             pill_tick.set_state(
                                 PillPhase::Error,
@@ -678,7 +744,7 @@ fn build_ui(app: &Application) {
                         }
                     }
                 }
-                HotkeyEvent::StopRecording => {
+                HotkeyEvent::StopRecording | HotkeyEvent::StopRewrite => {
                     let mut st = state_tick.borrow_mut();
                     if !st.recording {
                         continue;
@@ -688,6 +754,11 @@ fn build_ui(app: &Application) {
                     preview_cancel.store(1, Ordering::Relaxed);
                     if st.bt_pending_capture {
                         st.bt_pending_capture = false;
+                        st.active_rewrite_selection = None;
+                        st.pending_window = None;
+                        if st.cfg.sound_cues {
+                            play_cue_async(CueKind::Error);
+                        }
                         drop(st);
                         pill_tick.update_bars([0.08; METER_BARS]);
                         pill_tick.set_state(
@@ -697,10 +768,17 @@ fn build_ui(app: &Application) {
                         );
                         continue;
                     }
+                    if st.cfg.sound_cues {
+                        play_cue_async(CueKind::Stop);
+                    }
                     let cfg_snap = st.cfg.clone();
                     let engine_snap = st.engine.clone();
                     let flow_snap = st.flow_engine.clone();
                     let win_snap = st.pending_window.take();
+                    let job_kind = match st.active_rewrite_selection.take() {
+                        Some(selection) => JobKind::Rewrite { selection },
+                        None => JobKind::Dictate,
+                    };
                     let stop_res = if let Some(rec) = st.recorder.take() {
                         drop(st);
                         rec.stop()
@@ -768,7 +846,9 @@ fn build_ui(app: &Application) {
                                 continue;
                             }
                             // Say so whenever the audio leaves this machine.
-                            let status = if cfg_snap.stt.provider == SttProvider::Api {
+                            let status = if matches!(job_kind, JobKind::Rewrite { .. }) {
+                                "✎ Rewriting selection…"
+                            } else if cfg_snap.stt.provider == SttProvider::Api {
                                 "● Sending to server…"
                             } else if text_leaves(&cfg_snap, flow_snap.is_some()) {
                                 "● Sending text to server…"
@@ -788,6 +868,7 @@ fn build_ui(app: &Application) {
                                 sample_rate: audio.sample_rate,
                                 recording,
                                 active_window: win_snap,
+                                kind: job_kind,
                             });
                         }
                         Err(err) => {
@@ -924,6 +1005,7 @@ fn build_ui(app: &Application) {
                     flow_ms,
                     backend,
                     problem,
+                    original_selection,
                 } => {
                     {
                         let mut st_mut = state_tick.borrow_mut();
@@ -938,11 +1020,15 @@ fn build_ui(app: &Application) {
                     } else {
                         format!("{:.0} ms", stt_ms)
                     };
-                    pill_tick.set_state(
-                        PillPhase::Done,
-                        &format!("✓ [{backend}] {clipped}"),
-                        &ms_tag,
-                    );
+                    let done_label = match &original_selection {
+                        Some(orig) => format!(
+                            "✎ [{backend}] {}→{} chars",
+                            orig.chars().count(),
+                            text.chars().count()
+                        ),
+                        None => format!("✓ [{backend}] {clipped}"),
+                    };
+                    pill_tick.set_state(PillPhase::Done, &done_label, &ms_tag);
                     // A successful paste needs no popup. Clipboard-only does.
                     if let Some(problem) = problem {
                         pill_tick.set_state(
@@ -1084,6 +1170,9 @@ fn build_ui(app: &Application) {
                     );
                 }
                 WorkerMsg::Failed(err) => {
+                    if state_tick.borrow().cfg.sound_cues {
+                        play_cue_async(CueKind::Error);
+                    }
                     pill_tick.update_bars([0.08; METER_BARS]);
                     pill_tick.set_state(PillPhase::Error, &format!("✕ {err}"), "error");
                 }
