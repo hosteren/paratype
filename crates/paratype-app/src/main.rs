@@ -40,14 +40,14 @@ use paratype_audio::{
 use paratype_core_sys::{CoreError, Engine, FlowEngine, TranscribeOutput};
 use paratype_hotkey::{diagnose_input_permissions, spawn_listener, HotkeyEvent, HotkeyMode};
 use paratype_inject::{
-    apply_exact_aliases, ask_server, build_whisper_initial_prompt,
+    apply_exact_aliases, apply_snippets, ask_server, build_whisper_initial_prompt,
     clean_hypotheses_with_http_fail_open, collapse_loop, compute_flow_max_tokens,
     copy_to_clipboard, diagnose_inject, effective_speculative_mode, encode_wav_pcm16,
-    format_flow_user_prompt, inject_text, is_cleartext_remote, learn_correction,
+    format_flow_user_prompt, inject_text_with_options, is_cleartext_remote, learn_correction,
     leaves_this_machine, log_text, phonetic, retrieve_phonetic_hints,
     should_skip_llm_fast_path_with_limit, strip_thinking_blocks, transcribe_via_api,
     verify_llm_output, CleanupMode, FlowBackend, FlowConfig, FlowPromptPack, FlowSpeculativeMode,
-    FlowVerifyMode, GuardrailDecision, PhoneticHint, SttProvider,
+    FlowVerifyMode, GuardrailDecision, LocalStamp, PhoneticHint, SttProvider,
 };
 
 use crate::config::{

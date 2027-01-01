@@ -14,6 +14,7 @@ pub mod guardrails;
 pub mod phonetic;
 pub mod prompts;
 pub mod remote;
+pub mod snippets;
 
 pub use guardrails::{
     apply_exact_aliases, collapse_loop, learn_correction, should_skip_llm_fast_path,
@@ -25,6 +26,7 @@ pub use remote::{
     api_url, is_cleartext_remote, leaves_this_machine, resolve_api_key, transcribe_via_api,
     SttConfig, SttProvider,
 };
+pub use snippets::{apply_snippets, LocalStamp, SnippetRule};
 
 #[derive(Debug, Error)]
 pub enum InjectError {
@@ -142,6 +144,8 @@ pub struct FlowConfig {
     pub vocabulary: Vec<String>,
     #[serde(default)]
     pub replacements: Vec<String>,
+    #[serde(default)]
+    pub snippets: Vec<SnippetRule>,
     #[serde(default = "default_true")]
     pub nbest_enabled: bool,
     #[serde(default = "default_beam_size")]
@@ -182,6 +186,7 @@ impl Default for FlowConfig {
             timeout_ms: 2500,
             vocabulary: vec!["Paratype".to_string()],
             replacements: Vec::new(),
+            snippets: Vec::new(),
             nbest_enabled: true,
             nbest_beam_size: 6,
             nbest_count: 3,
@@ -358,7 +363,7 @@ pub fn copy_to_clipboard(text: &str) -> Result<&'static str, InjectError> {
 /// other control characters are dropped.
 /// Leading whitespace is noise from the models; a trailing space is something the
 /// user can ask for (`append_trailing_space`) and must survive.
-fn injectable(text: &str) -> Option<String> {
+fn injectable_with_options(text: &str, allow_newlines: bool) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut broken = false;
     for c in text
@@ -367,6 +372,10 @@ fn injectable(text: &str) -> Option<String> {
         .map(|c| if c == '\t' { ' ' } else { c })
     {
         match c {
+            '\n' if allow_newlines => {
+                broken = false;
+                out.push('\n');
+            }
             '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => broken = true,
             c if c.is_control() => {}
             c => {
@@ -380,6 +389,10 @@ fn injectable(text: &str) -> Option<String> {
     }
     let out = out.trim_start();
     (!out.is_empty()).then(|| out.to_string())
+}
+
+fn injectable(text: &str) -> Option<String> {
+    injectable_with_options(text, false)
 }
 
 /// Text from a server, a model or a file that is about to be printed: control
@@ -397,7 +410,15 @@ pub fn displayable(text: &str) -> String {
 }
 
 pub fn inject_text(text: &str, preserve_clipboard: bool) -> Result<&'static str, InjectError> {
-    let Some(clean) = injectable(text) else {
+    inject_text_with_options(text, preserve_clipboard, false)
+}
+
+pub fn inject_text_with_options(
+    text: &str,
+    preserve_clipboard: bool,
+    allow_newlines: bool,
+) -> Result<&'static str, InjectError> {
+    let Some(clean) = injectable_with_options(text, allow_newlines) else {
         return Ok("empty");
     };
     let trimmed = clean.as_str();

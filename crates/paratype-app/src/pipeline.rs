@@ -869,6 +869,9 @@ pub(crate) fn run_pipeline(
         }
     };
 
+    let (cleaned_text, allow_multiline) =
+        apply_snippets(&cleaned_text, &cfg.flow.snippets, &LocalStamp::now());
+
     let final_output = if cfg.append_trailing_space {
         format!("{cleaned_text} ")
     } else {
@@ -879,7 +882,7 @@ pub(crate) fn run_pipeline(
         recordings::update(wav, |note| note.typed = final_output.clone());
     }
 
-    match inject_text(&final_output, cfg.preserve_clipboard) {
+    match inject_text_with_options(&final_output, cfg.preserve_clipboard, allow_multiline) {
         Ok(backend) => {
             eprintln!("[paratype] injected via backend={backend}");
             if backend == "wl-copy" {
