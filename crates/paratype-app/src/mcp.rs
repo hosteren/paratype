@@ -464,30 +464,10 @@ fn find_meeting(dir: &Path, id: &str) -> Result<(PathBuf, MeetingRecord), String
 }
 
 fn load_annotation_manifests(dir: &Path, limit: usize) -> Vec<(PathBuf, Value)> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let bundle = entry.path();
-        if bundle.extension().and_then(|s| s.to_str()) != Some("ptnote") || !bundle.is_dir() {
-            continue;
-        }
-        let manifest_path = bundle.join("annotation.json");
-        let Ok(raw) = fs::read(&manifest_path) else {
-            continue;
-        };
-        if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
-            out.push((bundle, v));
-        }
-    }
-    out.sort_by(|a, b| {
-        let ta = a.1.get("created_ms").and_then(Value::as_u64).unwrap_or(0);
-        let tb = b.1.get("created_ms").and_then(Value::as_u64).unwrap_or(0);
-        tb.cmp(&ta)
-    });
-    out.truncate(limit);
-    out
+    crate::annotate::list_bundles(dir, limit)
+        .into_iter()
+        .filter_map(|(bundle, manifest)| serde_json::to_value(manifest).ok().map(|v| (bundle, v)))
+        .collect()
 }
 
 struct SearchDoc {

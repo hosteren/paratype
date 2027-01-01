@@ -1,3 +1,4 @@
+mod annotate;
 mod canvas;
 mod clean;
 mod cli;
@@ -276,6 +277,7 @@ fn main() {
         Some("repaste") => std::process::exit(commands::repaste()),
         Some("rewrite") => std::process::exit(commands::rewrite(&args[2..])),
         Some("meet") => std::process::exit(commands::meet(&args[2..])),
+        Some("annotate") => std::process::exit(commands::annotate(&args[2..])),
         Some("mcp") => std::process::exit(mcp::run_stdio()),
         Some("profile") => std::process::exit(commands::profile(&args[2..])),
         Some("transcribe") => std::process::exit(commands::transcribe(&args[2..])),
@@ -316,6 +318,7 @@ fn remote_actions(
     tx: &mpsc::Sender<HotkeyEvent>,
     switch_tx: &mpsc::Sender<String>,
     meet_tx: &mpsc::Sender<String>,
+    annotate_tx: &mpsc::Sender<String>,
     recording: &Rc<Cell<bool>>,
 ) -> (gio::SimpleAction, gio::SimpleAction) {
     for verb in ["toggle", "start", "stop"] {
@@ -367,6 +370,13 @@ fn remote_actions(
         let _ = meet_tx_c.send(verb);
     });
     app.add_action(&meet_action);
+    let annotate_action = gio::SimpleAction::new("annotate", Some(gtk4::glib::VariantTy::STRING));
+    let ann_tx_c = annotate_tx.clone();
+    annotate_action.connect_activate(move |_, mode| {
+        let mode = mode.and_then(|v| v.get::<String>()).unwrap_or_default();
+        let _ = ann_tx_c.send(mode);
+    });
+    app.add_action(&annotate_action);
     let state = gio::SimpleAction::new_stateful("recording", None, &false.to_variant());
     app.add_action(&state);
     let meeting_state = gio::SimpleAction::new_stateful("meeting", None, &false.to_variant());
@@ -453,6 +463,7 @@ fn build_ui(app: &Application) {
     // Names of profiles to switch to; empty means the next one.
     let (switch_tx, switch_rx) = mpsc::channel::<String>();
     let (meet_tx, meet_rx) = mpsc::channel::<String>();
+    let (annotate_tx, annotate_rx) = mpsc::channel::<String>();
     let hk_tx_btn = hk_tx.clone();
     let state_for_toggle = Rc::clone(&state);
     let toggle_record = Rc::new(move || {
@@ -590,8 +601,14 @@ fn build_ui(app: &Application) {
     );
 
     let remote_recording = Rc::new(Cell::new(false));
-    let (recording_state, meeting_state) =
-        remote_actions(app, &hk_tx, &switch_tx, &meet_tx, &remote_recording);
+    let (recording_state, meeting_state) = remote_actions(
+        app,
+        &hk_tx,
+        &switch_tx,
+        &meet_tx,
+        &annotate_tx,
+        &remote_recording,
+    );
     struct ApiShared {
         cfg: AppConfig,
         engine: Option<Arc<Sleeper<Engine>>>,
@@ -679,6 +696,8 @@ fn build_ui(app: &Application) {
 
     let pill_tick = Rc::clone(&pill);
     let state_tick = Rc::clone(&state);
+    let app_tick = app.clone();
+    let pill_holder_tick = Rc::clone(&pill_holder);
     let media = Rc::new(Media::new());
     let media_at_exit = Rc::clone(&media);
     app.connect_shutdown(move |_| media_at_exit.finish());
@@ -697,6 +716,15 @@ fn build_ui(app: &Application) {
         let now_meeting = state_tick.borrow().meeting_session.is_some();
         if was_meeting.replace(now_meeting) != now_meeting {
             meeting_state.set_state(&now_meeting.to_variant());
+        }
+        while let Ok(mode) = annotate_rx.try_recv() {
+            let cap_mode = annotate::CaptureMode::parse(&mode);
+            annotate::show_annotate_overlay(
+                &app_tick,
+                Rc::clone(&state_tick),
+                cap_mode,
+                Rc::clone(&pill_holder_tick),
+            );
         }
         while let Ok(verb) = meet_rx.try_recv() {
             let mut st = state_tick.borrow_mut();

@@ -25,6 +25,7 @@ paratype status | toggle | start | stop     control the running app
 paratype repaste                            re-paste the last dictation
 paratype rewrite [start|stop|toggle|<cmd>]  rewrite selected text by voice or instruction
 paratype meet start | stop | status | summarize <file.md>
+paratype annotate [screen|window|region] | list | show <id>
 paratype mcp                                run read-only stdio MCP server for agents
 paratype profile next | <name>              switch speech profile in the running app
 paratype transcribe <file.wav>…             print what was said (nothing is typed)

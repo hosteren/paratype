@@ -76,6 +76,72 @@ pub fn status(args: &[String]) -> i32 {
     }
 }
 
+/// `paratype annotate [screen|window|region] | list [--json] | show <id>`
+pub fn annotate(args: &[String]) -> i32 {
+    const USAGE: &str = "annotate [screen|window|region] | list [--json] | show <id>";
+    let (as_json, rest) = split(args, "--json");
+    match rest.as_slice() {
+        [] => send("annotate", Some(&"screen".to_variant())),
+        [mode @ ("screen" | "window" | "region" | "area")] => {
+            send("annotate", Some(&mode.to_variant()))
+        }
+        ["list"] => {
+            let items = crate::annotate::list_bundles(&crate::annotate::dir(), 50);
+            if as_json {
+                let arr: Vec<Value> = items
+                    .into_iter()
+                    .map(|(dir, m)| {
+                        json!({
+                            "id": m.id,
+                            "created_ms": m.created_ms,
+                            "target_window": m.target_window,
+                            "duration_secs": m.duration_secs,
+                            "transcript": m.transcript,
+                            "stroke_count": m.strokes.len(),
+                            "bundle_dir": dir,
+                            "summary_path": dir.join("summary.md"),
+                        })
+                    })
+                    .collect();
+                print_json(&Value::Array(arr));
+            } else {
+                for (dir, m) in items {
+                    let fallback = dir.to_string_lossy();
+                    println!(
+                        "{}  {}  {}",
+                        crate::history::format_timestamp_short(m.created_ms),
+                        m.id,
+                        paratype_inject::displayable(if m.transcript.is_empty() {
+                            fallback.as_ref()
+                        } else {
+                            &m.transcript
+                        })
+                    );
+                }
+            }
+            0
+        }
+        ["show", id] => {
+            let found = crate::annotate::list_bundles(&crate::annotate::dir(), 500)
+                .into_iter()
+                .find(|(_, m)| m.id == *id);
+            let Some((dir, m)) = found else {
+                eprintln!("annotation not found: {id}");
+                return 1;
+            };
+            if as_json {
+                print_json(&serde_json::to_value(&m).unwrap_or_default());
+            } else {
+                let summary = fs::read_to_string(dir.join(&m.summary_file))
+                    .unwrap_or_else(|_| crate::annotate::format_annotation_summary(&m));
+                print!("{summary}");
+            }
+            0
+        }
+        _ => usage(USAGE),
+    }
+}
+
 /// Starts/stops a dual-track meeting recording on the running daemon, checks
 /// status, or summarizes a saved Markdown transcript.
 pub fn meet(args: &[String]) -> i32 {
