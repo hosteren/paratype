@@ -60,12 +60,22 @@ tells them to pause and continue. It does not read what is playing.
 | `~/.local/share/paratype/recordings/` | your clips and what was heard, **only if you turn on Keep recordings** |
 | `~/.local/share/paratype/history.jsonl` | local history and stats (`0600`), **only if you turn on Keep dictation history** |
 | `~/.local/share/paratype/meetings/` | dual-track meeting transcripts (`0600`), **only when you start `paratype meet`** |
+| `~/.local/share/paratype/annotations/` | `.ptnote` screen/ink/voice bundles (`0700`/`0600`), **only when you run `paratype annotate`** |
+| `~/.local/share/paratype/local-api.json` | loopback port + auto-generated bearer token (`0600`), **only while Local API is running** |
 
 By default nothing listens on the network. If you explicitly turn on the **Local API**
 in Settings → Advanced, Paratype binds strictly to `127.0.0.1` (default port `47733`),
-optionally checks a `Bearer` token (redacted from `paratype config`), refuses
+auto-generates a 32-byte bearer token when none is configured (redacted from
+`paratype config`), writes an owner-only `local-api.json` discovery file (removed on
+exit), supports live PCM `/v1/streams` (protected by `X-Paratype-Stream-Token`), refuses
 `/v1/history` when history is off (`403`), and refuses to proxy to a remote speech
 profile unless `local_api.allow_remote = true` (`403`).
+
+External transform commands (`flow.transform_command`) are empty/off by default, run
+without a shell, time out after 500 ms (failing open), and require `--allow-exec` when
+set via `paratype config set`.
+
+`paratype mcp` is strictly read-only over stdio (no GUI, no network ports, no writes).
 
 Per-app context rules are off by default; when enabled they read the focused window
 app ID/title via local compositor tools (`hyprctl`, `swaymsg`, `niri`, `kdotool`, or

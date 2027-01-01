@@ -620,8 +620,32 @@ fn build_ui(app: &Application) {
         recording: false,
     }));
     let _local_api_handle = if cfg.local_api.enabled {
+        struct CoreLiveStream(paratype_core_sys::StreamSession);
+        impl local_api::LiveStreamSession for CoreLiveStream {
+            fn feed(
+                &mut self,
+                samples: &[f32],
+                sample_rate: u32,
+            ) -> Result<local_api::StreamChunkOutcome, String> {
+                let d = self
+                    .0
+                    .feed(samples, sample_rate)
+                    .map_err(|e| e.to_string())?;
+                Ok(local_api::StreamChunkOutcome {
+                    partial: String::new(),
+                    finalized: d.text,
+                    eou: d.eou,
+                })
+            }
+
+            fn finalize(self: Box<Self>) -> Result<String, String> {
+                self.0.finalize().map_err(|e| e.to_string())
+            }
+        }
+
         let shared_h = Arc::clone(&api_shared);
         let shared_t = Arc::clone(&api_shared);
+        let shared_s = Arc::clone(&api_shared);
         let backend = local_api::ApiBackend {
             cfg: cfg.local_api.clone(),
             health: Arc::new(move || {
@@ -650,7 +674,27 @@ fn build_ui(app: &Application) {
                 let (hyps, _) = recognise(&cfg_snap, eng.as_deref(), samples, rate)?;
                 Ok(hyps.into_iter().next().unwrap_or_default())
             }),
-            stream_factory: None,
+            stream_factory: Some(Arc::new(move |lang| {
+                let (cfg_snap, eng_snap) = {
+                    let g = shared_s
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (g.cfg.clone(), g.engine.clone())
+                };
+                if cfg_snap.stt.provider != SttProvider::Local {
+                    return None;
+                }
+                let eng = eng_snap?.get().ok()?;
+                if !eng.supports_streaming() {
+                    return None;
+                }
+                let eff_lang = lang
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| cfg_snap.effective_asr_language());
+                eng.open_stream(eff_lang)
+                    .ok()
+                    .map(|s| Box::new(CoreLiveStream(s)) as Box<dyn local_api::LiveStreamSession>)
+            })),
             history_path: history::path(),
             discovery_path: Some(local_api::discovery_path()),
         };

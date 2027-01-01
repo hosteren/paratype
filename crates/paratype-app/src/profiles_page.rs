@@ -110,6 +110,44 @@ pub fn build(page: &GtkBox, parent: &GtkBox, cfg: &AppConfig) -> ProfilesPage {
             .server()
             .map(|stt| server_rows::build(&group, server_of(stt), true));
         let known = !was.name.is_empty();
+        if !known {
+            if let Some(sr) = &server {
+                let preset_row = GtkBox::new(gtk4::Orientation::Horizontal, 6);
+                for (label, pname, plang, purl, pmodel) in [
+                    (
+                        "Preset: Cohere Nano (BYO)",
+                        "Cohere Nano",
+                        "en",
+                        "http://127.0.0.1:8880",
+                        "cohere-nano",
+                    ),
+                    (
+                        "Preset: Qwen3-ASR (BYO)",
+                        "Qwen3-ASR",
+                        "auto",
+                        "http://127.0.0.1:8890",
+                        "Qwen/Qwen3-ASR-1.7B",
+                    ),
+                ] {
+                    let btn = gtk4::Button::with_label(label);
+                    btn.add_css_class("paratype-icon-btn");
+                    let n = name.clone();
+                    let l = language.clone();
+                    let sr = Rc::clone(sr);
+                    btn.connect_clicked(move |_| {
+                        n.set_text(pname);
+                        l.set_text(plang);
+                        sr.apply_preset(purl, pmodel);
+                    });
+                    preset_row.append(&btn);
+                }
+                group.append(&preset_row);
+                note(
+                    &group,
+                    "Bring your own: presets point at loopback servers you run yourself (never auto-downloaded).",
+                );
+            }
+        }
         let remove = (server.is_some() && known).then(|| {
             let check = CheckButton::with_label("Remove this server when I save");
             group.append(&check);

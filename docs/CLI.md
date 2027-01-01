@@ -9,8 +9,11 @@ machine-readable output; errors go to stderr.
 | `paratype doctor [--json]` | check model, microphones, paste tools and keyboard access |
 | `paratype status [--json]` | is it running, is it recording |
 | `paratype toggle` \| `start` \| `stop` | control the running app |
+| `paratype repaste` | re-paste the most recent dictation (daemon, or newest saved history entry when stopped) |
 | `paratype rewrite [start\|stop\|toggle\|<cmd>] [--from-clipboard]` | voice-rewrite selected text on the running app, or run a headless rewrite |
 | `paratype meet start \| stop \| status \| summarize <file.md>` | bot-free dual-track PipeWire meeting transcript (mic + system audio) and Flow summary |
+| `paratype annotate [screen\|window\|region] \| list [--json] \| show <id>` | capture screenshot + ink marks + voice narration into an atomic `.ptnote` bundle |
+| `paratype mcp` | run a read-only stdio MCP server (`list_meetings`, `search_transcripts`, `get_transcript`, `get_meeting_notes`, `list_annotations`) |
 | `paratype history list [--limit N] \| search <q> \| stats \| export <file> \| clear [--json]` | query, export, or clear opt-in local dictation history |
 | `paratype profile next` \| `<name>` | switch speech profile in the running app. `next` goes round the ones ticked in Settings → Speech; a server you did not tick needs `--allow-remote` |
 | `paratype transcribe <file.wav>… [--model m] [--json]` | print what was said; nothing is typed or stored |
@@ -61,6 +64,22 @@ against the raw transcript and fall back to the raw transcript on `drop`,
 `swap`, or `insert`. When enabled, stderr logs one
 `[paratype] flow verify=<mode> verdict=<pass|fail> reason=<...>` line per
 dictation. See `docs/BENCHMARKS.md` for measured limits.
+
+## MCP server for coding agents
+
+`paratype mcp` speaks read-only MCP over stdio (no GUI launch, no network ports,
+no API keys). Add it to any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "paratype": {
+      "command": "paratype",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
 ## Case lists for `clean`
 

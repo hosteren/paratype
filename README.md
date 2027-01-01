@@ -23,7 +23,10 @@ What it touches on your machine: [docs/TRUST.md](docs/TRUST.md).
 - **Hybrid hotkey & soft sound cues:** choose Hold, Toggle, or Hybrid (short tap latches on/off, long hold stops on release), plus opt-in synthesized start/stop chimes.
 - **Words, Voice Snippets & App Rules:** structured vocabulary, exact replacements, spoken snippets with `{{date}}` / `{{time}}` / `{{datetime}}` tokens, and opt-in per-app cleanup/profile rules.
 - **Opt-in local history, stats & meeting mode:** private (`0600`) searchable history with re-paste, WPM/streak stats, inline correction learning, and bot-free dual-track PipeWire meeting transcripts (`paratype meet`).
-- **Opt-in loopback local API:** optional `127.0.0.1:47733` HTTP server reusing the warm daemon model for launchers and scripts (off by default).
+- **Opt-in loopback local API:** optional `127.0.0.1:47733` HTTP server with `0600` `local-api.json` auto-discovery, live `/v1/streams` PCM input, and warm daemon model reuse (off by default).
+- **Read-only stdio MCP server:** run `paratype mcp` so coding agents can search local meetings, history (when enabled), and `.ptnote` annotations with zero network ports or API keys.
+- **Voice + Screen + Ink annotations:** run `paratype annotate` to capture a screen/window/region, draw vector marks while speaking, and emit an atomic `.ptnote` handoff bundle (`summary.md`, `annotation.json`, PNGs, WAV).
+- **Re-paste & deterministic transforms:** press **Ctrl+Alt+V** (or `paratype repaste`) to re-paste the last dictation; apply ordered find/replace rules or an opt-in 500 ms stdin→stdout transform command.
 - **Keeps your focus:** the floating HUD never takes keyboard focus on compositors with layer-shell.
 - **Themes:** seven built in, from plain ink to a UFO that beams up a cow with your voice.
   [One safe file](docs/THEMES.md) sets colours, pixel art and motion, and your AI agent can write it.

@@ -55,6 +55,14 @@ impl ServerRows {
         }
     }
 
+    /// Fill URL and model from a preset (clears keys so nothing leaks across providers).
+    pub fn apply_preset(&self, url: &str, model: &str) {
+        self.url.set_text(url);
+        self.model.set_text(model);
+        self.key.set_text("");
+        self.key_env.set_text("");
+    }
+
     fn show(&self, server: &Server) {
         self.url.set_text(&server.url);
         self.model.set_text(&server.model);

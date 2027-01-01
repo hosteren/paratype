@@ -18,6 +18,14 @@ struct ParatypeFlowOpaque {
 }
 
 #[repr(C)]
+struct ParatypeStreamOpaque {
+    _private: [u8; 0],
+}
+
+const PARATYPE_STREAM_EVENT_EOU: c_int = 1;
+const PARATYPE_STREAM_EVENT_EOB: c_int = 2;
+
+#[repr(C)]
 struct ParatypeFlowTurnRaw {
     user: *const c_char,
     assistant: *const c_char,
@@ -80,6 +88,21 @@ extern "C" {
         wav_path: *const c_char,
         lang: *const c_char,
     ) -> ParatypeResultRaw;
+    fn paratype_core_supports_streaming(engine: *const ParatypeEngineOpaque) -> c_int;
+    fn paratype_core_stream_open(
+        engine: *mut ParatypeEngineOpaque,
+        lang: *const c_char,
+        out_error: *mut *mut c_char,
+    ) -> *mut ParatypeStreamOpaque;
+    fn paratype_core_stream_feed(
+        stream: *mut ParatypeStreamOpaque,
+        samples: *const c_float,
+        n_samples: c_int,
+        sample_rate: c_int,
+        out_events: *mut c_int,
+    ) -> ParatypeResultRaw;
+    fn paratype_core_stream_finalize(stream: *mut ParatypeStreamOpaque) -> ParatypeResultRaw;
+    fn paratype_core_stream_close(stream: *mut ParatypeStreamOpaque);
     fn paratype_core_free_string(s: *mut c_char);
     fn paratype_core_free_result(res: *mut ParatypeResultRaw);
     fn paratype_flow_open(
@@ -169,6 +192,66 @@ pub struct Engine {
     pub load_ms: f64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamDelta {
+    pub text: String,
+    pub eou: bool,
+    pub eob: bool,
+}
+
+/// RAII wrapper around `paratype_stream_t`. Holds `Arc<Engine>` so the parent
+/// engine always outlives the stream, and locks `engine.handle` on every call.
+pub struct StreamSession {
+    engine: std::sync::Arc<Engine>,
+    raw: NonNull<ParatypeStreamOpaque>,
+}
+
+// SAFETY: Every C API call acquires `engine.handle` mutex, serializing access
+// to the underlying GGML context and stream session.
+unsafe impl Send for StreamSession {}
+
+impl Drop for StreamSession {
+    fn drop(&mut self) {
+        let _guard = self.engine.handle.lock();
+        unsafe { paratype_core_stream_close(self.raw.as_ptr()) };
+    }
+}
+
+impl StreamSession {
+    pub fn feed(&mut self, samples: &[f32], sample_rate: u32) -> Result<StreamDelta, CoreError> {
+        if samples.is_empty() {
+            return Ok(StreamDelta::default());
+        }
+        let _guard = self
+            .engine
+            .handle
+            .lock()
+            .map_err(|_| CoreError::LockPoisoned)?;
+        let n = c_int::try_from(samples.len()).unwrap_or(c_int::MAX);
+        let sr = c_int::try_from(sample_rate).unwrap_or(16_000);
+        let mut events: c_int = 0;
+        let mut raw = unsafe {
+            paratype_core_stream_feed(self.raw.as_ptr(), samples.as_ptr(), n, sr, &mut events)
+        };
+        let out = extract_result(&mut raw)?;
+        Ok(StreamDelta {
+            text: out.text,
+            eou: (events & PARATYPE_STREAM_EVENT_EOU) != 0,
+            eob: (events & PARATYPE_STREAM_EVENT_EOB) != 0,
+        })
+    }
+
+    pub fn finalize(self) -> Result<String, CoreError> {
+        let _guard = self
+            .engine
+            .handle
+            .lock()
+            .map_err(|_| CoreError::LockPoisoned)?;
+        let mut raw = unsafe { paratype_core_stream_finalize(self.raw.as_ptr()) };
+        extract_result(&mut raw).map(|o| o.text)
+    }
+}
+
 pub fn version() -> &'static str {
     let ptr = unsafe { paratype_core_version() };
     if ptr.is_null() {
@@ -239,6 +322,51 @@ impl Engine {
         unsafe { CStr::from_ptr(ptr) }
             .to_string_lossy()
             .into_owned()
+    }
+
+    pub fn supports_streaming(&self) -> bool {
+        let Ok(guard) = self.handle.lock() else {
+            return false;
+        };
+        unsafe { paratype_core_supports_streaming(guard.0.as_ptr()) != 0 }
+    }
+
+    pub fn open_stream(
+        self: &std::sync::Arc<Self>,
+        lang: Option<&str>,
+    ) -> Result<StreamSession, CoreError> {
+        let c_lang = match lang.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(l) => Some(CString::new(l)?),
+            None => None,
+        };
+        let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let mut err_ptr: *mut c_char = std::ptr::null_mut();
+        let raw = unsafe { paratype_core_stream_open(guard.0.as_ptr(), lang_ptr, &mut err_ptr) };
+        drop(guard);
+        match NonNull::new(raw) {
+            Some(ptr) => {
+                if !err_ptr.is_null() {
+                    unsafe { paratype_core_free_string(err_ptr) };
+                }
+                Ok(StreamSession {
+                    engine: std::sync::Arc::clone(self),
+                    raw: ptr,
+                })
+            }
+            None => {
+                let msg = if err_ptr.is_null() {
+                    "streaming unsupported for this model".to_string()
+                } else {
+                    let s = unsafe { CStr::from_ptr(err_ptr) }
+                        .to_string_lossy()
+                        .into_owned();
+                    unsafe { paratype_core_free_string(err_ptr) };
+                    s
+                };
+                Err(CoreError::TranscribeFailed(msg))
+            }
+        }
     }
 
     pub fn transcribe_pcm(

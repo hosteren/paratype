@@ -424,6 +424,12 @@ impl AppConfig {
             .join("paratype/models");
         let known = [
             ("EU·Parakeet", "parakeet-tdt-0.6b-v3-Q8_0.gguf", "auto"),
+            (
+                "EN·Parakeet-EOU",
+                "parakeet_realtime_eou_120m-v1-Q8_0.gguf",
+                "en",
+            ),
+            ("EN·Parakeet-EOU", "parakeet-realtime-eou-120m.gguf", "en"),
             ("EU·Redux", "parakeet-redux-Q8_0.gguf", "auto"),
             ("EN+DA·EddaTurbo", "ggml-edda-turbo-en-da-q5_0.bin", "auto"),
             (

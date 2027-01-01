@@ -570,6 +570,144 @@ paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
     return paratype_result_t{nullptr, dup_cstr("unknown C++ error"), 0.0, 3};
 }
 
+struct paratype_stream {
+    parakeet_stream* inner = nullptr;
+};
+
+int paratype_core_supports_streaming(const paratype_engine_t* engine) try {
+    if (!engine || engine->backend != AsrBackend::Parakeet || !engine->ctx) {
+        return 0;
+    }
+    parakeet_stream* probe = parakeet_capi_stream_begin_lang(engine->ctx, nullptr);
+    if (!probe) {
+        return 0;
+    }
+    parakeet_capi_stream_free(probe);
+    return 1;
+} catch (...) {
+    return 0;
+}
+
+paratype_stream_t* paratype_core_stream_open(paratype_engine_t* engine,
+                                             const char* lang,
+                                             char** out_error) try {
+    if (out_error) {
+        *out_error = nullptr;
+    }
+    if (!engine || engine->backend != AsrBackend::Parakeet || !engine->ctx) {
+        if (out_error) {
+            *out_error = dup_cstr("loaded model does not support incremental streaming");
+        }
+        return nullptr;
+    }
+    const char* target_lang = (lang && lang[0] != '\0') ? lang : nullptr;
+    parakeet_stream* inner = parakeet_capi_stream_begin_lang(engine->ctx, target_lang);
+    if (!inner) {
+        if (out_error) {
+            const char* msg = parakeet_capi_last_error(engine->ctx);
+            *out_error = dup_cstr((msg && msg[0] != '\0') ? msg : "streaming unsupported for this model");
+        }
+        return nullptr;
+    }
+    auto* wrap = new (std::nothrow) paratype_stream_t{};
+    if (!wrap) {
+        parakeet_capi_stream_free(inner);
+        if (out_error) {
+            *out_error = dup_cstr("out of memory");
+        }
+        return nullptr;
+    }
+    wrap->inner = inner;
+    return wrap;
+} catch (const std::exception& e) {
+    if (out_error) {
+        *out_error = dup_cstr(e.what());
+    }
+    return nullptr;
+} catch (...) {
+    if (out_error) {
+        *out_error = dup_cstr("unknown C++ error");
+    }
+    return nullptr;
+}
+
+paratype_result_t paratype_core_stream_feed(paratype_stream_t* stream,
+                                            const float* samples,
+                                            int n_samples,
+                                            int sample_rate,
+                                            int* out_events) try {
+    if (out_events) {
+        *out_events = 0;
+    }
+    paratype_result_t res{nullptr, nullptr, 0.0, 1};
+    if (!stream || !stream->inner) {
+        res.error = dup_cstr("stream handle is null");
+        return res;
+    }
+    if (!samples || n_samples <= 0) {
+        res.text = dup_cstr("");
+        res.code = 0;
+        return res;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    std::vector<float> buf = dithered_copy(samples, n_samples);
+    if (sample_rate > 0 && sample_rate != 16000) {
+        buf = pk::resample_linear(buf, sample_rate, 16000);
+    }
+    int ev = 0;
+    char* text = parakeet_capi_stream_feed(stream->inner, buf.data(), static_cast<int>(buf.size()), &ev);
+    res.transcribe_ms = elapsed_ms(t0);
+    if (!text) {
+        res.error = dup_cstr("stream feed failed");
+        res.code = 2;
+        return res;
+    }
+    if (out_events) {
+        *out_events = ev;
+    }
+    res.text = text;
+    res.code = 0;
+    return res;
+} catch (const std::exception& e) {
+    return paratype_result_t{nullptr, dup_cstr(e.what()), 0.0, 3};
+} catch (...) {
+    return paratype_result_t{nullptr, dup_cstr("unknown C++ error"), 0.0, 3};
+}
+
+paratype_result_t paratype_core_stream_finalize(paratype_stream_t* stream) try {
+    paratype_result_t res{nullptr, nullptr, 0.0, 1};
+    if (!stream || !stream->inner) {
+        res.error = dup_cstr("stream handle is null");
+        return res;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    char* text = parakeet_capi_stream_finalize(stream->inner);
+    res.transcribe_ms = elapsed_ms(t0);
+    if (!text) {
+        res.error = dup_cstr("stream finalize failed");
+        res.code = 2;
+        return res;
+    }
+    res.text = text;
+    res.code = 0;
+    return res;
+} catch (const std::exception& e) {
+    return paratype_result_t{nullptr, dup_cstr(e.what()), 0.0, 3};
+} catch (...) {
+    return paratype_result_t{nullptr, dup_cstr("unknown C++ error"), 0.0, 3};
+}
+
+void paratype_core_stream_close(paratype_stream_t* stream) {
+    if (!stream) {
+        return;
+    }
+    if (stream->inner) {
+        parakeet_capi_stream_free(stream->inner);
+        stream->inner = nullptr;
+    }
+    delete stream;
+}
+
 void paratype_core_free_string(char* s) {
     parakeet_capi_free_string(s);
 }

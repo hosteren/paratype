@@ -89,6 +89,35 @@ paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
                                                const char* wav_path,
                                                const char* lang);
 
+/* Cache-aware streaming API (supported by streaming Parakeet/Nemotron RNN-T models
+   such as parakeet_realtime_eou_120m-v1). Non-streaming models return 0 / error cleanly. */
+#define PARATYPE_STREAM_EVENT_EOU 1
+#define PARATYPE_STREAM_EVENT_EOB 2
+
+typedef struct paratype_stream paratype_stream_t;
+
+/* Returns 1 if the loaded engine supports incremental cache-aware streaming, 0 otherwise. */
+int paratype_core_supports_streaming(const paratype_engine_t* engine);
+
+/* Open a streaming session borrowing `engine` (engine must outlive the stream). */
+paratype_stream_t* paratype_core_stream_open(paratype_engine_t* engine,
+                                             const char* lang,
+                                             char** out_error);
+
+/* Feed mono float32 PCM (resampled to 16 kHz if needed). Sets `*out_events` bitmask
+   (PARATYPE_STREAM_EVENT_EOU | PARATYPE_STREAM_EVENT_EOB) when non-NULL. */
+paratype_result_t paratype_core_stream_feed(paratype_stream_t* stream,
+                                            const float* samples,
+                                            int n_samples,
+                                            int sample_rate,
+                                            int* out_events);
+
+/* Flush trailing audio and return any remaining finalized text. */
+paratype_result_t paratype_core_stream_finalize(paratype_stream_t* stream);
+
+/* Release a streaming session opened via paratype_core_stream_open. Safe on NULL. */
+void paratype_core_stream_close(paratype_stream_t* stream);
+
 /* Free strings allocated inside paratype_result_t or out_error. Safe on NULL. */
 void paratype_core_free_string(char* s);
 void paratype_core_free_result(paratype_result_t* res);

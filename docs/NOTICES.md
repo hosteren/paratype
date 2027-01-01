@@ -58,4 +58,8 @@ transcripts of the recordings. No audio is included.
 
 **Cohere Transcribe 2.0 Nano** (Cohere Labs, Apache-2.0; GGUF by handy-computer) was benchmarked. Paratype does not include or download it.
 
+## Design & Workflow Inspiration
+
+- **[anomalyco/hex](https://github.com/anomalyco/hex)** (MIT) — inspired Paratype's clean-room implementations of `Ctrl+Alt+V` re-paste, deterministic post-dictation transform hooks, `local-api.json` discovery + `/v1/streams`, read-only stdio `paratype mcp`, and atomic Voice+Screen+Ink `.ptnote` annotation bundles. No source code was copied.
+
 `scripts/setup-models.sh` pins each download to a revision and SHA-256.

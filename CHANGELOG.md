@@ -5,6 +5,12 @@ and command output may change between minor versions.
 
 ## Unreleased
 
+- **Instant re-paste shortcut:** press **Ctrl+Alt+V** (configurable in Settings → General) or run `paratype repaste` to re-paste the most recent dictation immediately.
+- **Deterministic transform pipeline:** ordered find/replace rules in Settings → Words & Snippets plus an opt-in shell-free external `flow.transform_command` (500 ms timeout, fails open, requires `--allow-exec` via CLI).
+- **Local API auto-discovery & live streaming:** writes owner-only (`0600`) `local-api.json` with an auto-generated 32-byte bearer token (removed on exit) and exposes `/v1/streams` (`f32`/`i16` 16 kHz mono PCM) backed by native Parakeet streaming when supported.
+- **Read-only stdio MCP server:** `paratype mcp` exposes BM25-ranked transcript search, meetings, meeting notes, and `.ptnote` annotations to coding agents with zero open ports.
+- **Voice + Screen + Ink annotations:** `paratype annotate [screen|window|region]` captures a screenshot, lets you draw vector marks while speaking, and publishes an atomic `.ptnote` bundle (`summary.md`, `annotation.json`, PNGs, WAV).
+- **Native Parakeet streaming C-API & engine presets:** exposed `paratype_core_stream_*` through `paratype_core.h` and `paratype-core-sys`, added `EN·Parakeet-EOU` discovery, and added "Bring your own" loopback presets for Cohere Transcribe 2 Nano and Qwen3-ASR in Settings → Speech.
 - **Audio pause-chunking for long recordings:** recordings over 30 seconds split at quiet pauses before transcription, keeping memory and word error rate bounded.
 - **Hybrid hotkey & soft sound cues:** choose Hold, Toggle, or Hybrid (short tap toggles, long hold stops on release), plus opt-in synthesized start/stop/rewrite/error chimes.
 - **Voice Rewrite Mode:** hold **Alt+Shift+Super** (or run `paratype rewrite`) over selected text to edit it by spoken instruction using local Flow or your configured HTTP backend.
