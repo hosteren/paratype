@@ -607,6 +607,22 @@ textview.paratype-text, textview.paratype-text text { background-color: @well; c
 button.paratype-look { background-image: none; background-color: transparent; color: @text; border: 2px solid transparent; border-radius: 10px; padding: 6px; }
 button.paratype-look:hover { border-color: @border; }
 button.paratype-look.chosen { border-color: @accent; }
+
+.paratype-segmented { border: 1px solid @border ; border-radius: $radius; background-color: @well; padding: 2px; }
+togglebutton.paratype-seg-btn { background-image: none; box-shadow: none; background-color: transparent; color: @muted; border: none; border-radius: $radius; padding: 4px 12px; font-weight: 600; font-size: 12px; }
+togglebutton.paratype-seg-btn:hover { color: @text; }
+togglebutton.paratype-seg-btn:checked { background-color: @accent; color: @accent_ink; }
+
+.paratype-model-card { background-color: @well; border: 1px solid @border ; border-radius: $radius; padding: 10px 12px; }
+.paratype-model-card.chosen { border-color: @accent; }
+.paratype-model-title { font-family: $ui_font; font-size: 13px; font-weight: 700; color: @text; }
+.paratype-model-meta { color: @muted; font-size: 11px; }
+.paratype-badge { background-color: @chip; color: @accent; border: 1px solid @border ; border-radius: 999px; padding: 1px 7px; font-size: 10px; font-weight: 700; }
+togglebutton.paratype-pin-btn { background-image: none; box-shadow: none; background-color: @chip; color: @muted; border: 1px solid @border ; border-radius: $radius; min-width: 28px; min-height: 26px; padding: 2px 8px; font-size: 13px; }
+togglebutton.paratype-pin-btn:checked { color: @accent; border-color: @accent; }
+expander.paratype-expander > title { color: @muted; font-size: 12px; font-weight: 600; }
+expander.paratype-expander > title:hover { color: @text; }
+
 .paratype-settings-footer { border-top: 1px solid @border ; padding: 10px 16px; }
 "#;
 

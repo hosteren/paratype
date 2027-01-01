@@ -12,10 +12,11 @@ mod maker;
 mod mcp;
 mod media;
 mod meeting;
+mod model_catalog;
+mod models_page;
 mod onboarding;
 mod pill;
 mod pipeline;
-mod profiles_page;
 mod prompts_page;
 mod recordings;
 mod rules_page;
@@ -53,18 +54,19 @@ use paratype_hotkey::{
 };
 use paratype_inject::{
     active_window, apply_exact_aliases, apply_snippets, ask_server, build_whisper_initial_prompt,
-    clean_hypotheses_with_http_fail_open, collapse_loop, compute_flow_max_tokens,
+    clean_hypotheses_with_http_uncertainty_fail_open, collapse_loop, compute_flow_max_tokens,
     copy_to_clipboard, diagnose_inject, effective_speculative_mode, encode_wav_pcm16,
-    format_flow_user_prompt, inject_text_with_options, is_cleartext_remote, learn_correction,
-    leaves_this_machine, log_text, match_app_rule, phonetic, retrieve_phonetic_hints,
+    format_flow_user_prompt_for_config, inject_text_with_options, is_cleartext_remote,
+    learn_correction, leaves_this_machine, log_text, match_app_rule, phonetic,
+    retrieve_phonetic_hints, rover::strip_unresolved_brackets, should_skip_adaptive_flow,
     should_skip_llm_fast_path_with_limit, strip_thinking_blocks, transcribe_via_api,
     verify_llm_output, ActiveWindow, CleanupMode, FlowBackend, FlowConfig, FlowPromptPack,
     FlowSpeculativeMode, FlowVerifyMode, GuardrailDecision, LocalStamp, PhoneticHint, SttProvider,
 };
 
 use crate::config::{
-    config_path, discover_flow_models, flair_css_path, load, prompts_path, save, save_prompts,
-    AppConfig, PillPosition, PreviewSize, PreviewStyle, ThemeMode,
+    config_path, flair_css_path, load, prompts_path, save, save_prompts, AppConfig, PillPosition,
+    PreviewSize, PreviewStyle, ThemeMode,
 };
 use crate::media::Media;
 use crate::pill::{PillPhase, PillWidgets};
@@ -73,7 +75,6 @@ use crate::pipeline::{
     keep_recording, rewrite_selection_headless, run_pipeline, spawn_worker, write_debug_wav, Job,
     JobKind,
 };
-use crate::server_rows::Server;
 use crate::settings::{resting_state, show_settings_window};
 use crate::sleeper::Sleeper;
 

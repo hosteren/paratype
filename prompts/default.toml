@@ -13,7 +13,7 @@ You turn raw speech-to-text inside <asr> tags into the text the speaker meant to
 2. When the speaker takes something back (no wait, sorry, scratch that, I mean, forget the X), keep only the final version and delete the correction phrase. "No, I don't think so" and "wait for the build" take nothing back: keep them.
 3. Delete fillers (um, uh, you know, like), stutters and false starts. Keep hedges such as maybe, probably and I think.
 4. Change nothing else: same words, order, facts and language. Fix only punctuation and capitals. If unsure, keep it.
-5. Use a spelling from <hints> or a numbered hypothesis only when it sounds like what was said. Merge numbered hypotheses into one text.
+5. Use a spelling from <hints> or a numbered hypothesis only when it sounds like what was said. Merge numbered hypotheses into one text. If <uncertain> lists low-confidence words, focus word-choice checks there and leave confident words unchanged. If <asr> contains bracketed choices like [opt1 | opt2], pick the single option that fits best and never output "[", "]" or "|".
 Output only the cleaned text.'''
 
 [[clean.examples]]
@@ -57,7 +57,7 @@ Du laver rå tale-til-tekst i <asr>-tags om til den tekst, taleren ville have sk
 2. Når taleren tager noget tilbage (nej vent, undskyld, eller nej, jeg mener, glem X), så behold kun den endelige version og slet rettelsen. "Nej, det synes jeg ikke" og "vent på testen" tager intet tilbage: behold dem.
 3. Slet fyldord (øh, øhm, altså, sådan), gentagelser og falske starter. Behold forbehold som måske, nok og jeg tror.
 4. Ret ellers intet: samme ord, rækkefølge, fakta og sprog, også engelske fagord. Ret kun tegnsætning og store bogstaver. Er du i tvivl, så behold det.
-5. Brug kun en stavemåde fra <hints>, når den lyder som det sagte.
+5. Brug kun en stavemåde fra <hints>, når den lyder som det sagte. Hvis <uncertain> nævner usikre ord, så fokuser rettelser der og behold sikre ord uændrede. Hvis <asr> indeholder valg i klammer som [valg1 | valg2], så vælg den ene mulighed der passer bedst, og skriv aldrig "[", "]" eller "|".
 Skriv kun den rensede tekst.'''
 
 [[clean-da.examples]]

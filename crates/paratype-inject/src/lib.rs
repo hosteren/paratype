@@ -11,18 +11,21 @@ use thiserror::Error;
 pub mod app_context;
 pub mod cloud;
 pub mod command_mode;
+pub mod download;
 pub mod guardrails;
 pub mod phonetic;
 pub mod prompts;
 pub mod remote;
+pub mod rover;
 pub mod snippets;
 pub mod transform;
 
 pub use app_context::{active_window, glob_match, match_app_rule, ActiveWindow, AppRule};
 
 pub use guardrails::{
-    apply_exact_aliases, collapse_loop, learn_correction, should_skip_llm_fast_path,
-    should_skip_llm_fast_path_with_limit, verify_llm_output, GuardrailDecision, LearnedCorrection,
+    apply_exact_aliases, collapse_loop, learn_correction, should_skip_adaptive_flow,
+    should_skip_llm_fast_path, should_skip_llm_fast_path_with_limit, verify_llm_output,
+    GuardrailDecision, LearnedCorrection,
 };
 pub use phonetic::{double_metaphone, retrieve_phonetic_hints, PhoneticHint};
 pub use prompts::PromptSet;
@@ -137,6 +140,18 @@ fn default_fast_path_max_words() -> u8 {
     4
 }
 
+fn default_low_conf_threshold() -> f32 {
+    0.65
+}
+
+fn default_adaptive_min_conf() -> f32 {
+    0.90
+}
+
+fn default_consensus_conf_threshold() -> f32 {
+    0.85
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FlowConfig {
@@ -182,6 +197,30 @@ pub struct FlowConfig {
     /// Default-OFF experiment: transform the primary selection with a spoken command.
     #[serde(default)]
     pub command_mode: bool,
+    /// Opt-in: annotate low-confidence ASR spans in `<uncertain>` tags for Flow cleanup.
+    #[serde(default)]
+    pub confidence_hints: bool,
+    /// Word confidence threshold below which a word is marked `<uncertain>`.
+    #[serde(default = "default_low_conf_threshold")]
+    pub low_conf_threshold: f32,
+    /// Opt-in: skip Flow cleanup on high-confidence, clean Clean-mode utterances.
+    #[serde(default)]
+    pub adaptive_gating: bool,
+    /// Minimum average ASR confidence required for adaptive gating to skip cleanup.
+    #[serde(default = "default_adaptive_min_conf")]
+    pub adaptive_min_conf: f32,
+    /// Optional secondary local ASR model path for cross-architecture consensus.
+    #[serde(default)]
+    pub secondary_asr_model: String,
+    /// Optional language allowlist for secondary ASR (empty = any; e.g. `["da"]`).
+    #[serde(default)]
+    pub secondary_asr_languages: Vec<String>,
+    /// Run secondary ASR when primary min word conf < threshold (`0.0` = always run).
+    #[serde(default = "default_consensus_conf_threshold")]
+    pub consensus_conf_threshold: f32,
+    /// Opt-in: align 2+ ASR hypotheses word-by-word with ROVER into `[opt1 | opt2]` puzzles.
+    #[serde(default)]
+    pub rover_alignment: bool,
     /// Kept in its own file, `prompts.toml`.
     #[serde(skip)]
     pub prompts: PromptSet,
@@ -215,6 +254,14 @@ impl Default for FlowConfig {
             speculative: FlowSpeculativeMode::Off,
             draft_model: String::new(),
             command_mode: false,
+            confidence_hints: false,
+            low_conf_threshold: default_low_conf_threshold(),
+            adaptive_gating: false,
+            adaptive_min_conf: default_adaptive_min_conf(),
+            secondary_asr_model: String::new(),
+            secondary_asr_languages: Vec::new(),
+            consensus_conf_threshold: default_consensus_conf_threshold(),
+            rover_alignment: false,
             prompts: PromptSet::default(),
             prompt_note: String::new(),
         }
@@ -735,6 +782,23 @@ pub fn detect_utterance_language(
     None
 }
 
+/// Returns `true` when secondary ASR is allowed to run for the detected utterance language.
+/// An empty `allowed_langs` list allows all languages; `"auto"` also allows all languages.
+pub fn secondary_asr_allowed(hypotheses: &[&str], allowed_langs: &[String]) -> bool {
+    if allowed_langs.is_empty()
+        || allowed_langs
+            .iter()
+            .any(|l| l.trim().eq_ignore_ascii_case("auto"))
+    {
+        return true;
+    }
+    let da_pref = ["da".to_string()];
+    let detected = detect_utterance_language(hypotheses, &da_pref).unwrap_or("en");
+    allowed_langs
+        .iter()
+        .any(|l| l.trim().eq_ignore_ascii_case(detected))
+}
+
 pub fn build_whisper_initial_prompt(vocabulary: &[String], replacements: &[String]) -> String {
     let mut terms: Vec<String> = Vec::new();
     let mut push_unique = |cand: &str| {
@@ -785,6 +849,66 @@ pub fn format_flow_user_prompt(hypotheses: &[&str], hints: &[PhoneticHint]) -> S
     user_message(hypotheses, &hints.join(", "))
 }
 
+/// Formats the Flow user message with optional `<uncertain>` low-confidence ASR tokens.
+/// When `uncertain_words` is empty, output is byte-identical to `format_flow_user_prompt`.
+pub fn format_flow_user_prompt_with_uncertainty(
+    hypotheses: &[&str],
+    hints: &[PhoneticHint],
+    uncertain_words: &[String],
+) -> String {
+    let base = format_flow_user_prompt(hypotheses, hints);
+    if uncertain_words.is_empty() {
+        return base;
+    }
+    let mut cleaned: Vec<String> = Vec::new();
+    for raw in uncertain_words {
+        let sanitized: String = raw
+            .chars()
+            .filter(|c| !matches!(c, '<' | '>' | '\n' | '\r' | ','))
+            .collect();
+        let trimmed = sanitized.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !cleaned.iter().any(|w| w.eq_ignore_ascii_case(trimmed)) {
+            cleaned.push(trimmed.to_string());
+        }
+        if cleaned.len() >= 8 {
+            break;
+        }
+    }
+    if cleaned.is_empty() {
+        base
+    } else {
+        format!("<uncertain>{}</uncertain>\n{base}", cleaned.join(", "))
+    }
+}
+
+/// Formats the Flow user message honoring `cfg.confidence_hints` and `cfg.rover_alignment`.
+pub fn format_flow_user_prompt_for_config(
+    cfg: &FlowConfig,
+    hypotheses: &[&str],
+    hints: &[PhoneticHint],
+    uncertain_words: &[String],
+) -> String {
+    let eff_uncertain = if cfg.confidence_hints {
+        uncertain_words
+    } else {
+        &[]
+    };
+    if cfg.rover_alignment && hypotheses.len() > 1 {
+        let aligned = rover::align_hypotheses(hypotheses);
+        let single = if aligned.disagreements > 0 {
+            aligned.puzzle_text.as_str()
+        } else {
+            aligned.majority_text.as_str()
+        };
+        format_flow_user_prompt_with_uncertainty(&[single], hints, eff_uncertain)
+    } else {
+        format_flow_user_prompt_with_uncertainty(hypotheses, hints, eff_uncertain)
+    }
+}
+
 /// How dictated words, and the examples in a prompt, are shown to the model.
 pub(crate) fn user_message(hypotheses: &[&str], hints: &str) -> String {
     let guesses: Vec<&str> = hypotheses
@@ -818,6 +942,15 @@ pub fn clean_hypotheses_with_http_fail_open(
     cfg: &FlowConfig,
     hypotheses: &[&str],
     preferred_languages: &[String],
+) -> FlowOutcome {
+    clean_hypotheses_with_http_uncertainty_fail_open(cfg, hypotheses, preferred_languages, &[])
+}
+
+pub fn clean_hypotheses_with_http_uncertainty_fail_open(
+    cfg: &FlowConfig,
+    hypotheses: &[&str],
+    preferred_languages: &[String],
+    uncertain_words: &[String],
 ) -> FlowOutcome {
     let aliased_storage: Vec<String> = hypotheses
         .iter()
@@ -858,13 +991,18 @@ pub fn clean_hypotheses_with_http_fail_open(
     let pack =
         cfg.prompts
             .pack_with_note(cfg.mode, preferred_languages, &hyp_refs, &cfg.prompt_note);
-    let user_prompt = format_flow_user_prompt(&hyp_refs, &hints);
+    let user_prompt = format_flow_user_prompt_for_config(cfg, &hyp_refs, &hints, uncertain_words);
     let max_tokens = compute_flow_max_tokens(cfg, &fallback);
 
     let t0 = Instant::now();
     match cloud::chat(cfg, &pack, &user_prompt, max_tokens) {
         Ok(raw_llm) => {
-            let decision = verify_llm_output(&hyp_refs, &raw_llm, cfg.mode);
+            let candidate = if cfg.rover_alignment {
+                rover::strip_unresolved_brackets(&raw_llm)
+            } else {
+                raw_llm
+            };
+            let decision = verify_llm_output(&hyp_refs, &candidate, cfg.mode);
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
             FlowOutcome {
                 text: decision.text,
@@ -1185,5 +1323,71 @@ mod tests {
         assert!(validate_draft_tokenizer_ids(&[1, 2], &[1, 2, 3]).is_err());
         let err = validate_draft_tokenizer_ids(&[1, 9, 3], &[1, 2, 3]).unwrap_err();
         assert!(err.contains("index 1"));
+    }
+
+    #[test]
+    fn uncertainty_prompt_and_flow_config_defaults() {
+        let cfg: FlowConfig = toml::from_str("mode = \"clean\"\n").expect("compat parse");
+        assert!(!cfg.confidence_hints);
+        assert!((cfg.low_conf_threshold - 0.65).abs() < 1e-6);
+        assert!(!cfg.adaptive_gating);
+        assert!((cfg.adaptive_min_conf - 0.90).abs() < 1e-6);
+        assert!(cfg.secondary_asr_model.is_empty());
+        assert!(cfg.secondary_asr_languages.is_empty());
+        assert!((cfg.consensus_conf_threshold - 0.85).abs() < 1e-6);
+
+        assert!(secondary_asr_allowed(&["Hello world"], &[]));
+        assert!(secondary_asr_allowed(
+            &["Hello world"],
+            &["auto".to_string()]
+        ));
+        assert!(secondary_asr_allowed(
+            &["Jeg skal mødes på tirsdag"],
+            &["da".to_string()]
+        ));
+        assert!(!secondary_asr_allowed(
+            &["Please ship the patch today"],
+            &["da".to_string()]
+        ));
+        assert!(secondary_asr_allowed(
+            &["Please ship the patch today"],
+            &["en".to_string()]
+        ));
+
+        let base = format_flow_user_prompt(&["hello world"], &[]);
+        assert_eq!(
+            format_flow_user_prompt_with_uncertainty(&["hello world"], &[], &[]),
+            base
+        );
+        let tagged = format_flow_user_prompt_with_uncertainty(
+            &["hello world"],
+            &[],
+            &[
+                "world".to_string(),
+                "WORLD".to_string(),
+                "<b>test</b>\n".to_string(),
+            ],
+        );
+        assert!(tagged.starts_with("<uncertain>world, btest/b</uncertain>\n"));
+        assert!(tagged.contains("<asr>hello world</asr>"));
+
+        assert!(!cfg.rover_alignment);
+        let numbered = format_flow_user_prompt_for_config(
+            &cfg,
+            &["ship the patch", "ship the batch"],
+            &[],
+            &[],
+        );
+        assert!(numbered.contains("1) ship the patch\n2) ship the batch"));
+
+        let mut rover_cfg = cfg;
+        rover_cfg.rover_alignment = true;
+        let puzzled = format_flow_user_prompt_for_config(
+            &rover_cfg,
+            &["ship the patch", "ship the batch"],
+            &[],
+            &[],
+        );
+        assert_eq!(puzzled, "<asr>ship the [patch | batch]</asr>");
     }
 }

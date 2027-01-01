@@ -417,11 +417,50 @@ impl AppConfig {
             .find(|name| !taken(name))
             .unwrap_or_default()
     }
+}
 
+pub fn models_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from(".cache"))
+        .join("paratype/models")
+}
+
+/// Returns `base`, common subfolders (`speech`, `cleanup`, `flow`), and any other direct child
+/// directories of `base`, deduplicated in deterministic order.
+pub fn models_search_dirs(base: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![base.to_path_buf()];
+    for name in ["speech", "cleanup", "flow"] {
+        let sub = base.join(name);
+        if sub.is_dir() {
+            dirs.push(sub);
+        }
+    }
+    if let Ok(entries) = fs::read_dir(base) {
+        let mut extra: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && !dirs.contains(p))
+            .collect();
+        extra.sort();
+        dirs.extend(extra);
+    }
+    dirs
+}
+
+/// Finds `filename` in `base` or any direct subfolder of `base`.
+pub fn find_model_in_dirs(base: &Path, filename: &str) -> Option<PathBuf> {
+    models_search_dirs(base)
+        .into_iter()
+        .map(|d| d.join(filename))
+        .find(|p| p.is_file())
+}
+
+impl AppConfig {
     pub fn ensure_discovered_profiles(&mut self) {
-        let models_dir = dirs::cache_dir()
-            .unwrap_or_else(|| PathBuf::from(".cache"))
-            .join("paratype/models");
+        self.ensure_discovered_profiles_in(&models_dir());
+    }
+
+    pub(crate) fn ensure_discovered_profiles_in(&mut self, models_dir: &Path) {
         let known = [
             ("EU·Parakeet", "parakeet-tdt-0.6b-v3-Q8_0.gguf", "auto"),
             (
@@ -459,12 +498,31 @@ impl AppConfig {
         self.asr_profiles
             .retain(|p| p.server().is_some() || Path::new(&p.model_path).exists());
 
+        let active_fname = Path::new(&self.model_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|_| Path::new(&self.model_path).is_file())
+            .map(str::to_string);
+
         for (name, filename, lang) in known {
-            let p = models_dir.join(filename);
-            if p.exists() {
+            // Prefer the user's explicit model_path if it already points to this filename
+            // (for example inside models/speech/<filename>).
+            let found = if active_fname.as_deref() == Some(filename) {
+                Some(PathBuf::from(&self.model_path))
+            } else {
+                find_model_in_dirs(models_dir, filename)
+            };
+            if let Some(p) = found {
                 let p_str = p.to_string_lossy().into_owned();
-                if let Some(existing) = self.asr_profiles.iter_mut().find(|x| x.model_path == p_str)
-                {
+                let same_file = |x: &AsrProfile| {
+                    x.model_path == p_str
+                        || (x.server().is_none()
+                            && Path::new(&x.model_path)
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                == Some(filename))
+                };
+                if let Some(existing) = self.asr_profiles.iter_mut().find(|x| same_file(x)) {
                     // Follows a release that renames a model. Our names have a "·";
                     // a name someone chose is theirs.
                     if existing.name.contains('·') && existing.name != name {
@@ -474,6 +532,9 @@ impl AppConfig {
                             }
                         }
                         existing.name = name.to_string();
+                    }
+                    if existing.model_path != p_str && active_fname.as_deref() == Some(filename) {
+                        existing.model_path = p_str;
                     }
                 } else {
                     self.asr_profiles.push(AsrProfile {
@@ -598,36 +659,51 @@ fn is_cleanup_model(file: &str) -> bool {
 }
 
 pub fn discover_flow_models() -> Vec<(String, String)> {
-    let models_dir = dirs::cache_dir()
-        .unwrap_or_else(|| PathBuf::from(".cache"))
-        .join("paratype/models");
-    let Ok(entries) = fs::read_dir(&models_dir) else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+    discover_flow_models_in(&models_dir())
+}
+
+pub(crate) fn discover_flow_models_in(base: &Path) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String, String)> = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
+    for dir in models_search_dirs(base) {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
-        if !is_cleanup_model(fname) {
-            continue;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_cleanup_model(fname) {
+                continue;
+            }
+            if !seen_names.insert(fname.to_string()) {
+                continue;
+            }
+            let mib = entry
+                .metadata()
+                .map(|m| m.len() / (1024 * 1024))
+                .unwrap_or(0);
+            let stem = fname.strip_suffix(".gguf").unwrap_or(fname);
+            found.push((
+                fname.to_string(),
+                format!("{stem} ({mib} MiB)"),
+                path.to_string_lossy().into_owned(),
+            ));
         }
-        let mib = entry
-            .metadata()
-            .map(|m| m.len() / (1024 * 1024))
-            .unwrap_or(0);
-        let stem = fname.strip_suffix(".gguf").unwrap_or(fname);
-        found.push((
-            format!("{stem} ({mib} MiB)"),
-            path.to_string_lossy().into_owned(),
-        ));
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.sort_by(|a, b| {
+        crate::model_catalog::cleanup_rank(&a.0)
+            .cmp(&crate::model_catalog::cleanup_rank(&b.0))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     found
+        .into_iter()
+        .map(|(_, label, path)| (label, path))
+        .collect()
 }
 
 pub fn config_path() -> PathBuf {
@@ -1113,5 +1189,43 @@ api_key = "sk-planted"
         let allowed = cfg.with_app_rule(&rule);
         assert_eq!(allowed.stt.provider, SttProvider::Api);
         assert_eq!(allowed.profile, "English");
+    }
+
+    #[test]
+    fn discovers_models_in_subfolders_and_orders_cleanup_by_quality() {
+        let dir = std::env::temp_dir().join(format!("paratype-subfolders-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("speech")).unwrap();
+        fs::create_dir_all(dir.join("cleanup")).unwrap();
+
+        let da_path = dir.join("speech/pianissimo-da-Q8_0.gguf");
+        fs::write(&da_path, b"stub").unwrap();
+        fs::write(dir.join("Bonsai-8B-Q1_0.gguf"), b"stub").unwrap();
+        fs::write(dir.join("cleanup/Qwen3.5-4B-Q4_K_M.gguf"), b"stub").unwrap();
+        fs::write(dir.join("cleanup/Qwen3.5-9B-Q4_K_M.gguf"), b"stub").unwrap();
+        // Duplicate in base should not double-list
+        fs::write(dir.join("pianissimo-da-Q8_0.gguf"), b"stub").unwrap();
+
+        let mut cfg = AppConfig {
+            model_path: da_path.to_string_lossy().into_owned(),
+            ..AppConfig::default()
+        };
+        cfg.ensure_discovered_profiles_in(&dir);
+        let da_profiles: Vec<&AsrProfile> = cfg
+            .asr_profiles
+            .iter()
+            .filter(|p| p.name == "DA·Pianissimo")
+            .collect();
+        assert_eq!(da_profiles.len(), 1);
+        assert_eq!(da_profiles[0].model_path, da_path.to_string_lossy());
+
+        let cleanup = discover_flow_models_in(&dir);
+        let names: Vec<&str> = cleanup.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(names.len(), 3);
+        assert!(names[0].starts_with("Qwen3.5-4B"), "{names:?}");
+        assert!(names[1].starts_with("Qwen3.5-9B"), "{names:?}");
+        assert!(names[2].starts_with("Bonsai-8B"), "{names:?}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

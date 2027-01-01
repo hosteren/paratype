@@ -61,7 +61,7 @@ pub(crate) fn show_onboarding_wizard(
     c1.append(&model_lbl);
     note(
         &c1,
-        "Speech recognition runs locally on your CPU by default. Cloud voice APIs are strictly opt-in in Settings → Speech.",
+        "Speech recognition runs locally on your CPU by default. Cloud voice APIs are strictly opt-in in Settings → Models.",
     );
 
     // Step 2: Live microphone test

@@ -15,8 +15,8 @@ machine-readable output; errors go to stderr.
 | `paratype annotate [screen\|window\|region] \| list [--json] \| show <id>` | capture screenshot + ink marks + voice narration into an atomic `.ptnote` bundle |
 | `paratype mcp` | run a read-only stdio MCP server (`list_meetings`, `search_transcripts`, `get_transcript`, `get_meeting_notes`, `list_annotations`) |
 | `paratype history list [--limit N] \| search <q> \| stats \| export <file> \| clear [--json]` | query, export, or clear opt-in local dictation history |
-| `paratype profile next` \| `<name>` | switch speech profile in the running app. `next` goes round the ones ticked in Settings → Speech; a server you did not tick needs `--allow-remote` |
-| `paratype transcribe <file.wav>… [--model m] [--json]` | print what was said; nothing is typed or stored |
+| `paratype profile next` \| `<name>` | switch speech profile in the running app. `next` goes round the ones pinned with `★` in Settings → Models; a server you did not pin needs `--allow-remote` |
+| `paratype transcribe <file.wav>… [--model m] [--lang l] [--words] [--nbest] [--json]` | print what was said (plus word confidences / N-best when requested); nothing is typed or stored |
 | `paratype config get [key] [--json]` | show settings; API keys are never printed |
 | `paratype config set <key> <value>` | change one setting, checked for name and type |
 | `paratype config path` | where the config file is |
@@ -25,7 +25,7 @@ machine-readable output; errors go to stderr.
 | `paratype recordings list [--json]` \| `review` \| `delete <name\|all>` | your opt-in recordings |
 | `paratype replay [model]` | transcribe the recordings again and score them |
 | `paratype score <clips.jsonl> [--model m]` | word error rate of a model (always JSON) |
-| `paratype clean <cases.jsonl> [--model m] [--prompts p.toml]` | run cleanup on test cases, with the app's own prompts and safety checks (always JSON) |
+| `paratype clean <cases.jsonl> [--model m] [--prompts p.toml] [--confidence-hints] [--adaptive-gating] [--adaptive-min-conf f] [--rover] [--verify off\|diff\|restt]` | run cleanup on test cases, with the app's own prompts and safety checks (always JSON) |
 | `paratype theme …` | list, copy, check, preview, add and [describe themes](THEMES.md) |
 | `paratype settings --png <folder>` | save a picture of every Settings page; changes nothing |
 

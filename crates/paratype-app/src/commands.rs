@@ -387,21 +387,34 @@ fn heard(cfg: &AppConfig, engine: Option<&Engine>, wav: &Path) -> Result<String,
 
 /// Transcribes audio files and prints the text. Nothing is typed or stored.
 pub fn transcribe(args: &[String]) -> i32 {
+    const USAGE: &str =
+        "transcribe <file.wav>… [--model <path>] [--lang <lang>] [--words] [--nbest] [--json]";
     let (as_json, rest) = split(args, "--json");
     let mut cfg = loaded_config();
     let mut files = Vec::new();
+    let mut with_words = false;
+    let mut with_nbest = false;
     let mut words = rest.iter();
     while let Some(word) = words.next() {
         match *word {
             "--model" => match words.next() {
                 Some(model) => cfg.use_file(model),
-                None => return usage("transcribe <file.wav>… [--model <path>] [--json]"),
+                None => return usage(USAGE),
             },
+            "--lang" => match words.next() {
+                Some(lang) => {
+                    cfg.language = (*lang).to_string();
+                    cfg.profile.clear();
+                }
+                None => return usage(USAGE),
+            },
+            "--words" => with_words = true,
+            "--nbest" => with_nbest = true,
             file => files.push(PathBuf::from(file)),
         }
     }
     if files.is_empty() {
-        return usage("transcribe <file.wav>… [--model <path>] [--json]");
+        return usage(USAGE);
     }
     let engine = match open_engine(&cfg) {
         Ok(engine) => engine,
@@ -410,13 +423,76 @@ pub fn transcribe(args: &[String]) -> i32 {
     let mut failed = false;
     let mut results = Vec::new();
     for file in files {
-        let text = heard(&cfg, engine.as_ref(), &file);
-        match text {
-            Ok(text) => {
+        let outcome = if with_words || with_nbest {
+            recordings::load_wav(&file).and_then(|(samples, rate)| {
+                let lang = cfg.effective_asr_language();
+                let eng = engine.as_ref().ok_or("no local engine loaded")?;
+                let mut text = String::new();
+                let mut ms = 0.0;
+                let mut avg_conf = None;
+                let mut min_conf = None;
+                let mut word_list = None;
+                let mut hypotheses = None;
+                if with_words {
+                    let wout = eng
+                        .transcribe_pcm_words_with_prompt(&samples, rate, lang, None)
+                        .map_err(|e| e.to_string())?;
+                    text = wout.text;
+                    ms += wout.transcribe_ms;
+                    if !wout.words.is_empty() {
+                        avg_conf = Some(wout.avg_conf);
+                        min_conf = Some(wout.min_conf);
+                    }
+                    word_list = Some(wout.words);
+                }
+                if with_nbest {
+                    let nb = eng
+                        .transcribe_pcm_nbest_with_prompt(&samples, rate, 6, 3, lang, None)
+                        .map_err(|e| e.to_string())?;
+                    ms += nb.transcribe_ms;
+                    if text.is_empty() {
+                        text = nb
+                            .hypotheses
+                            .first()
+                            .map(|h| h.text.clone())
+                            .unwrap_or_default();
+                    }
+                    hypotheses = Some(
+                        nb.hypotheses
+                            .into_iter()
+                            .map(|h| h.text)
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                let mut obj = json!({
+                    "file": file,
+                    "text": text,
+                    "ms": (ms * 10.0).round() / 10.0,
+                });
+                if let Some(a) = avg_conf {
+                    obj["avg_conf"] = json!(a);
+                }
+                if let Some(m) = min_conf {
+                    obj["min_conf"] = json!(m);
+                }
+                if let Some(w) = word_list {
+                    obj["words"] = json!(w);
+                }
+                if let Some(h) = hypotheses {
+                    obj["hypotheses"] = json!(h);
+                }
+                Ok((text, obj))
+            })
+        } else {
+            heard(&cfg, engine.as_ref(), &file)
+                .map(|text| (text.clone(), json!({ "file": file, "text": text })))
+        };
+        match outcome {
+            Ok((text, obj)) => {
                 if !as_json {
                     println!("{}", paratype_inject::displayable(&text));
                 }
-                results.push(json!({ "file": file, "text": text }));
+                results.push(obj);
             }
             Err(err) => {
                 failed = true;

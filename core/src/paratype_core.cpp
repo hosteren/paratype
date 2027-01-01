@@ -161,6 +161,24 @@ bool transcribe_whisper_16k(struct whisper_context* wctx,
         pcm_len = static_cast<int>(buf.size());
     }
 
+    int pad_ms = 0;
+    if (const char* pad_env = std::getenv("PARATYPE_WHISPER_PAD_MS")) {
+        char* end = nullptr;
+        const long parsed = std::strtol(pad_env, &end, 10);
+        if (end != pad_env) {
+            pad_ms = static_cast<int>(std::clamp(parsed, 0L, 2000L));
+        }
+    }
+    std::vector<float> padded;
+    if (pad_ms > 0) {
+        const int lead_samples = pad_ms * (WHISPER_SAMPLE_RATE / 1000);
+        const int tail_samples = (pad_ms + 100) * (WHISPER_SAMPLE_RATE / 1000);
+        padded.assign(static_cast<size_t>(lead_samples + pcm_len + tail_samples), 0.0f);
+        std::copy(pcm_ptr, pcm_ptr + pcm_len, padded.begin() + lead_samples);
+        pcm_ptr = padded.data();
+        pcm_len = static_cast<int>(padded.size());
+    }
+
     int beam_size = std::clamp(g_whisper_beam_size.load(std::memory_order_relaxed), 1, 10);
     if (const char* b_env = std::getenv("PARATYPE_WHISPER_BEAM_SIZE")) {
         const int parsed = std::atoi(b_env);
@@ -538,6 +556,136 @@ paratype_result_t paratype_core_transcribe_pcm_nbest_json(paratype_engine_t* eng
                                                           const char* lang) {
     return paratype_core_transcribe_pcm_nbest_prompt_json(
         engine, samples, n_samples, sample_rate, beam_size, nbest, lang, nullptr);
+}
+
+paratype_result_t paratype_core_transcribe_pcm_words_json(paratype_engine_t* engine,
+                                                          const float* samples,
+                                                          int n_samples,
+                                                          int sample_rate,
+                                                          const char* lang,
+                                                          const char* initial_prompt) try {
+    paratype_result_t res{nullptr, nullptr, 0.0, 1};
+    if (!engine || (!engine->ctx && !engine->wctx)) {
+        res.error = dup_cstr("engine handle is null");
+        return res;
+    }
+    if (!samples || n_samples <= 0) {
+        res.error = dup_cstr("PCM buffer is empty");
+        return res;
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    if (engine->backend == AsrBackend::Whisper) {
+        std::string text;
+        std::string err;
+        if (!transcribe_whisper_16k(
+                engine->wctx, samples, n_samples, sample_rate, lang, initial_prompt, text, err)) {
+            res.transcribe_ms = elapsed_ms(t0);
+            res.error = dup_cstr(err.c_str());
+            res.code = 2;
+            return res;
+        }
+        const int n_seg = whisper_full_n_segments(engine->wctx);
+        const whisper_token eot = whisper_token_eot(engine->wctx);
+        std::string words_json;
+        words_json.reserve(text.size() * 4 + 32);
+        std::string cur_word;
+        float cur_min_p = 1.0f;
+        bool has_word = false;
+        auto flush_word = [&]() {
+            if (cur_word.empty()) {
+                return;
+            }
+            if (has_word) {
+                words_json.push_back(',');
+            }
+            char pbuf[16];
+            std::snprintf(pbuf, sizeof(pbuf), "%.4f", std::clamp(cur_min_p, 0.0f, 1.0f));
+            words_json += "{\"w\":\"";
+            words_json += json_escape(cur_word);
+            words_json += "\",\"conf\":";
+            words_json += pbuf;
+            words_json.push_back('}');
+            has_word = true;
+            cur_word.clear();
+            cur_min_p = 1.0f;
+        };
+        for (int s = 0; s < n_seg; ++s) {
+            const int n_tok = whisper_full_n_tokens(engine->wctx, s);
+            for (int t = 0; t < n_tok; ++t) {
+                const whisper_token_data data = whisper_full_get_token_data(engine->wctx, s, t);
+                if (data.id >= eot) {
+                    continue;
+                }
+                const char* raw_tok = whisper_full_get_token_text(engine->wctx, s, t);
+                if (!raw_tok) {
+                    continue;
+                }
+                const float prob = std::clamp(data.p, 0.0f, 1.0f);
+                for (const unsigned char* p = reinterpret_cast<const unsigned char*>(raw_tok); *p; ++p) {
+                    if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+                        flush_word();
+                    } else {
+                        cur_word.push_back(static_cast<char>(*p));
+                        cur_min_p = std::min(cur_min_p, prob);
+                    }
+                }
+            }
+            flush_word();
+        }
+        std::string payload = std::string("{\"text\":\"") + json_escape(text) +
+                              "\",\"words\":[" + words_json + "]}";
+        res.transcribe_ms = elapsed_ms(t0);
+        res.text = dup_cstr(payload.c_str());
+        res.code = 0;
+        return res;
+    }
+
+    const std::vector<float> pcm = dithered_copy(samples, n_samples);
+    const int n_clips = 1;
+    const int lengths[1] = {n_samples};
+    char* arr_json = parakeet_capi_transcribe_pcm_batch_json_lang(
+        engine->ctx, pcm.data(), lengths, n_clips, sample_rate, 0, lang);
+    if (!arr_json && lang && lang[0] != '\0') {
+        arr_json = parakeet_capi_transcribe_pcm_batch_json_lang(
+            engine->ctx, pcm.data(), lengths, n_clips, sample_rate, 0, nullptr);
+    }
+    if (arr_json) {
+        std::string trimmed = trim_ascii(arr_json);
+        parakeet_capi_free_string(arr_json);
+        // Unwrap the single-element JSON array `[ {...} ]` into `{...}`.
+        if (trimmed.size() >= 2 && trimmed.front() == '[' && trimmed.back() == ']') {
+            trimmed = trim_ascii(trimmed.substr(1, trimmed.size() - 2));
+        }
+        res.transcribe_ms = elapsed_ms(t0);
+        res.text = dup_cstr(trimmed.c_str());
+        res.code = 0;
+        return res;
+    }
+
+    // Fallback for Parakeet models that do not emit batch word JSON.
+    char* text = parakeet_capi_transcribe_pcm_lang(
+        engine->ctx, pcm.data(), n_samples, sample_rate, 0, lang);
+    if (!text && lang && lang[0] != '\0') {
+        text = parakeet_capi_transcribe_pcm_lang(
+            engine->ctx, pcm.data(), n_samples, sample_rate, 0, nullptr);
+    }
+    res.transcribe_ms = elapsed_ms(t0);
+    if (!text) {
+        const char* err = parakeet_capi_last_error(engine->ctx);
+        res.error = dup_cstr((err && err[0]) ? err : "words transcription failed");
+        res.code = 2;
+        return res;
+    }
+    std::string payload = std::string("{\"text\":\"") + json_escape(text) + "\",\"words\":[]}";
+    parakeet_capi_free_string(text);
+    res.text = dup_cstr(payload.c_str());
+    res.code = 0;
+    return res;
+} catch (const std::exception& e) {
+    return paratype_result_t{nullptr, dup_cstr(e.what()), 0.0, 3};
+} catch (...) {
+    return paratype_result_t{nullptr, dup_cstr("unknown C++ error"), 0.0, 3};
 }
 
 paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,

@@ -231,132 +231,9 @@ pub(crate) fn show_settings_window(
         cfg.preserve_clipboard,
     );
 
-    // --- Speech: where recognition happens ---
-    let speech = page(&stack, "speech", "Speech");
-    let speech_card = card(&speech, "Turning speech into words");
-    let profile_page = profiles_page::build(&speech, &speech_card, &cfg);
-
-    // --- Cleanup ---
-    let cleanup = page(&stack, "cleanup", "Cleanup");
-    let clean_card = card(&cleanup, "Tidying up what you said");
-    let flow_mode_dropdown =
-        DropDown::from_strings(&["Off: exactly what was heard", "Clean", "Concise", "Code"]);
-    flow_mode_dropdown.set_selected(match cfg.flow.mode {
-        CleanupMode::Off => 0,
-        CleanupMode::Clean => 1,
-        CleanupMode::Concise => 2,
-        CleanupMode::Code => 3,
-    });
-    row(
-        &clean_card,
-        "Style",
-        "Clean: punctuation, no fillers, and only the last version when you correct yourself. Concise: also shorter. Code: commands, paths and names.",
-        &flow_mode_dropdown,
-    );
-    let cleanup_box = make_group(&clean_card);
-    let flow_backend_dropdown = DropDown::from_strings(&[
-        "Automatic",
-        "On this computer",
-        "In the cloud or on a server",
-    ]);
-    flow_backend_dropdown.set_selected(match cfg.flow.backend {
-        FlowBackend::Auto => 0,
-        FlowBackend::InProcess => 1,
-        FlowBackend::Http => 2,
-    });
-    row(
-        &cleanup_box,
-        "Where",
-        "Automatic uses the model on this computer, or a server at the address you set if there is no model.",
-        &flow_backend_dropdown,
-    );
-    let flow_local_box = make_group(&cleanup_box);
-    let flow_models = discover_flow_models();
-    let mut flow_labels: Vec<String> = flow_models.iter().map(|(l, _)| l.clone()).collect();
-    if flow_labels.is_empty() {
-        flow_labels.push("No model found".to_string());
-    }
-    let flow_label_refs: Vec<&str> = flow_labels.iter().map(String::as_str).collect();
-    let flow_model_dropdown = DropDown::from_strings(&flow_label_refs);
-    if let Some(idx) = flow_models
-        .iter()
-        .position(|(_, p)| *p == cfg.flow_model_path)
-    {
-        flow_model_dropdown.set_selected(idx as u32);
-    }
-    row(
-        &flow_local_box,
-        "Model",
-        "Bigger models make fewer mistakes, but need more graphics memory and time.",
-        &flow_model_dropdown,
-    );
-    let verdict = note(&flow_local_box, "");
-    {
-        let models = flow_models.clone();
-        let show = move |dd: &DropDown| {
-            let path = models.get(dd.selected() as usize).map(|(_, p)| p.as_str());
-            verdict.set_text(tested(path.unwrap_or_default()));
-        };
-        show(&flow_model_dropdown);
-        flow_model_dropdown.connect_selected_notify(show);
-    }
-    let server_box = make_group(&cleanup_box);
-    let flow_server = server_rows::build(
-        &server_box,
-        Server {
-            url: cfg.flow.endpoint.clone(),
-            model: cfg.flow.model.clone(),
-            key: cfg.flow.api_key.clone(),
-            key_env: cfg.flow.api_key_env.clone(),
-        },
-        false,
-    );
-    let test = Button::with_label("Test it");
-    test.add_css_class("paratype-icon-btn");
-    test.set_halign(gtk4::Align::End);
-    test.set_tooltip_text(Some("Sends one made-up sentence to the server above."));
-    server_box.append(&test);
-    let test_result = note(&server_box, "");
-    {
-        let test_result = test_result.clone();
-        flow_server.on_change(move || test_result.set_text(""));
-    }
-    {
-        let (server, cfg) = (Rc::clone(&flow_server), cfg.flow.clone());
-        test.connect_clicked(move |test| {
-            let mut trial = cfg.clone();
-            server.read().put_in(&mut trial);
-            trial.mode = CleanupMode::Clean;
-            trial.fast_path_bypass = false;
-            test.set_sensitive(false);
-            test_result.set_text("Sending…");
-            let (test, result) = (test.clone(), test_result.clone());
-            gtk4::glib::spawn_future_local(async move {
-                let said = "um so let's meet at three no wait four";
-                let done = gio::spawn_blocking(move || {
-                    clean_hypotheses_with_http_fail_open(&trial, &[said], &[])
-                })
-                .await;
-                test.set_sensitive(true);
-                result.set_text(&match done {
-                    Ok(out) if out.cleaned => {
-                        format!(
-                            "\u{201c}{said}\u{201d} became \u{201c}{}\u{201d} in {:.0} ms.",
-                            out.text, out.elapsed_ms
-                        )
-                    }
-                    Ok(out) => format!(
-                        "It did not work: {}.",
-                        out.fallback_reason.unwrap_or_default()
-                    ),
-                    Err(_) => "Something went wrong.".to_string(),
-                });
-            });
-        });
-    }
-    show_when(&flow_backend_dropdown, &flow_local_box, |i| i != 2);
-    show_when(&flow_backend_dropdown, &server_box, |i| i == 2);
-    show_when(&flow_mode_dropdown, &cleanup_box, |i| i != 0);
+    // --- Models: unified Speech & Cleanup selection ---
+    let models = page(&stack, "models", "Models");
+    let models_page = models_page::build(&models, &cfg);
 
     // --- Words & Snippets ---
     let words = page(&stack, "words", "Words & Snippets");
@@ -570,20 +447,7 @@ pub(crate) fn show_settings_window(
         "Changes to Local API settings apply after restarting Paratype.",
     );
 
-    let rec_model_card = card(&advanced, "Speech recognition");
-    let lang_entry = entry_row(
-        &rec_model_card,
-        "Force a language",
-        "auto, or a code such as da or en. For speech profiles whose own language is auto.",
-        &cfg.language,
-    );
-    let model_entry = wide_entry(
-        &rec_model_card,
-        "Model file",
-        "Filled in by the choice under Speech.",
-        &cfg.model_path,
-    );
-    profile_page.fill_in_file(&model_entry);
+    let rec_model_card = card(&advanced, "Whisper tuning");
     let beam_entry = entry_row(
         &rec_model_card,
         "Whisper beam size",
@@ -597,22 +461,7 @@ pub(crate) fn show_settings_window(
         &format!("{:.2}", cfg.whisper_temp_inc),
     );
 
-    let flow_card = card(&advanced, "Cleanup");
-    let flow_model_entry = wide_entry(
-        &flow_card,
-        "Model file",
-        "Filled in by the choice under Cleanup.",
-        &cfg.flow_model_path,
-    );
-    {
-        let fme = flow_model_entry.clone();
-        let fms = flow_models.clone();
-        flow_model_dropdown.connect_selected_notify(move |dd| {
-            if let Some((_, p)) = fms.get(dd.selected() as usize) {
-                fme.set_text(p);
-            }
-        });
-    }
+    let flow_card = card(&advanced, "Cleanup guardrails");
     let nbest_switch = switch_row(
         &flow_card,
         "Compare several guesses",
@@ -708,7 +557,6 @@ pub(crate) fn show_settings_window(
 
         let mic_idx = mic_dropdown.selected() as usize;
         next.audio_device = mic_ids.get(mic_idx).cloned().unwrap_or_default();
-        next.language = lang_entry.text().trim().to_string();
         next.preferred_languages = lang_checks
             .iter()
             .filter_map(|(code, cb)| {
@@ -830,20 +678,7 @@ pub(crate) fn show_settings_window(
             }
         }
         paratype_core_sys::set_whisper_params(next.whisper_beam_size, next.whisper_temp_inc);
-        next.flow.mode = match flow_mode_dropdown.selected() {
-            1 => CleanupMode::Clean,
-            2 => CleanupMode::Concise,
-            3 => CleanupMode::Code,
-            _ => CleanupMode::Off,
-        };
-        next.flow.backend = match flow_backend_dropdown.selected() {
-            1 => FlowBackend::InProcess,
-            2 => FlowBackend::Http,
-            _ => FlowBackend::Auto,
-        };
-        next.flow_model_path = flow_model_entry.text().trim().to_string();
-        flow_server.read().put_in(&mut next.flow);
-        profile_page.save(&mut next, model_entry.text().trim());
+        models_page.save(&mut next);
         warn_cleartext(&next);
         words_page.save(&mut next);
         rules_page.save(&mut next);
@@ -986,46 +821,6 @@ pub(crate) fn resting_state(cfg: AppConfig) -> RuntimeState {
     }
 }
 
-/// What the benchmark says about a cleanup model (`docs/BENCHMARKS.md`).
-fn tested(path: &str) -> &'static str {
-    let name = path.rsplit('/').next().unwrap_or_default();
-    TESTED
-        .iter()
-        .find(|(model, _)| name.starts_with(model))
-        .map_or("", |(_, verdict)| verdict)
-}
-
-const TESTED: &[(&str, &str)] = &[
-    (
-        "Qwen3.5-4B",
-        "Recommended. Leaves 7% wrong words in our messy speech test, where no cleanup leaves 27%.",
-    ),
-    (
-        "Qwen3.5-9B",
-        "The most accurate we tested: 5% wrong words, where no cleanup leaves 27%. Needs 6 GB of graphics memory.",
-    ),
-    (
-        "Ternary-Bonsai-2-9B",
-        "10% wrong words in our messy speech test, where no cleanup leaves 27%.",
-    ),
-    (
-        "munin-qwen3.5-9B",
-        "14% wrong words in our messy speech test. Qwen3.5-9B is the same size and does better.",
-    ),
-    (
-        "Ternary-Bonsai-2-4B",
-        "15% wrong words in our messy speech test. Qwen3.5-4B does better.",
-    ),
-    (
-        "Bonsai-8B",
-        "Not recommended: 20% wrong words in our messy speech test, where no cleanup leaves 27%.",
-    ),
-    (
-        "Ternary-Bonsai-2-2B",
-        "Not recommended: 24% wrong words in our messy speech test, where no cleanup leaves 27%.",
-    ),
-];
-
 /// One entry in the sidebar, with its own scrolling.
 fn page(stack: &Stack, name: &str, title: &str) -> GtkBox {
     let content = GtkBox::builder()
@@ -1115,16 +910,6 @@ pub(crate) fn secret_row(parent: &GtkBox, text: &str, tip: &str, value: &str) ->
     entry
 }
 
-/// For long values: the field gets its own line.
-fn wide_entry(parent: &GtkBox, text: &str, tip: &str, value: &str) -> Entry {
-    let entry = Entry::builder().text(value).build();
-    entry.set_tooltip_text(Some(tip));
-    entry.update_property(&[gtk4::accessible::Property::Label(text)]);
-    parent.append(&title(text, tip));
-    parent.append(&entry);
-    entry
-}
-
 pub(crate) fn switch_row(parent: &GtkBox, text: &str, tip: &str, active: bool) -> Switch {
     let switch = Switch::builder().active(active).build();
     row(parent, text, tip, &switch);
@@ -1152,10 +937,4 @@ pub(crate) fn text_area(parent: &GtkBox, text: &str, height: i32) -> (GtkBox, Te
     frame.append(&scroller);
     parent.append(&frame);
     (frame, view)
-}
-
-fn show_when(dropdown: &DropDown, target: &GtkBox, visible: fn(u32) -> bool) {
-    target.set_visible(visible(dropdown.selected()));
-    let target = target.clone();
-    dropdown.connect_selected_notify(move |dd| target.set_visible(visible(dd.selected())));
 }

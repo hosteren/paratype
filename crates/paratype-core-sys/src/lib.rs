@@ -4,7 +4,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::AtomicI32;
 use std::sync::Mutex;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[repr(C)]
@@ -80,6 +80,14 @@ extern "C" {
         sample_rate: c_int,
         beam_size: c_int,
         nbest: c_int,
+        lang: *const c_char,
+        initial_prompt: *const c_char,
+    ) -> ParatypeResultRaw;
+    fn paratype_core_transcribe_pcm_words_json(
+        engine: *mut ParatypeEngineOpaque,
+        samples: *const c_float,
+        n_samples: c_int,
+        sample_rate: c_int,
         lang: *const c_char,
         initial_prompt: *const c_char,
     ) -> ParatypeResultRaw;
@@ -173,6 +181,66 @@ pub struct NBestOutput {
 struct NBestPayload {
     #[serde(default)]
     hypotheses: Vec<NBestHypothesis>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WordConfidence {
+    pub w: String,
+    #[serde(default = "default_word_conf")]
+    pub conf: f32,
+}
+
+fn default_word_conf() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone)]
+pub struct WordsOutput {
+    pub text: String,
+    pub words: Vec<WordConfidence>,
+    pub avg_conf: f32,
+    pub min_conf: f32,
+    pub transcribe_ms: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct WordsPayload {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    words: Vec<WordConfidence>,
+}
+
+fn parse_words_payload(raw_json: &str, transcribe_ms: f64) -> Option<WordsOutput> {
+    let trimmed = raw_json.trim();
+    let payload: WordsPayload = if trimmed.starts_with('[') {
+        let mut arr: Vec<WordsPayload> = serde_json::from_str(trimmed).ok()?;
+        if arr.is_empty() {
+            return None;
+        }
+        arr.remove(0)
+    } else {
+        serde_json::from_str(trimmed).ok()?
+    };
+    let (avg_conf, min_conf) = if payload.words.is_empty() {
+        (1.0, 1.0)
+    } else {
+        let mut sum = 0.0f32;
+        let mut min_c = 1.0f32;
+        for w in &payload.words {
+            let c = w.conf.clamp(0.0, 1.0);
+            sum += c;
+            min_c = min_c.min(c);
+        }
+        (sum / payload.words.len() as f32, min_c)
+    };
+    Some(WordsOutput {
+        text: payload.text.trim().to_string(),
+        words: payload.words,
+        avg_conf,
+        min_conf,
+        transcribe_ms,
+    })
 }
 
 struct Handle(NonNull<ParatypeEngineOpaque>);
@@ -542,6 +610,60 @@ impl Engine {
         })
     }
 
+    pub fn transcribe_pcm_words_with_prompt(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        lang: Option<&str>,
+        initial_prompt: Option<&str>,
+    ) -> Result<WordsOutput, CoreError> {
+        if samples.is_empty() {
+            return Err(CoreError::EmptyAudio);
+        }
+        let c_lang = match lang {
+            Some(l) if !l.trim().is_empty() => Some(CString::new(l.trim())?),
+            _ => None,
+        };
+        let c_prompt = match initial_prompt {
+            Some(p) if !p.trim().is_empty() => Some(CString::new(p.trim())?),
+            _ => None,
+        };
+        let lang_ptr = c_lang.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let prompt_ptr = c_prompt.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+
+        let guard = self.handle.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let n_samples = c_int::try_from(samples.len()).unwrap_or(c_int::MAX);
+        let sr = c_int::try_from(sample_rate).unwrap_or(16_000);
+
+        let mut raw = unsafe {
+            paratype_core_transcribe_pcm_words_json(
+                guard.0.as_ptr(),
+                samples.as_ptr(),
+                n_samples,
+                sr,
+                lang_ptr,
+                prompt_ptr,
+            )
+        };
+        let first_ms = raw.transcribe_ms;
+        if let Ok(out) = extract_result(&mut raw) {
+            if let Some(parsed) = parse_words_payload(&out.text, out.transcribe_ms) {
+                return Ok(parsed);
+            }
+        }
+        drop(guard);
+
+        // Fallback cleanly to plain transcription with empty word confidences.
+        let out = self.transcribe_pcm_with_prompt(samples, sample_rate, lang, initial_prompt)?;
+        Ok(WordsOutput {
+            text: out.text.trim().to_string(),
+            words: Vec::new(),
+            avg_conf: 1.0,
+            min_conf: 1.0,
+            transcribe_ms: first_ms + out.transcribe_ms,
+        })
+    }
+
     pub fn transcribe_wav(
         &self,
         wav_path: impl AsRef<Path>,
@@ -835,5 +957,26 @@ mod tests {
         assert_eq!(dedup.len(), 2);
         assert_eq!(dedup[0].text, "Linking Park");
         assert_eq!(dedup[1].text, "Linkin Park");
+    }
+
+    #[test]
+    fn parses_word_confidence_object_and_array_payloads() {
+        let obj = r#"{"text":"hello world","words":[{"w":"hello","conf":0.95},{"w":"world","conf":0.55}]}"#;
+        let parsed = parse_words_payload(obj, 42.0).expect("object json");
+        assert_eq!(parsed.text, "hello world");
+        assert_eq!(parsed.words.len(), 2);
+        assert!((parsed.avg_conf - 0.75).abs() < 1e-4);
+        assert!((parsed.min_conf - 0.55).abs() < 1e-4);
+        assert_eq!(parsed.transcribe_ms, 42.0);
+
+        let arr = format!("[{obj}]");
+        let parsed_arr = parse_words_payload(&arr, 10.0).expect("array json");
+        assert_eq!(parsed_arr.words, parsed.words);
+
+        let empty_words = r#"{"text":"hej","words":[]}"#;
+        let parsed_empty = parse_words_payload(empty_words, 5.0).expect("empty words");
+        assert_eq!(parsed_empty.avg_conf, 1.0);
+        assert_eq!(parsed_empty.min_conf, 1.0);
+        assert!(parse_words_payload("[]", 1.0).is_none());
     }
 }

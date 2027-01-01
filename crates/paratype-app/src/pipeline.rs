@@ -32,6 +32,67 @@ pub(crate) fn spawn_worker<J: Send + 'static>(run: impl Fn(J) + Send + 'static) 
     tx
 }
 
+pub(crate) struct RecogniseResult {
+    pub(crate) hypotheses: Vec<String>,
+    pub(crate) uncertain_words: Vec<String>,
+    pub(crate) avg_conf: Option<f32>,
+    pub(crate) min_conf: Option<f32>,
+    pub(crate) stt_ms: f64,
+    pub(crate) secondary_used: bool,
+}
+
+static SECONDARY_ASR_CACHE: std::sync::Mutex<Option<(String, Engine)>> =
+    std::sync::Mutex::new(None);
+
+fn run_secondary_asr(
+    model_path: &str,
+    samples: &[f32],
+    sample_rate: u32,
+    lang: Option<&str>,
+    prompt: Option<&str>,
+) -> Result<(String, f64), String> {
+    let mut guard = SECONDARY_ASR_CACHE
+        .lock()
+        .map_err(|_| "secondary ASR lock poisoned".to_string())?;
+    let need_load = guard
+        .as_ref()
+        .is_none_or(|(cached_path, _)| cached_path != model_path);
+    if need_load {
+        let eng = Engine::open(model_path).map_err(|e| e.to_string())?;
+        *guard = Some((model_path.to_string(), eng));
+    }
+    let (_, eng) = guard.as_ref().expect("just loaded");
+    let out = eng
+        .transcribe_pcm_with_prompt(samples, sample_rate, lang, prompt)
+        .map_err(|e| e.to_string())?;
+    Ok((out.text.trim().to_string(), out.transcribe_ms))
+}
+
+fn collect_uncertain_words(
+    words: &[paratype_core_sys::WordConfidence],
+    threshold: f32,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in words {
+        if item.conf >= threshold {
+            continue;
+        }
+        let cleaned = item
+            .w
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|w: &String| w.eq_ignore_ascii_case(cleaned)) {
+            out.push(cleaned.to_string());
+        }
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    out
+}
+
 /// Speech to text hypotheses, best first, exactly as a live dictation gets them.
 pub(crate) fn recognise(
     cfg: &AppConfig,
@@ -39,6 +100,16 @@ pub(crate) fn recognise(
     samples: &[f32],
     sample_rate: u32,
 ) -> Result<(Vec<String>, f64), String> {
+    let res = recognise_detailed(cfg, engine, samples, sample_rate)?;
+    Ok((res.hypotheses, res.stt_ms))
+}
+
+pub(crate) fn recognise_detailed(
+    cfg: &AppConfig,
+    engine: Option<&Engine>,
+    samples: &[f32],
+    sample_rate: u32,
+) -> Result<RecogniseResult, String> {
     let chunk_cfg = paratype_audio::chunker::ChunkConfig::default();
     let max_single = (chunk_cfg.max_secs * sample_rate.max(1) as f32).round() as usize;
     if samples.len() > max_single {
@@ -50,17 +121,43 @@ pub(crate) fn recognise(
         );
         let mut parts = Vec::with_capacity(chunks.len());
         let mut total_ms = 0.0;
+        let mut avg_sum = 0.0f32;
+        let mut avg_cnt = 0u32;
+        let mut min_conf: Option<f32> = None;
+        let mut uncertain = Vec::new();
+        let mut secondary_used = false;
         for chunk in chunks {
-            let (hyps, ms) = recognise_single(cfg, engine, chunk.samples, sample_rate)?;
-            total_ms += ms;
-            if let Some(best) = hyps.into_iter().next() {
+            let res = recognise_single(cfg, engine, chunk.samples, sample_rate)?;
+            total_ms += res.stt_ms;
+            secondary_used |= res.secondary_used;
+            if let Some(a) = res.avg_conf {
+                avg_sum += a;
+                avg_cnt += 1;
+            }
+            if let Some(m) = res.min_conf {
+                min_conf = Some(min_conf.map_or(m, |prev| prev.min(m)));
+            }
+            for w in res.uncertain_words {
+                if !uncertain
+                    .iter()
+                    .any(|u: &String| u.eq_ignore_ascii_case(&w))
+                    && uncertain.len() < 8
+                {
+                    uncertain.push(w);
+                }
+            }
+            if let Some(best) = res.hypotheses.into_iter().next() {
                 parts.push(best);
             }
         }
-        return Ok((
-            vec![paratype_audio::chunker::stitch_transcripts(&parts)],
-            total_ms,
-        ));
+        return Ok(RecogniseResult {
+            hypotheses: vec![paratype_audio::chunker::stitch_transcripts(&parts)],
+            uncertain_words: uncertain,
+            avg_conf: (avg_cnt > 0).then_some(avg_sum / avg_cnt as f32),
+            min_conf,
+            stt_ms: total_ms,
+            secondary_used,
+        });
     }
     recognise_single(cfg, engine, samples, sample_rate)
 }
@@ -70,19 +167,66 @@ fn recognise_single(
     engine: Option<&Engine>,
     samples: &[f32],
     sample_rate: u32,
-) -> Result<(Vec<String>, f64), String> {
+) -> Result<RecogniseResult, String> {
     let lang = cfg.effective_asr_language();
     // API mode is an explicit choice. Local mode never falls back to the network.
     if cfg.stt.provider == SttProvider::Api {
         let t0 = Instant::now();
         let text =
             transcribe_via_api(&cfg.stt, samples, sample_rate, lang).map_err(|e| e.to_string())?;
-        return Ok((vec![text], t0.elapsed().as_secs_f64() * 1000.0));
+        return Ok(RecogniseResult {
+            hypotheses: vec![text],
+            uncertain_words: Vec::new(),
+            avg_conf: None,
+            min_conf: None,
+            stt_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            secondary_used: false,
+        });
     }
     let engine = engine.ok_or("no ASR model loaded")?;
     let prompt = build_whisper_initial_prompt(&cfg.flow.vocabulary, &cfg.flow.replacements);
     let prompt = Some(prompt.as_str()).filter(|p| !p.is_empty());
-    let (mut hypotheses, mut ms) = if cfg.flow.mode != CleanupMode::Off && cfg.flow.nbest_enabled {
+
+    let secondary_path = cfg.flow.secondary_asr_model.trim();
+    let has_secondary =
+        !secondary_path.is_empty() && std::path::Path::new(secondary_path).is_file();
+    let want_words = cfg.flow.mode != CleanupMode::Off
+        && (cfg.flow.confidence_hints || cfg.flow.adaptive_gating || has_secondary);
+
+    let (mut hypotheses, mut ms, mut uncertain_words, mut avg_conf, mut min_conf) = if want_words {
+        let wout = engine
+            .transcribe_pcm_words_with_prompt(samples, sample_rate, lang, prompt)
+            .map_err(|e| e.to_string())?;
+        let has_w = !wout.words.is_empty();
+        let u = collect_uncertain_words(&wout.words, cfg.flow.low_conf_threshold);
+        let mut hyps = vec![wout.text];
+        let mut total_ms = wout.transcribe_ms;
+        if cfg.flow.nbest_enabled && !has_secondary && cfg.flow.mode != CleanupMode::Off {
+            if let Ok(nb) = engine.transcribe_pcm_nbest_with_prompt(
+                samples,
+                sample_rate,
+                cfg.flow.nbest_beam_size,
+                cfg.flow.nbest_count,
+                lang,
+                prompt,
+            ) {
+                total_ms += nb.transcribe_ms;
+                for h in nb.hypotheses {
+                    let t = h.text.trim();
+                    if !t.is_empty() && !hyps.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                        hyps.push(t.to_string());
+                    }
+                }
+            }
+        }
+        (
+            hyps,
+            total_ms,
+            u,
+            has_w.then_some(wout.avg_conf),
+            has_w.then_some(wout.min_conf),
+        )
+    } else if cfg.flow.mode != CleanupMode::Off && cfg.flow.nbest_enabled {
         let out = engine
             .transcribe_pcm_nbest_with_prompt(
                 samples,
@@ -96,12 +240,15 @@ fn recognise_single(
         (
             out.hypotheses.into_iter().map(|h| h.text).collect(),
             out.transcribe_ms,
+            Vec::new(),
+            None,
+            None,
         )
     } else {
         let out = engine
             .transcribe_pcm_with_prompt(samples, sample_rate, lang, prompt)
             .map_err(|e| e.to_string())?;
-        (vec![out.text], out.transcribe_ms)
+        (vec![out.text], out.transcribe_ms, Vec::new(), None, None)
     };
 
     // A vocabulary hint can send Whisper into a loop; try once without it.
@@ -113,13 +260,59 @@ fn recognise_single(
             .map_err(|e| e.to_string())?;
         hypotheses = vec![out.text];
         ms += out.transcribe_ms;
+        uncertain_words.clear();
+        avg_conf = None;
+        min_conf = None;
     }
     for text in &mut hypotheses {
         if let Some(collapsed) = collapse_loop(text) {
             *text = collapsed;
         }
     }
-    Ok((hypotheses, ms))
+
+    // Cross-architecture dual-ASR consensus when primary confidence falls below threshold
+    // and the detected utterance language matches `secondary_asr_languages`.
+    let mut secondary_used = false;
+    if has_secondary && cfg.flow.mode != CleanupMode::Off {
+        let thresh = cfg.flow.consensus_conf_threshold;
+        let hyp_refs: Vec<&str> = hypotheses.iter().map(String::as_str).collect();
+        let lang_ok =
+            paratype_inject::secondary_asr_allowed(&hyp_refs, &cfg.flow.secondary_asr_languages);
+        let should_run = lang_ok && (thresh <= 0.0 || min_conf.unwrap_or(0.0) < thresh);
+        if should_run {
+            let sec_lang = if cfg.flow.secondary_asr_languages.len() == 1 {
+                Some(cfg.flow.secondary_asr_languages[0].as_str())
+            } else {
+                lang
+            };
+            match run_secondary_asr(secondary_path, samples, sample_rate, sec_lang, prompt) {
+                Ok((sec_text, sec_ms)) => {
+                    ms += sec_ms;
+                    let sec_clean = collapse_loop(&sec_text).unwrap_or(sec_text);
+                    if !sec_clean.is_empty()
+                        && hypotheses
+                            .first()
+                            .is_none_or(|p| !p.trim().eq_ignore_ascii_case(sec_clean.trim()))
+                    {
+                        hypotheses.push(sec_clean);
+                        secondary_used = true;
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[paratype] secondary ASR failed open: {err}");
+                }
+            }
+        }
+    }
+
+    Ok(RecogniseResult {
+        hypotheses,
+        uncertain_words,
+        avg_conf,
+        min_conf,
+        stt_ms: ms,
+        secondary_used,
+    })
 }
 
 /// One cleanup by the model in this process, with the check on what it wrote. The
@@ -131,14 +324,30 @@ pub(crate) fn clean_locally(
     hypotheses: &[&str],
     hints: &[PhoneticHint],
 ) -> Result<(TranscribeOutput, GuardrailDecision), CoreError> {
+    clean_locally_with_uncertainty(flow, cfg, languages, hypotheses, hints, &[])
+}
+
+pub(crate) fn clean_locally_with_uncertainty(
+    flow: &FlowEngine,
+    cfg: &FlowConfig,
+    languages: &[String],
+    hypotheses: &[&str],
+    hints: &[PhoneticHint],
+    uncertain_words: &[String],
+) -> Result<(TranscribeOutput, GuardrailDecision), CoreError> {
     let pack = cfg
         .prompts
         .pack_with_note(cfg.mode, languages, hypotheses, &cfg.prompt_note);
-    let user_prompt = format_flow_user_prompt(hypotheses, hints);
+    let user_prompt = format_flow_user_prompt_for_config(cfg, hypotheses, hints, uncertain_words);
     let first = hypotheses.first().copied().unwrap_or_default();
     let max_tokens = compute_flow_max_tokens(cfg, first) as i32;
     let out = flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, max_tokens)?;
-    let decision = verify_llm_output(hypotheses, &out.text, cfg.mode);
+    let candidate = if cfg.rover_alignment {
+        strip_unresolved_brackets(&out.text)
+    } else {
+        out.text.clone()
+    };
+    let decision = verify_llm_output(hypotheses, &candidate, cfg.mode);
     Ok((out, decision))
 }
 
@@ -774,8 +983,8 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
     let engine = switched_local_engine.or(engine);
     // Both may still be loading after a rest; the recording is safe meanwhile.
     let engine = engine.map(|e| e.get()).transpose();
-    let heard = engine.and_then(|e| recognise(&cfg, e.as_deref(), &samples, sample_rate));
-    let (hypotheses, stt_ms) = match heard {
+    let heard = engine.and_then(|e| recognise_detailed(&cfg, e.as_deref(), &samples, sample_rate));
+    let rec = match heard {
         Ok(out) => out,
         Err(err) => {
             eprintln!("[paratype] STT failed: {err}");
@@ -783,6 +992,11 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
             return;
         }
     };
+    let hypotheses = rec.hypotheses;
+    let stt_ms = rec.stt_ms;
+    let uncertain_words = rec.uncertain_words;
+    let avg_conf = rec.avg_conf;
+    let min_conf = rec.min_conf;
 
     let raw_asr = hypotheses
         .first()
@@ -790,10 +1004,14 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
         .unwrap_or_default();
 
     eprintln!(
-        "[paratype] stt={:.1}ms wait={:.1}ms hyps={} text={}",
+        "[paratype] stt={:.1}ms wait={:.1}ms hyps={} avg_conf={:.2} min_conf={:.2} uncertain={} consensus={} text={}",
         stt_ms,
         (asked.elapsed().as_secs_f64() * 1000.0 - stt_ms).max(0.0),
         hypotheses.len(),
+        avg_conf.unwrap_or(-1.0),
+        min_conf.unwrap_or(-1.0),
+        uncertain_words.len(),
+        rec.secondary_used,
         log_text(&raw_asr)
     );
     if let Some(wav) = &recording {
@@ -876,7 +1094,25 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
                 log_text(&alias_fallback)
             );
             (alias_fallback, 0.0)
-        } else if cfg.flow.backend != FlowBackend::Http && flow_engine.is_some() {
+        } else if should_skip_adaptive_flow(
+            cfg.flow.mode,
+            &hyp_refs,
+            &hints,
+            avg_conf,
+            min_conf,
+            &cfg.flow,
+        ) {
+            eprintln!(
+                "[paratype] flow=adaptive_skip avg_conf={:.2} min_conf={:.2} text={}",
+                avg_conf.unwrap_or(-1.0),
+                min_conf.unwrap_or(-1.0),
+                log_text(&alias_fallback)
+            );
+            (alias_fallback, 0.0)
+        } else if let Some(flow) = flow_engine
+            .as_ref()
+            .filter(|_| cfg.flow.backend != FlowBackend::Http)
+        {
             let spec_env = std::env::var("PARATYPE_FLOW_SPECULATIVE").ok();
             if cfg.flow.speculative != FlowSpeculativeMode::Off || spec_env.is_some() {
                 let (spec_mode, spec_reason) =
@@ -886,14 +1122,14 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
                     spec_mode.as_str()
                 );
             }
-            let flow = flow_engine.as_ref().expect("checked is_some");
             let cleaned = flow.get().and_then(|flow| {
-                clean_locally(
+                clean_locally_with_uncertainty(
                     &flow,
                     &cfg.flow,
                     &cfg.preferred_languages,
                     &hyp_refs,
                     &hints,
+                    &uncertain_words,
                 )
                 .map_err(|e| e.to_string())
             });
@@ -907,9 +1143,10 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
                         &hints,
                     );
                     eprintln!(
-                        "[paratype] flow=in_process ms={:.1} hints={} guardrail={} text={}",
+                        "[paratype] flow=in_process ms={:.1} hints={} rover={} guardrail={} text={}",
                         out.transcribe_ms,
                         hints.len(),
+                        cfg.flow.rover_alignment && hyp_refs.len() > 1,
                         decision.reason,
                         log_text(&verified_text)
                     );
@@ -924,10 +1161,11 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
             eprintln!("[paratype] flow=in_process unavailable (not loaded); using raw");
             (alias_fallback, 0.0)
         } else {
-            let flow_res = clean_hypotheses_with_http_fail_open(
+            let flow_res = clean_hypotheses_with_http_uncertainty_fail_open(
                 &cfg.flow,
                 &hyp_refs,
                 &cfg.preferred_languages,
+                &uncertain_words,
             );
             let verified_text = if flow_res.cleaned {
                 apply_verify_guardrail(

@@ -19,6 +19,7 @@ What it touches on your machine: [docs/TRUST.md](docs/TRUST.md).
 - **Local speech recognition:** Parakeet and Whisper GGML engines in-process, no Python. The default model covers 25 European languages and runs on the CPU.
 - **Or your own voice API:** any OpenAI-compatible `/v1/audio/transcriptions` endpoint, with URL and key.
 - **Optional "Flow" cleanup:** a local LLM (or OpenAI-compatible chat endpoint) fixes punctuation and self-corrections. Off by default; if cleanup fails or optional verification (`flow_verify`) fails, you get the raw transcript.
+- **Unified Models manager & personal voice calibration:** manage local and cloud Speech/Cleanup models in one **Settings → Models** tab (one-click SHA-256 downloads, `★` pinned quick-switch profiles), plus optional word-confidence hints, adaptive gating, dual-ASR ROVER alignment (`flow.rover_alignment`), and the local calibration suite ([docs/VOICE-CALIBRATION.md](docs/VOICE-CALIBRATION.md)).
 - **Voice Rewrite Mode:** hold **Alt+Shift+Super** (or run `paratype rewrite`) with text selected to transform it by spoken instruction using local Flow or your configured endpoint.
 - **Hybrid hotkey & soft sound cues:** choose Hold, Toggle, or Hybrid (short tap latches on/off, long hold stops on release), plus opt-in synthesized start/stop chimes.
 - **Words, Voice Snippets & App Rules:** structured vocabulary, exact replacements, spoken snippets with `{{date}}` / `{{time}}` / `{{datetime}}` tokens, and opt-in per-app cleanup/profile rules.
@@ -65,7 +66,7 @@ scripts/setup-models.sh --starter   # ~740 MB, checksum verified
 **Mostly dictating in Danish?** Add `scripts/setup-models.sh --pianissimo-da` (~740 MB, no graphics card needed).
 [Pianissimo](https://huggingface.co/KlangAI/pianissimo-da) by Klang gets 7.5% of the words wrong in our Danish test, where the
 starter model gets 18.6% wrong (Klang also trained on FLEURS, where that test comes from, so the real gap may be smaller). It is Danish only, so keep the starter for other languages and
-[switch between them](#a-profile-for-each-language). Restart Paratype, then choose **DA·Pianissimo** in Settings → Speech.
+[switch between them](#a-profile-for-each-language). Restart Paratype, then choose **DA·Pianissimo** in Settings → Models.
 
 After changing the code or pulling a new version, `scripts/rebuild.sh` builds and installs it
 again and restarts Paratype if it was running.
@@ -120,7 +121,7 @@ is forgotten. Change `max_record_secs` in Settings or with
 ## Cloud models
 
 Everything runs on your computer unless you choose otherwise. If you do, pick a provider in
-**Settings → Speech** or **Settings → Cleanup**, paste your API key and press **Show models**:
+**Settings → Models**, paste your API key and press **Show models**:
 
 | Provider | Speech | Cleanup |
 |---|:---:|:---:|
@@ -188,7 +189,7 @@ model = "cohere-nano"
 api_key_env = "STRUBE_API_KEY"
 ```
 
-You can set this up in **Settings → Speech** too. Tick the profiles you use under **Switch quickly**:
+You can set this up in **Settings → Models** too. Pin the profiles you use with **★**:
 the bar then shows which one is active, and a click moves to the next. For a keyboard shortcut, let your
 desktop run `paratype profile next`. `↗` before the name means your voice goes to a server. If you switch
 while you are talking, that recording still goes where it started.

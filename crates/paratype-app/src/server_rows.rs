@@ -87,6 +87,17 @@ fn about(provider: Option<&Provider>, speech: bool) -> String {
 }
 
 pub fn build(parent: &GtkBox, saved: Server, speech: bool) -> Rc<ServerRows> {
+    build_with_presets(parent, saved, speech, None)
+}
+
+pub type PresetCallback = Rc<dyn Fn(&str, &str)>;
+
+pub fn build_with_presets(
+    parent: &GtkBox,
+    saved: Server,
+    speech: bool,
+    on_preset: Option<PresetCallback>,
+) -> Rc<ServerRows> {
     let providers: Vec<&'static Provider> =
         PROVIDERS.iter().filter(|p| p.speech || !speech).collect();
     let mut names: Vec<&str> = providers.iter().map(|p| p.name).collect();
@@ -179,6 +190,43 @@ pub fn build(parent: &GtkBox, saved: Server, speech: bool) -> Rc<ServerRows> {
         key,
         key_env,
     });
+    if speech {
+        let preset_row = GtkBox::new(gtk4::Orientation::Horizontal, 6);
+        preset_row.set_halign(gtk4::Align::End);
+        for (label, pname, plang, purl, pmodel) in [
+            (
+                "Preset: Cohere Nano (BYO)",
+                "Cohere Nano",
+                "en",
+                "http://127.0.0.1:8880",
+                "cohere-nano",
+            ),
+            (
+                "Preset: Qwen3-ASR (BYO)",
+                "Qwen3-ASR",
+                "auto",
+                "http://127.0.0.1:8890",
+                "Qwen/Qwen3-ASR-1.7B",
+            ),
+        ] {
+            let btn = Button::with_label(label);
+            btn.add_css_class("paratype-icon-btn");
+            let rows_c = Rc::clone(&rows);
+            let cb = on_preset.clone();
+            btn.connect_clicked(move |_| {
+                rows_c.apply_preset(purl, pmodel);
+                if let Some(ref f) = cb {
+                    f(pname, plang);
+                }
+            });
+            preset_row.append(&btn);
+        }
+        address.append(&preset_row);
+        note(
+            &address,
+            "Bring your own: presets point at loopback servers you run yourself (never auto-downloaded).",
+        );
+    }
     {
         let (rows, status, choice_box) = (Rc::clone(&rows), status.clone(), choice_box.clone());
         let providers = providers.clone();

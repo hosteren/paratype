@@ -273,6 +273,76 @@ pub fn should_skip_llm_fast_path_with_limit(
         .any(|w| fillers.contains(&w.trim_matches(|c: char| !c.is_alphanumeric())))
 }
 
+/// Confidence-gated adaptive bypass for Clean mode: skips LLM latency and hallucination
+/// risk when ASR confidence is high and there are no fillers, self-correction cues, hints,
+/// or competing hypotheses.
+pub fn should_skip_adaptive_flow(
+    mode: CleanupMode,
+    hypotheses: &[&str],
+    hints: &[PhoneticHint],
+    avg_conf: Option<f32>,
+    min_conf: Option<f32>,
+    cfg: &crate::FlowConfig,
+) -> bool {
+    if !cfg.adaptive_gating || mode != CleanupMode::Clean || !hints.is_empty() {
+        return false;
+    }
+    if hypotheses.len() > 1 {
+        return false;
+    }
+    let (Some(avg), Some(min)) = (avg_conf, min_conf) else {
+        return false;
+    };
+    let min_floor = (cfg.adaptive_min_conf - 0.12).max(0.70);
+    if avg < cfg.adaptive_min_conf || min < min_floor {
+        return false;
+    }
+    let Some(first) = hypotheses.first() else {
+        return true;
+    };
+    let trimmed = first.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    if has_self_correction_cue(&lower) {
+        return false;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    let fillers = [
+        "um",
+        "uh",
+        "uhm",
+        "er",
+        "ah",
+        "eh",
+        "øh",
+        "øhm",
+        "hm",
+        "hmm",
+        "alltså",
+        "altså",
+        "liksom",
+        "like",
+        "yeah",
+        "basically",
+        "honestly",
+        "jamen",
+    ];
+    if words.iter().any(|w| {
+        let low = w
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase();
+        fillers.contains(&low.as_str())
+    }) {
+        return false;
+    }
+    if words.len() > 6 && !trimmed.ends_with(['.', '?', '!']) {
+        return false;
+    }
+    true
+}
+
 fn extract_words(text: &str) -> Vec<String> {
     text.split_whitespace()
         .map(|w| {
@@ -767,5 +837,97 @@ mod loop_tests {
         assert_eq!(collapse_loop("it it it it really works"), None);
         let said = "I hope this is enough. I hope this is enough. I hope this is enough.";
         assert_eq!(collapse_loop(said), None);
+    }
+
+    #[test]
+    fn adaptive_gating_skips_only_clean_high_conf_utterances() {
+        use super::should_skip_adaptive_flow;
+        use crate::{CleanupMode, FlowConfig, PhoneticHint};
+
+        let mut cfg = FlowConfig {
+            adaptive_gating: true,
+            adaptive_min_conf: 0.90,
+            ..FlowConfig::default()
+        };
+        assert!(should_skip_adaptive_flow(
+            CleanupMode::Clean,
+            &["Send the report before Friday."],
+            &[],
+            Some(0.95),
+            Some(0.88),
+            &cfg
+        ));
+        // Low avg or low min runs LLM
+        assert!(!should_skip_adaptive_flow(
+            CleanupMode::Clean,
+            &["Send the report before Friday."],
+            &[],
+            Some(0.82),
+            Some(0.80),
+            &cfg
+        ));
+        assert!(!should_skip_adaptive_flow(
+            CleanupMode::Clean,
+            &["Send the report before Friday."],
+            &[],
+            Some(0.94),
+            Some(0.65),
+            &cfg
+        ));
+        // Filler, cue, hints, multiple hypotheses, or non-Clean modes never skip
+        assert!(!should_skip_adaptive_flow(
+            CleanupMode::Clean,
+            &["Um send the report before Friday."],
+            &[],
+            Some(0.97),
+            Some(0.92),
+            &cfg
+        ));
+        assert!(!should_skip_adaptive_flow(
+            CleanupMode::Clean,
+            &["Send it Monday no wait Tuesday."],
+            &[],
+            Some(0.97),
+            Some(0.92),
+            &cfg
+        ));
+        assert!(!should_skip_adaptive_flow(
+            CleanupMode::Clean,
+            &["Send A.", "Send B."],
+            &[],
+            Some(0.97),
+            Some(0.92),
+            &cfg
+        ));
+        let hint = PhoneticHint {
+            heard: "paratyp".to_string(),
+            canonical: "Paratype".to_string(),
+            score: 0.9,
+        };
+        assert!(!should_skip_adaptive_flow(
+            CleanupMode::Clean,
+            &["Open paratyp."],
+            &[hint],
+            Some(0.97),
+            Some(0.92),
+            &cfg
+        ));
+        assert!(!should_skip_adaptive_flow(
+            CleanupMode::Concise,
+            &["Send the report before Friday."],
+            &[],
+            Some(0.97),
+            Some(0.92),
+            &cfg
+        ));
+        cfg.adaptive_gating = false;
+        assert!(!should_skip_adaptive_flow(
+            CleanupMode::Clean,
+            &["Send the report before Friday."],
+            &[],
+            Some(0.97),
+            Some(0.92),
+            &cfg
+        ));
     }
 }

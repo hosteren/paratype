@@ -84,6 +84,16 @@ paratype_result_t paratype_core_transcribe_pcm_nbest_prompt_json(paratype_engine
                                                                  const char* lang,
                                                                  const char* initial_prompt);
 
+/* Transcribe mono float32 PCM samples and return word-level confidence JSON:
+   {"text":"...","words":[{"w":"...","conf":0.9123}, ...]}.
+   Always release via paratype_core_free_result. */
+paratype_result_t paratype_core_transcribe_pcm_words_json(paratype_engine_t* engine,
+                                                          const float* samples,
+                                                          int n_samples,
+                                                          int sample_rate,
+                                                          const char* lang,
+                                                          const char* initial_prompt);
+
 /* Transcribe a WAV file directly from disk. Release via paratype_core_free_result. */
 paratype_result_t paratype_core_transcribe_wav(paratype_engine_t* engine,
                                                const char* wav_path,
