@@ -148,6 +148,25 @@ pub(crate) fn show_settings_window(
         rw_presets.append(&btn);
     }
     key_card.append(&rw_presets);
+    let repaste_keys_entry = entry_row(
+        &key_card,
+        "Re-paste keys",
+        "Immediately re-paste the most recent dictation into the focused window. Clear to disable.",
+        &cfg.repaste_hotkey.keys.join(", "),
+    );
+    let rp_presets = GtkBox::new(Orientation::Horizontal, 6);
+    rp_presets.set_halign(gtk4::Align::End);
+    for (label, combo) in [
+        ("Ctrl+Alt+V", "KEY_LEFTCTRL, KEY_LEFTALT, KEY_V"),
+        ("Disable", ""),
+    ] {
+        let btn = Button::with_label(label);
+        btn.add_css_class("paratype-icon-btn");
+        let ke = repaste_keys_entry.clone();
+        btn.connect_clicked(move |_| ke.set_text(combo));
+        rp_presets.append(&btn);
+    }
+    key_card.append(&rp_presets);
     note(&key_card, "A new hotkey works after you restart Paratype.");
 
     let lang_card = card(&general, "Languages you speak");
@@ -752,6 +771,12 @@ pub(crate) fn show_settings_window(
             .filter(|s| !s.is_empty())
             .collect();
         next.rewrite_hotkey.keys = rewrite_keys_entry
+            .text()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        next.repaste_hotkey.keys = repaste_keys_entry
             .text()
             .split(',')
             .map(|s| s.trim().to_string())

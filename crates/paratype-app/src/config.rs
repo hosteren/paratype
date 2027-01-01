@@ -148,6 +148,7 @@ pub struct AppConfig {
     pub baseline_typing_wpm: u16,
     pub hotkey: HotkeyBinding,
     pub rewrite_hotkey: HotkeyBinding,
+    pub repaste_hotkey: HotkeyBinding,
     pub flow: FlowConfig,
     /// Optional post-cleanup round-trip verifier (`off` | `diff` | `restt`).
     pub flow_verify: FlowVerifyMode,
@@ -197,6 +198,18 @@ fn default_rewrite_hotkey() -> HotkeyBinding {
     }
 }
 
+fn default_repaste_hotkey() -> HotkeyBinding {
+    HotkeyBinding {
+        keys: vec![
+            "KEY_LEFTCTRL".to_string(),
+            "KEY_LEFTALT".to_string(),
+            "KEY_V".to_string(),
+        ],
+        mode: paratype_hotkey::HotkeyMode::Toggle,
+        tap_threshold_ms: 350,
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         let model_default = dirs::cache_dir()
@@ -239,6 +252,7 @@ impl Default for AppConfig {
             baseline_typing_wpm: 45,
             hotkey: HotkeyBinding::default(),
             rewrite_hotkey: default_rewrite_hotkey(),
+            repaste_hotkey: default_repaste_hotkey(),
             flow: FlowConfig::default(),
             flow_verify: FlowVerifyMode::Off,
             app_context_enabled: false,

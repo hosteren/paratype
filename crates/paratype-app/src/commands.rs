@@ -126,6 +126,35 @@ pub fn meet(args: &[String]) -> i32 {
     }
 }
 
+/// Triggers re-pasting the most recent dictation (via daemon if running, or
+/// newest local history entry when `save_history` is enabled).
+pub fn repaste() -> i32 {
+    if running().is_some() {
+        return send("repaste", None);
+    }
+    let cfg = loaded_config();
+    if !cfg.save_history {
+        eprintln!("paratype is not running and local history is disabled");
+        return NOT_RUNNING;
+    }
+    let entries = crate::history::load_all(&crate::history::path());
+    let Some(last) = entries.last() else {
+        eprintln!("no saved history entries to re-paste");
+        return 1;
+    };
+    match paratype_inject::inject_text_with_options(&last.final_text, cfg.preserve_clipboard, true)
+    {
+        Ok(backend) => {
+            eprintln!("[paratype] repasted via backend={backend}");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
 /// `toggle`, `start` or `stop`. Bind `paratype toggle` to a desktop shortcut to
 /// dictate without giving anything access to the keyboard.
 pub fn control(verb: &str) -> i32 {

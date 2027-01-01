@@ -103,6 +103,7 @@ pub(crate) enum WorkerMsg {
         result: Result<WarmBluetoothMic, String>,
     },
     MeetingSaved(Result<(PathBuf, usize), String>),
+    Repasted(Result<&'static str, String>),
     EmptyOrQuiet,
     Failed(String),
 }
@@ -271,6 +272,7 @@ fn main() {
         Some("--doctor" | "doctor") => std::process::exit(commands::doctor(&args[2..])),
         Some("status") => std::process::exit(commands::status(&args[2..])),
         Some(verb @ ("toggle" | "start" | "stop")) => std::process::exit(commands::control(verb)),
+        Some("repaste") => std::process::exit(commands::repaste()),
         Some("rewrite") => std::process::exit(commands::rewrite(&args[2..])),
         Some("meet") => std::process::exit(commands::meet(&args[2..])),
         Some("profile") => std::process::exit(commands::profile(&args[2..])),
@@ -329,6 +331,7 @@ fn remote_actions(
         app.add_action(&action);
     }
     let hk_tx_action = tx.clone();
+    let hk_tx_repaste = tx.clone();
     let switch = gio::SimpleAction::new("profile", Some(gtk4::glib::VariantTy::STRING));
     let tx = switch_tx.clone();
     switch.connect_activate(move |_, name| {
@@ -349,6 +352,12 @@ fn remote_actions(
         });
     });
     app.add_action(&rewrite);
+    let repaste_action = gio::SimpleAction::new("repaste", None);
+    let tx_rp = hk_tx_repaste;
+    repaste_action.connect_activate(move |_, _| {
+        let _ = tx_rp.send(HotkeyEvent::RepasteLast);
+    });
+    app.add_action(&repaste_action);
     let meet_action = gio::SimpleAction::new("meet", Some(gtk4::glib::VariantTy::STRING));
     let meet_tx_c = meet_tx.clone();
     meet_action.connect_activate(move |_, verb| {
@@ -642,6 +651,9 @@ fn build_ui(app: &Application) {
     if !cfg.rewrite_hotkey.keys.is_empty() {
         bindings.push((BindingKind::Rewrite, cfg.rewrite_hotkey.clone()));
     }
+    if !cfg.repaste_hotkey.keys.is_empty() {
+        bindings.push((BindingKind::Repaste, cfg.repaste_hotkey.clone()));
+    }
     let _hk_handle = spawn_multi_listener(bindings, hk_tx);
     if let Err(err) = &_hk_handle {
         eprintln!("[paratype] hotkey listener unavailable: {err}");
@@ -773,6 +785,31 @@ fn build_ui(app: &Application) {
             let is_recording = state_tick.borrow().recording;
             match resolve_toggle(ev, is_recording) {
                 HotkeyEvent::ToggleRecording | HotkeyEvent::ToggleRewrite => {}
+                HotkeyEvent::RepasteLast => {
+                    let (text, preserve) = {
+                        let st = state_tick.borrow();
+                        let last = if !st.last_final_text.trim().is_empty() {
+                            Some(st.last_final_text.clone())
+                        } else if st.cfg.save_history {
+                            history::load_all(&history::path())
+                                .last()
+                                .map(|e| e.final_text.clone())
+                        } else {
+                            None
+                        };
+                        (last, st.cfg.preserve_clipboard)
+                    };
+                    if let Some(text) = text {
+                        let tx = work_tx.clone();
+                        thread::spawn(move || {
+                            let res = inject_text_with_options(&text, preserve, true)
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send(WorkerMsg::Repasted(res));
+                        });
+                    } else {
+                        pill_tick.set_state(PillPhase::Error, "✕ Nothing to re-paste", "empty");
+                    }
+                }
                 ev @ (HotkeyEvent::StartRecording | HotkeyEvent::StartRewrite) => {
                     let mut st = state_tick.borrow_mut();
                     if st.recording {
@@ -1384,6 +1421,19 @@ fn build_ui(app: &Application) {
                             &format!("✕ Meeting save: {err}"),
                             "err",
                         );
+                    }
+                },
+                WorkerMsg::Repasted(res) => match res {
+                    Ok(backend) => {
+                        eprintln!("[paratype] repasted via backend={backend}");
+                        pill_tick.set_state(
+                            PillPhase::Done,
+                            &format!("✓ Re-pasted [{backend}]"),
+                            "repaste",
+                        );
+                    }
+                    Err(err) => {
+                        pill_tick.set_state(PillPhase::Error, &format!("✕ Re-paste: {err}"), "err");
                     }
                 },
                 WorkerMsg::EmptyOrQuiet => {

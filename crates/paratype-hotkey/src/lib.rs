@@ -29,6 +29,7 @@ pub enum HotkeyMode {
 pub enum BindingKind {
     Dictate,
     Rewrite,
+    Repaste,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +61,7 @@ pub enum HotkeyEvent {
     StartRewrite,
     StopRewrite,
     ToggleRewrite,
+    RepasteLast,
 }
 
 #[derive(Debug, Clone)]
@@ -242,6 +244,7 @@ impl HotkeyStateMachine {
         match self.kind {
             BindingKind::Dictate => HotkeyEvent::StartRecording,
             BindingKind::Rewrite => HotkeyEvent::StartRewrite,
+            BindingKind::Repaste => HotkeyEvent::RepasteLast,
         }
     }
 
@@ -249,6 +252,7 @@ impl HotkeyStateMachine {
         match self.kind {
             BindingKind::Dictate => HotkeyEvent::StopRecording,
             BindingKind::Rewrite => HotkeyEvent::StopRewrite,
+            BindingKind::Repaste => HotkeyEvent::RepasteLast,
         }
     }
 
@@ -256,6 +260,7 @@ impl HotkeyStateMachine {
         match self.kind {
             BindingKind::Dictate => HotkeyEvent::ToggleRecording,
             BindingKind::Rewrite => HotkeyEvent::ToggleRewrite,
+            BindingKind::Repaste => HotkeyEvent::RepasteLast,
         }
     }
 
@@ -278,6 +283,15 @@ impl HotkeyStateMachine {
 
         let all_down =
             !self.combo.is_empty() && self.combo.iter().all(|k| self.pressed.contains(k));
+        if self.kind == BindingKind::Repaste {
+            if all_down && !self.combo_active {
+                self.combo_active = true;
+                return Some(HotkeyEvent::RepasteLast);
+            } else if !all_down {
+                self.combo_active = false;
+            }
+            return None;
+        }
         match self.mode {
             HotkeyMode::Hold => {
                 if all_down && !self.combo_active {
@@ -355,6 +369,7 @@ impl HotkeySlot {
         match self.kind {
             BindingKind::Dictate => HotkeyEvent::StartRecording,
             BindingKind::Rewrite => HotkeyEvent::StartRewrite,
+            BindingKind::Repaste => HotkeyEvent::RepasteLast,
         }
     }
 
@@ -362,6 +377,7 @@ impl HotkeySlot {
         match self.kind {
             BindingKind::Dictate => HotkeyEvent::StopRecording,
             BindingKind::Rewrite => HotkeyEvent::StopRewrite,
+            BindingKind::Repaste => HotkeyEvent::RepasteLast,
         }
     }
 
@@ -369,6 +385,7 @@ impl HotkeySlot {
         match self.kind {
             BindingKind::Dictate => HotkeyEvent::ToggleRecording,
             BindingKind::Rewrite => HotkeyEvent::ToggleRewrite,
+            BindingKind::Repaste => HotkeyEvent::RepasteLast,
         }
     }
 }
@@ -472,6 +489,9 @@ impl MultiHotkeyStateMachine {
     }
 
     fn activate_slot(slot: &mut HotkeySlot, now: Instant) -> HotkeyEvent {
+        if slot.kind == BindingKind::Repaste {
+            return HotkeyEvent::RepasteLast;
+        }
         match slot.mode {
             HotkeyMode::Hold => slot.start_event(),
             HotkeyMode::Toggle => slot.toggle_event(),
@@ -489,6 +509,9 @@ impl MultiHotkeyStateMachine {
     }
 
     fn deactivate_slot(slot: &mut HotkeySlot, now: Instant) -> Option<HotkeyEvent> {
+        if slot.kind == BindingKind::Repaste {
+            return None;
+        }
         match slot.mode {
             HotkeyMode::Hold => Some(slot.stop_event()),
             HotkeyMode::Toggle => None,
@@ -824,6 +847,51 @@ mod tests {
         assert_eq!(
             mm.on_key_at(Key::KEY_LEFTMETA, 0, t0 + Duration::from_secs(2)),
             Some(HotkeyEvent::StopRecording)
+        );
+    }
+
+    #[test]
+    fn multi_listener_supports_one_shot_repaste_chord() {
+        let t0 = Instant::now();
+        let mut mm = MultiHotkeyStateMachine::new(vec![
+            (
+                BindingKind::Dictate,
+                vec![Key::KEY_LEFTALT, Key::KEY_LEFTMETA],
+                HotkeyMode::Hold,
+                Duration::from_millis(350),
+            ),
+            (
+                BindingKind::Rewrite,
+                vec![Key::KEY_LEFTALT, Key::KEY_LEFTSHIFT, Key::KEY_LEFTMETA],
+                HotkeyMode::Hold,
+                Duration::from_millis(350),
+            ),
+            (
+                BindingKind::Repaste,
+                vec![Key::KEY_LEFTCTRL, Key::KEY_LEFTALT, Key::KEY_V],
+                HotkeyMode::Hold,
+                Duration::from_millis(350),
+            ),
+        ]);
+        assert_eq!(mm.on_key_at(Key::KEY_LEFTCTRL, 1, t0), None);
+        assert_eq!(mm.on_key_at(Key::KEY_LEFTALT, 1, t0), None);
+        assert_eq!(
+            mm.on_key_at(Key::KEY_V, 1, t0),
+            Some(HotkeyEvent::RepasteLast)
+        );
+        // Auto-repeat & release must not fire again
+        assert_eq!(mm.on_key_at(Key::KEY_V, 2, t0), None);
+        assert_eq!(
+            mm.on_key_at(Key::KEY_V, 0, t0 + Duration::from_millis(600)),
+            None
+        );
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTALT, 0, t0 + Duration::from_millis(610)),
+            None
+        );
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTCTRL, 0, t0 + Duration::from_millis(620)),
+            None
         );
     }
 }
