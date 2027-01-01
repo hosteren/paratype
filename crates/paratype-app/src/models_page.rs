@@ -553,6 +553,7 @@ pub fn build(page: &GtkBox, cfg: &AppConfig) -> ModelsPage {
     let speech_local_cards: Rc<RefCell<Vec<ModelCardRow>>> = Rc::new(RefCell::new(Vec::new()));
     let speech_local_langs: Rc<RefCell<Vec<Rc<RefCell<String>>>>> =
         Rc::new(RefCell::new(Vec::new()));
+    let speech_custom_slot: Rc<RefCell<Option<Entry>>> = Rc::new(RefCell::new(None));
     let syncing_lang = Rc::new(Cell::new(false));
 
     let refresh_speech_selection = {
@@ -561,9 +562,17 @@ pub fn build(page: &GtkBox, cfg: &AppConfig) -> ModelsPage {
         let selected = Rc::clone(&speech_selected_local);
         let dd = speech_lang_dd.clone();
         let custom = speech_lang_custom.clone();
+        let custom_file = Rc::clone(&speech_custom_slot);
         let syncing = Rc::clone(&syncing_lang);
         Rc::new(move |idx: Option<usize>| {
             *selected.borrow_mut() = idx;
+            if idx.is_some() {
+                if let Some(entry) = custom_file.borrow().as_ref() {
+                    if !entry.text().is_empty() {
+                        entry.set_text("");
+                    }
+                }
+            }
             for (i, c) in cards.borrow().iter().enumerate() {
                 local_speech_row_state(c, idx == Some(i));
             }
@@ -657,7 +666,16 @@ pub fn build(page: &GtkBox, cfg: &AppConfig) -> ModelsPage {
         }
         let pinned = !was_name.is_empty() && cfg.quick_profiles.contains(&was_name);
         let lang_val = matching_prof
-            .map(|p| p.language.clone())
+            .map(|p| {
+                if (p.language.is_empty() || p.language == "auto")
+                    && !cfg.language.is_empty()
+                    && cfg.language != "auto"
+                {
+                    cfg.language.clone()
+                } else {
+                    p.language.clone()
+                }
+            })
             .unwrap_or_else(|| item.language.to_string());
         let lang_rc = Rc::new(RefCell::new(lang_val));
         let path_rc = Rc::new(RefCell::new(resolved));
@@ -773,6 +791,7 @@ pub fn build(page: &GtkBox, cfg: &AppConfig) -> ModelsPage {
     );
     speech_extra_expander.set_expanded(expand_speech_extra);
     refresh_speech_selection(initial_local_idx);
+    *speech_custom_slot.borrow_mut() = Some(speech_custom_file.clone());
 
     // --- Speech: Cloud / Server view ---
     let mut server_profiles: Vec<AsrProfile> = cfg
@@ -997,11 +1016,20 @@ pub fn build(page: &GtkBox, cfg: &AppConfig) -> ModelsPage {
     let cleanup_selected_local: Rc<RefCell<Option<usize>>> = Rc::new(RefCell::new(None));
     let cleanup_local_cards: Rc<RefCell<Vec<ModelCardRow>>> = Rc::new(RefCell::new(Vec::new()));
 
+    let cleanup_custom_slot: Rc<RefCell<Option<Entry>>> = Rc::new(RefCell::new(None));
     let refresh_cleanup_selection = {
         let cards = Rc::clone(&cleanup_local_cards);
         let selected = Rc::clone(&cleanup_selected_local);
+        let custom_file = Rc::clone(&cleanup_custom_slot);
         Rc::new(move |idx: Option<usize>| {
             *selected.borrow_mut() = idx;
+            if idx.is_some() {
+                if let Some(entry) = custom_file.borrow().as_ref() {
+                    if !entry.text().is_empty() {
+                        entry.set_text("");
+                    }
+                }
+            }
             for (i, c) in cards.borrow().iter().enumerate() {
                 local_speech_row_state(c, idx == Some(i));
             }
@@ -1114,6 +1142,7 @@ pub fn build(page: &GtkBox, cfg: &AppConfig) -> ModelsPage {
     );
     cleanup_extra_expander.set_expanded(expand_cleanup_extra);
     refresh_cleanup_selection(initial_cleanup_idx);
+    *cleanup_custom_slot.borrow_mut() = Some(cleanup_custom_file.clone());
 
     // --- Cleanup: Cloud / Server view ---
     let cleanup_server = server_rows::build(
@@ -1191,7 +1220,10 @@ pub fn build(page: &GtkBox, cfg: &AppConfig) -> ModelsPage {
 impl ModelsPage {
     pub fn save(&self, next: &mut AppConfig) {
         let mut edits = Vec::new();
+        let mut kept_count = 0usize;
+        let mut chosen_edit_idx: Option<usize> = None;
         let mut chosen_name: Option<String> = None;
+        let mut chosen_local_lang: Option<String> = None;
         let speech_now_cloud = self.speech_cloud_btn.is_active();
         let sel_local = *self.speech_selected_local.borrow();
         let sel_server = *self.speech_selected_server.borrow();
@@ -1218,12 +1250,15 @@ impl ModelsPage {
             let prof = AsrProfile {
                 name: entry.profile_name.clone(),
                 model_path: path.to_string_lossy().into_owned(),
-                language: lang,
+                language: lang.clone(),
                 stt: None,
             };
             if is_selected {
+                chosen_edit_idx = Some(kept_count);
                 chosen_name = Some(prof.name.clone());
+                chosen_local_lang = Some(lang);
             }
+            kept_count += 1;
             edits.push(ProfileEdit {
                 was: entry.was_name.clone(),
                 now: Some(prof),
@@ -1248,6 +1283,9 @@ impl ModelsPage {
                 continue;
             }
             let srv = entry.server.read();
+            if !known && srv.url.trim().is_empty() && srv.model.trim().is_empty() {
+                continue;
+            }
             let language = entry.language.text().trim().to_string();
             let name = entry.name.text().trim().to_string();
             let prof = AsrProfile {
@@ -1272,8 +1310,10 @@ impl ModelsPage {
                 }),
             };
             if is_selected {
+                chosen_edit_idx = Some(kept_count);
                 chosen_name = Some(prof.name.clone());
             }
+            kept_count += 1;
             edits.push(ProfileEdit {
                 was: entry.was.name.clone(),
                 now: Some(prof),
@@ -1285,10 +1325,10 @@ impl ModelsPage {
         let touched_mode = speech_now_cloud != self.speech_start_cloud;
         let touched_choice = chosen_name.as_deref() != self.speech_start_key.as_deref();
         let old_file = next.model_path.clone();
-        next.edit_profiles(edits);
-        if (touched_mode || touched_choice) && chosen_name.is_some() {
-            if let Some(name) = chosen_name {
-                let _ = next.select_profile(&name);
+        let assigned_names = next.edit_profiles(edits);
+        if (touched_mode || touched_choice) && chosen_edit_idx.is_some() {
+            if let Some(name) = chosen_edit_idx.and_then(|idx| assigned_names.get(idx)) {
+                let _ = next.select_profile(name);
             }
         }
 
@@ -1301,9 +1341,11 @@ impl ModelsPage {
             next.use_file(&custom_speech);
         }
 
-        // Clear stale global override when active local profile manages language directly
+        // Keep top-level language aligned with the selected local profile rather than clobbering it
         if !speech_now_cloud {
-            next.language = "auto".to_string();
+            if let Some(lang) = chosen_local_lang {
+                next.language = lang;
+            }
         }
         next.ensure_discovered_profiles();
 

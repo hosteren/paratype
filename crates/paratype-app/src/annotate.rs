@@ -5,11 +5,11 @@
 //! publishes an atomic directory package under `~/.local/share/paratype/annotations/`
 //! (`0o700` dir, `0o600` files) with `annotation.json` written last via rename.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -23,7 +23,9 @@ use gtk4::{
     Orientation, Window,
 };
 use paratype_audio::AudioRecorder;
-use paratype_inject::{active_window, copy_to_clipboard, encode_wav_pcm16, ActiveWindow};
+use paratype_inject::{
+    active_window, copy_to_clipboard, displayable, encode_wav_pcm16, ActiveWindow,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::history;
@@ -115,8 +117,35 @@ pub fn stroke_bbox(stroke: &InkStroke) -> Option<(f64, f64, f64, f64)> {
     ))
 }
 
+pub fn is_safe_bundle_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn is_safe_bundle_rel_path(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let p = Path::new(path);
+    if p.is_absolute() {
+        return false;
+    }
+    let mut saw_normal = false;
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) => saw_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    saw_normal
+}
+
 pub fn format_annotation_summary(manifest: &AnnotationManifest) -> String {
-    let mut out = format!("# Annotation `{}`\n\n", manifest.id);
+    let mut out = format!("# Annotation `{}`\n\n", displayable(&manifest.id));
     out.push_str(&format!(
         "- **Created:** {}\n- **Duration:** {:.1} s\n",
         history::format_timestamp_short(manifest.created_ms),
@@ -125,8 +154,8 @@ pub fn format_annotation_summary(manifest: &AnnotationManifest) -> String {
     if let Some(win) = &manifest.target_window {
         out.push_str(&format!(
             "- **Window:** `{}` — {}\n",
-            win.app_id,
-            win.title.trim()
+            displayable(&win.app_id),
+            displayable(win.title.trim())
         ));
     }
     out.push_str(&format!(
@@ -173,16 +202,38 @@ pub fn write_bundle(
     annotated_png: &[u8],
     wav_bytes: &[u8],
 ) -> std::io::Result<PathBuf> {
+    if !is_safe_bundle_id(&manifest.id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid annotation bundle id",
+        ));
+    }
+    for rel in [
+        &manifest.clean_frame,
+        &manifest.annotated_frame,
+        &manifest.audio_file,
+        &manifest.summary_file,
+    ] {
+        if !is_safe_bundle_rel_path(rel) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("unsafe bundle path: {rel}"),
+            ));
+        }
+    }
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(base_dir)?;
+    let _ = fs::set_permissions(base_dir, fs::Permissions::from_mode(0o700));
     let bundle_dir = base_dir.join(format!("{}.ptnote", manifest.id));
     let frames_dir = bundle_dir.join("frames");
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&frames_dir)?;
+    let _ = fs::set_permissions(&bundle_dir, fs::Permissions::from_mode(0o700));
+    let _ = fs::set_permissions(&frames_dir, fs::Permissions::from_mode(0o700));
 
     write_private(&bundle_dir.join(&manifest.clean_frame), clean_png)?;
     write_private(&bundle_dir.join(&manifest.annotated_frame), annotated_png)?;
@@ -399,8 +450,29 @@ pub(crate) fn show_annotate_overlay(
     let created_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    let id = format!("{created_ms}-{}", generate_random_token(4));
-    let temp_png = std::env::temp_dir().join(format!("paratype-ann-{id}.png"));
+    let suffix = match generate_random_token(4) {
+        Ok(tok) => tok,
+        Err(err) => {
+            if let Some(p) = pill_holder.borrow().as_ref() {
+                p.set_state(PillPhase::Error, &format!("✕ Annotate: {err}"), "entropy");
+            }
+            return;
+        }
+    };
+    let id = format!("{created_ms}-{suffix}");
+    let tmp_dir = dir().join(".tmp");
+    if let Err(err) = DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&tmp_dir)
+    {
+        if let Some(p) = pill_holder.borrow().as_ref() {
+            p.set_state(PillPhase::Error, &format!("✕ Annotate: {err}"), "tmpdir");
+        }
+        return;
+    }
+    let _ = fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700));
+    let temp_png = tmp_dir.join(format!("paratype-ann-{id}.png"));
 
     if let Err(err) = capture_screenshot(mode, &temp_png) {
         if let Some(p) = pill_holder.borrow().as_ref() {
@@ -577,36 +649,49 @@ pub(crate) fn show_annotate_overlay(
         });
     }
 
+    let cleaned_up = Rc::new(Cell::new(false));
     let do_cancel: Rc<dyn Fn()> = {
         let rec = Rc::clone(&recorder);
-        let win_c = win.clone();
+        let win_w = win.downgrade();
         let tp = temp_png.clone();
+        let done = Rc::clone(&cleaned_up);
         Rc::new(move || {
+            if done.replace(true) {
+                return;
+            }
             if let Some(r) = rec.borrow_mut().take() {
                 let _ = r.stop();
             }
             let _ = fs::remove_file(&tp);
-            win_c.close();
+            if let Some(w) = win_w.upgrade() {
+                w.close();
+            }
         })
     };
 
     let do_finish: Rc<dyn Fn()> = {
         let rec = Rc::clone(&recorder);
         let strokes_f = Rc::clone(&strokes);
-        let win_c = win.clone();
+        let win_w = win.downgrade();
         let tp = temp_png.clone();
+        let done = Rc::clone(&cleaned_up);
         let state_f = Rc::clone(&state);
         let pill_f = Rc::clone(&pill_holder);
         let id_f = id.clone();
         let target_win = target_window.clone();
         Rc::new(move || {
+            if done.replace(true) {
+                return;
+            }
             let captured = rec.borrow_mut().take().and_then(|r| r.stop().ok());
             let stroke_list = strokes_f.borrow().clone();
             let clean_bytes = fs::read(&tp).unwrap_or_default();
             let annotated_bytes =
                 render_annotated_png(&tp, &stroke_list).unwrap_or_else(|_| clean_bytes.clone());
             let _ = fs::remove_file(&tp);
-            win_c.close();
+            if let Some(w) = win_w.upgrade() {
+                w.close();
+            }
 
             let (cfg_snap, eng_snap) = {
                 let st = state_f.borrow();
@@ -711,6 +796,20 @@ pub(crate) fn show_annotate_overlay(
         });
     }
     win.add_controller(key_ctrl);
+    {
+        let rec = Rc::clone(&recorder);
+        let tp = temp_png.clone();
+        let done = Rc::clone(&cleaned_up);
+        win.connect_close_request(move |_| {
+            if !done.replace(true) {
+                if let Some(r) = rec.borrow_mut().take() {
+                    let _ = r.stop();
+                }
+                let _ = fs::remove_file(&tp);
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
 
     root.append(&toolbar);
     root.append(&area);

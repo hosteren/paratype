@@ -156,11 +156,20 @@ pub fn run_transform_command(
         .spawn()
         .map_err(|e| format!("{prog}: {e}"))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&payload)
-            .map_err(|e| format!("{prog} stdin: {e}"))?;
-    }
+    let stdin_handle = child.stdin.take().map(|mut stdin| {
+        thread::spawn(move || {
+            let _ = stdin.write_all(&payload);
+        })
+    });
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        thread::spawn(move || -> Result<Vec<u8>, std::io::Error> {
+            let mut raw = Vec::new();
+            stdout
+                .take(MAX_TRANSFORM_STDOUT_BYTES as u64 + 1)
+                .read_to_end(&mut raw)?;
+            Ok(raw)
+        })
+    });
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -179,17 +188,25 @@ pub fn run_transform_command(
             }
         }
     };
+    if let Some(h) = stdin_handle {
+        let _ = h.join();
+    }
 
     if !status.success() {
         return Err(format!("{prog} exited with {status}"));
     }
 
-    let mut raw = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        stdout
-            .take(MAX_TRANSFORM_STDOUT_BYTES as u64)
-            .read_to_end(&mut raw)
-            .map_err(|e| format!("{prog} stdout: {e}"))?;
+    let raw = match stdout_handle {
+        Some(h) => h
+            .join()
+            .map_err(|_| format!("{prog} stdout reader panicked"))?
+            .map_err(|e| format!("{prog} stdout: {e}"))?,
+        None => Vec::new(),
+    };
+    if raw.len() > MAX_TRANSFORM_STDOUT_BYTES {
+        return Err(format!(
+            "{prog} stdout exceeded {MAX_TRANSFORM_STDOUT_BYTES} bytes"
+        ));
     }
     let text = String::from_utf8(raw).map_err(|_| format!("{prog} returned non-UTF-8 output"))?;
     let trimmed = text.trim();

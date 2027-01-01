@@ -1388,21 +1388,17 @@ def _run_cleanup_variant(
     cmd = [paratype, "clean", str(cases_file), "--model", str(model_path), *extra_flags]
     if prompts_path and prompts_path.is_file():
         cmd.extend(["--prompts", str(prompts_path)])
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    done = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=600)
+    if done.returncode != 0:
+        raise RuntimeError(f"{model_path.name} failed ({done.returncode}): {done.stderr[-300:]}")
     by_id: dict[str, dict[str, Any]] = {}
-    peak_mib = 0
-    assert proc.stdout is not None
-    for line in proc.stdout:
+    for line in done.stdout.splitlines():
         line = line.strip()
         if not line:
             continue
         item = json.loads(line)
         by_id[item["id"]] = item
-        peak_mib = max(peak_mib, query_gpu_mem_mib(proc.pid))
-    stderr = proc.stderr.read() if proc.stderr else ""
-    if proc.wait() != 0:
-        raise RuntimeError(f"{model_path.name} failed ({proc.returncode}): {stderr[-300:]}")
-    return by_id, peak_mib
+    return by_id, 0
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
@@ -1859,7 +1855,9 @@ def cmd_apply(args: argparse.Namespace) -> int:
     cfg_path = DEFAULT_CONFIG_DIR / "config.toml"
     ensure_private_dir(DEFAULT_CONFIG_DIR)
     if cfg_path.is_file():
-        shutil.copy2(cfg_path, cfg_path.with_suffix(".toml.bak"))
+        bak_path = cfg_path.with_suffix(".toml.bak")
+        shutil.copy2(cfg_path, bak_path)
+        os.chmod(bak_path, 0o600)
     print(f"Tuned settings ready at {overlay_path}")
     print("Review and merge the desired keys into ~/.config/paratype/config.toml (backup created), then restart Paratype.")
     return 0

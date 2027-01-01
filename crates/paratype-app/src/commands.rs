@@ -132,9 +132,17 @@ pub fn annotate(args: &[String]) -> i32 {
             if as_json {
                 print_json(&serde_json::to_value(&m).unwrap_or_default());
             } else {
-                let summary = fs::read_to_string(dir.join(&m.summary_file))
-                    .unwrap_or_else(|_| crate::annotate::format_annotation_summary(&m));
-                print!("{summary}");
+                let raw_summary = if crate::annotate::is_safe_bundle_rel_path(&m.summary_file) {
+                    fs::read_to_string(dir.join(&m.summary_file))
+                        .unwrap_or_else(|_| crate::annotate::format_annotation_summary(&m))
+                } else {
+                    crate::annotate::format_annotation_summary(&m)
+                };
+                let safe: String = raw_summary
+                    .chars()
+                    .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+                    .collect();
+                print!("{safe}");
             }
             0
         }
@@ -611,10 +619,10 @@ pub fn config(args: &[String]) -> i32 {
             0
         }
         ["set", key, raw] => {
-            if key.ends_with("api_key") {
+            if key.ends_with("api_key") || key.ends_with("token") {
                 eprintln!(
-                    "a key on the command line ends up in shell history: set {key}_env to the \
-                     name of an environment variable, or use Settings"
+                    "a key or token on the command line ends up in shell history: configure it \
+                     via an environment variable or Settings"
                 );
                 return 2;
             }

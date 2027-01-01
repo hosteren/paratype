@@ -2,17 +2,49 @@
 //!
 //! Zero extra crate dependencies so the workspace lockfile stays minimal.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
+use reqwest::redirect::Policy;
+use reqwest::Url;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
 const PROGRESS_BYTES: u64 = 128 * 1024;
 const CHUNK_SIZE: usize = 64 * 1024;
+const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+static PART_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn validate_download_url(url: &Url) -> Result<(), String> {
+    if url.scheme() != "https" {
+        return Err("refusing non-HTTPS download URL".to_string());
+    }
+    let Some(host) = url.host_str() else {
+        return Err("download URL missing host".to_string());
+    };
+    let clean = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if clean == "localhost" || clean.ends_with(".localhost") {
+        return Err("refusing loopback download host".to_string());
+    }
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        let disallowed = match ip {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified() || v4.is_link_local(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+        if disallowed {
+            return Err("refusing loopback or link-local download host".to_string());
+        }
+    }
+    Ok(())
+}
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -176,11 +208,28 @@ pub fn download_verified(
     dest: &Path,
     expected_sha256: &str,
     cancel: &AtomicBool,
+    on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<PathBuf, String> {
+    download_verified_with_limit(
+        url,
+        dest,
+        expected_sha256,
+        DEFAULT_MAX_DOWNLOAD_BYTES,
+        cancel,
+        on_progress,
+    )
+}
+
+pub fn download_verified_with_limit(
+    url: &str,
+    dest: &Path,
+    expected_sha256: &str,
+    max_bytes: u64,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, String> {
-    if !url.starts_with("https://") {
-        return Err("refusing non-HTTPS download URL".to_string());
-    }
+    let parsed_url = Url::parse(url).map_err(|_| "invalid download URL".to_string())?;
+    validate_download_url(&parsed_url)?;
     let expected = expected_sha256.trim().to_ascii_lowercase();
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("invalid expected SHA-256 checksum".to_string());
@@ -204,25 +253,56 @@ pub fn download_verified(
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
 
-    let part = PathBuf::from(format!("{}.part", dest.display()));
+    let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
+    let part = PathBuf::from(format!(
+        "{}.part.{}.{}",
+        dest.display(),
+        std::process::id(),
+        seq
+    ));
     let _ = fs::remove_file(&part);
 
+    let redirect_policy = Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        if let Err(msg) = validate_download_url(attempt.url()) {
+            return attempt.error(msg);
+        }
+        attempt.follow()
+    });
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(3600))
+        .redirect(redirect_policy)
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
     let mut resp = client
-        .get(url)
+        .get(parsed_url)
         .send()
         .map_err(|e| format!("download failed: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("download failed: HTTP {}", resp.status()));
     }
     let total = resp.content_length();
+    if let Some(len) = total {
+        if len > max_bytes {
+            return Err("download exceeds maximum allowed size".to_string());
+        }
+    }
 
     let result = (|| -> Result<PathBuf, String> {
-        let mut out = File::create(&part).map_err(|e| format!("create temp file: {e}"))?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut out = opts
+            .open(&part)
+            .map_err(|e| format!("create temp file: {e}"))?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; CHUNK_SIZE];
         let mut downloaded: u64 = 0;
@@ -240,10 +320,13 @@ pub fn download_verified(
             if n == 0 {
                 break;
             }
+            downloaded = downloaded.saturating_add(n as u64);
+            if downloaded > max_bytes {
+                return Err("download exceeds maximum allowed size".to_string());
+            }
             out.write_all(&buf[..n])
                 .map_err(|e| format!("write error: {e}"))?;
             hasher.update(&buf[..n]);
-            downloaded += n as u64;
 
             if downloaded - last_bytes >= PROGRESS_BYTES || last_tick.elapsed() >= PROGRESS_INTERVAL
             {
@@ -354,5 +437,25 @@ mod tests {
         // File must be left untouched
         assert_eq!(fs::read(&file).unwrap(), b"abc");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_loopback_and_link_local_download_urls() {
+        for bad in [
+            "http://example.com/m.gguf",
+            "https://127.0.0.1/m.gguf",
+            "https://localhost/m.gguf",
+            "https://[::1]/m.gguf",
+            "https://169.254.169.254/latest/meta-data",
+            "https://0.0.0.0/m.gguf",
+        ] {
+            let url = Url::parse(bad).unwrap();
+            assert!(
+                validate_download_url(&url).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+        let ok = Url::parse("https://huggingface.co/owner/repo/resolve/main/m.gguf").unwrap();
+        assert!(validate_download_url(&ok).is_ok());
     }
 }

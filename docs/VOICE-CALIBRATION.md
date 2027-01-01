@@ -4,7 +4,7 @@ This guide covers Paratype's word-confidence & dual-ASR cooperation features and
 
 ## ASR ↔ LLM Cooperation Upgrades
 
-All three upgrades are backwards-compatible and default to off in `config.toml` (`[flow]`), so existing setups keep identical behavior until you enable them:
+All five upgrades are backwards-compatible and default to off in `config.toml` (`[flow]`), so existing setups keep identical behavior until you enable them:
 
 1. **Word-level confidence hints (`confidence_hints = true`, `low_conf_threshold = 0.65`)**
    - `paratype_core_transcribe_pcm_words_json` extracts per-word minimum token probability from both **Parakeet** (`max_prob_conf`) and **Whisper** (`whisper_full_get_token_data().p`).

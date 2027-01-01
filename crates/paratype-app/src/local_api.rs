@@ -11,10 +11,10 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,6 +24,9 @@ use crate::recordings;
 
 pub const DEFAULT_LOCAL_API_PORT: u16 = 47_733;
 const MAX_BODY_BYTES: usize = 25 * 1024 * 1024;
+const MAX_CONCURRENT_CONNS: usize = 32;
+const MAX_BOUNDARY_LEN: usize = 70;
+const MAX_LAST_TEXT_BYTES: usize = 64 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_STREAMS: usize = 8;
 const MAX_STREAM_SAMPLES: usize = 16_000 * 300;
@@ -73,30 +76,28 @@ pub fn discovery_path() -> PathBuf {
         .join("paratype/local-api.json")
 }
 
-pub fn generate_random_token(n_bytes: usize) -> String {
-    let mut bytes = vec![0u8; n_bytes];
-    let filled = fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .is_ok();
-    if !filled {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let mut x =
-            (nanos as u64) ^ (std::process::id() as u64).rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
-        for b in &mut bytes {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            *b = (x & 0xff) as u8;
-        }
+fn truncate_utf8_boundary(s: &str, max_bytes: usize) -> usize {
+    if max_bytes >= s.len() {
+        return s.len();
     }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+pub fn generate_random_token(n_bytes: usize) -> Result<String, String> {
+    let mut bytes = vec![0u8; n_bytes];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("failed to read OS entropy (/dev/urandom): {e}"))?;
     let mut out = String::with_capacity(n_bytes * 2);
     for b in bytes {
         use std::fmt::Write;
         let _ = write!(out, "{b:02x}");
     }
-    out
+    Ok(out)
 }
 
 pub struct HealthSnapshot {
@@ -138,6 +139,7 @@ struct StreamEntry {
     token: String,
     language: Option<String>,
     samples: Vec<f32>,
+    fed_samples: usize,
     last_text: String,
     live: Option<Box<dyn LiveStreamSession>>,
     last_touch: Instant,
@@ -145,14 +147,17 @@ struct StreamEntry {
 
 #[derive(Default)]
 struct StreamStore {
-    sessions: HashMap<String, StreamEntry>,
+    sessions: HashMap<String, Arc<Mutex<StreamEntry>>>,
 }
 
 impl StreamStore {
     fn prune_expired(&mut self) {
         let limit = Duration::from_secs(STREAM_IDLE_SECS);
-        self.sessions
-            .retain(|_, entry| entry.last_touch.elapsed() < limit);
+        self.sessions.retain(|_, entry| {
+            entry
+                .try_lock()
+                .map_or(true, |e| e.last_touch.elapsed() < limit)
+        });
     }
 }
 
@@ -222,6 +227,33 @@ struct RunningState {
     backend: ApiBackend,
     token: String,
     streams: Mutex<StreamStore>,
+    active_conns: Arc<AtomicUsize>,
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.starts_with('[') {
+        if let Some(end) = trimmed.find(']') {
+            let inner = &trimmed[1..end];
+            let rest = &trimmed[end + 1..];
+            return inner == "::1"
+                && (rest.is_empty()
+                    || rest
+                        .strip_prefix(':')
+                        .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())));
+        }
+        return false;
+    }
+    let name = match trimmed.split_once(':') {
+        Some((h, port)) => {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            h
+        }
+        None => trimmed,
+    };
+    name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
 }
 
 pub fn spawn_local_api(backend: ApiBackend) -> Result<LocalApiHandle, String> {
@@ -233,10 +265,10 @@ pub fn spawn_local_api(backend: ApiBackend) -> Result<LocalApiHandle, String> {
         .map_err(|e| format!("local_api nonblocking: {e}"))?;
 
     let pid = std::process::id();
-    let effective_token = backend
-        .cfg
-        .resolved_token()
-        .unwrap_or_else(|| generate_random_token(32));
+    let effective_token = match backend.cfg.resolved_token() {
+        Some(t) => t,
+        None => generate_random_token(32)?,
+    };
 
     let discovery = backend.discovery_path.clone();
     if let Some(path) = &discovery {
@@ -247,19 +279,39 @@ pub fn spawn_local_api(backend: ApiBackend) -> Result<LocalApiHandle, String> {
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);
+    let active_conns = Arc::new(AtomicUsize::new(0));
     let shared = Arc::new(RunningState {
         backend,
         token: effective_token,
         streams: Mutex::new(StreamStore::default()),
+        active_conns: Arc::clone(&active_conns),
     });
     eprintln!("[paratype] local_api listening on http://{bound_addr}");
 
     let handle = thread::spawn(move || {
         while !stop_flag.load(Ordering::Acquire) {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok((mut stream, _)) => {
+                    let cur = shared.active_conns.fetch_add(1, Ordering::AcqRel);
+                    if cur >= MAX_CONCURRENT_CONNS {
+                        shared.active_conns.fetch_sub(1, Ordering::AcqRel);
+                        let _ = write_json(
+                            &mut stream,
+                            503,
+                            "Service Unavailable",
+                            &json!({ "error": "too many concurrent connections" }),
+                        );
+                        continue;
+                    }
                     let s = Arc::clone(&shared);
                     thread::spawn(move || {
+                        struct ConnGuard(Arc<AtomicUsize>);
+                        impl Drop for ConnGuard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::AcqRel);
+                            }
+                        }
+                        let _guard = ConnGuard(Arc::clone(&s.active_conns));
                         let _ = handle_connection(stream, &s);
                     });
                 }
@@ -377,6 +429,7 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
     let mut content_length = 0usize;
     let mut content_type = String::new();
     let mut auth_header: Option<String> = None;
+    let mut host_header: Option<String> = None;
     let mut stream_token_header: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
@@ -398,9 +451,21 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                 }
                 "content-type" => content_type = val.to_string(),
                 "authorization" => auth_header = Some(val.to_string()),
+                "host" => host_header = Some(val.to_string()),
                 "x-paratype-stream-token" => stream_token_header = Some(val.to_string()),
                 _ => {}
             }
+        }
+    }
+
+    if let Some(host) = host_header.as_deref() {
+        if !is_loopback_host(host) {
+            return write_json(
+                &mut stream,
+                403,
+                "Forbidden",
+                &json!({ "error": "non-loopback Host header rejected" }),
+            );
         }
     }
 
@@ -505,22 +570,43 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                     &json!({ "error": "too many active streams" }),
                 );
             }
-            let id = generate_random_token(12);
-            let stream_token = generate_random_token(16);
+            let id = match generate_random_token(12) {
+                Ok(v) => v,
+                Err(err) => {
+                    return write_json(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        &json!({ "error": err }),
+                    );
+                }
+            };
+            let stream_token = match generate_random_token(16) {
+                Ok(v) => v,
+                Err(err) => {
+                    return write_json(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        &json!({ "error": err }),
+                    );
+                }
+            };
             let live = backend
                 .stream_factory
                 .as_ref()
                 .and_then(|f| f(lang.as_deref()));
             store.sessions.insert(
                 id.clone(),
-                StreamEntry {
+                Arc::new(Mutex::new(StreamEntry {
                     token: stream_token.clone(),
                     language: lang,
                     samples: Vec::new(),
+                    fed_samples: 0,
                     last_text: String::new(),
                     live,
                     last_touch: Instant::now(),
-                },
+                })),
             );
             write_json(
                 &mut stream,
@@ -547,19 +633,25 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                     return write_json(&mut stream, 400, "Bad Request", &json!({ "error": msg }));
                 }
             };
-            let mut store = state
-                .streams
+            let entry_arc = {
+                let mut store = state
+                    .streams
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                store.prune_expired();
+                let Some(arc) = store.sessions.get(id).cloned() else {
+                    return write_json(
+                        &mut stream,
+                        404,
+                        "Not Found",
+                        &json!({ "error": "unknown stream id" }),
+                    );
+                };
+                arc
+            };
+            let mut entry = entry_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            store.prune_expired();
-            let Some(entry) = store.sessions.get_mut(id) else {
-                return write_json(
-                    &mut stream,
-                    404,
-                    "Not Found",
-                    &json!({ "error": "unknown stream id" }),
-                );
-            };
             let provided = stream_token_header.as_deref().unwrap_or_default();
             if !ct_eq(provided, &entry.token) {
                 return write_json(
@@ -569,7 +661,7 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                     &json!({ "error": "invalid X-Paratype-Stream-Token" }),
                 );
             }
-            if entry.samples.len() + pcm.len() > MAX_STREAM_SAMPLES {
+            if entry.fed_samples.saturating_add(pcm.len()) > MAX_STREAM_SAMPLES {
                 return write_json(
                     &mut stream,
                     413,
@@ -577,6 +669,7 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                     &json!({ "error": "stream exceeded 5 minute limit" }),
                 );
             }
+            entry.fed_samples += pcm.len();
             entry.last_touch = Instant::now();
             if let Some(live) = entry.live.as_mut() {
                 match live.feed(&pcm, 16_000) {
@@ -584,7 +677,18 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                         if !out.partial.is_empty() {
                             entry.last_text = out.partial.clone();
                         } else if !out.finalized.is_empty() {
-                            entry.last_text.push_str(&out.finalized);
+                            let avail = MAX_LAST_TEXT_BYTES.saturating_sub(entry.last_text.len());
+                            if avail > 0 {
+                                let take = truncate_utf8_boundary(
+                                    &out.finalized,
+                                    avail.min(out.finalized.len()),
+                                );
+                                entry.last_text.push_str(&out.finalized[..take]);
+                            }
+                        }
+                        if entry.last_text.len() > MAX_LAST_TEXT_BYTES {
+                            let cut = truncate_utf8_boundary(&entry.last_text, MAX_LAST_TEXT_BYTES);
+                            entry.last_text.truncate(cut);
                         }
                         return write_json(
                             &mut stream,
@@ -610,7 +714,7 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
             entry.samples.extend_from_slice(&pcm);
             let samples_copy = entry.samples.clone();
             let lang_copy = entry.language.clone();
-            drop(store);
+            drop(entry);
             let text = match (backend.transcribe)(&samples_copy, 16_000, lang_copy.as_deref()) {
                 Ok(t) => t,
                 Err(err) => {
@@ -622,10 +726,8 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                     );
                 }
             };
-            if let Ok(mut store) = state.streams.lock() {
-                if let Some(e) = store.sessions.get_mut(id) {
-                    e.last_text = text.clone();
-                }
+            if let Ok(mut e) = entry_arc.lock() {
+                e.last_text = text.clone();
             }
             write_json(
                 &mut stream,
@@ -636,13 +738,13 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
         }
         ("POST", p) if p.starts_with("/v1/streams/") && p.ends_with("/finish") => {
             let id = &p["/v1/streams/".len()..p.len() - "/finish".len()];
-            let entry = {
+            let entry_arc = {
                 let mut store = state
                     .streams
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 store.prune_expired();
-                let Some(existing) = store.sessions.get(id) else {
+                let Some(existing_arc) = store.sessions.get(id).cloned() else {
                     return write_json(
                         &mut stream,
                         404,
@@ -650,20 +752,37 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                         &json!({ "error": "unknown stream id" }),
                     );
                 };
-                let provided = stream_token_header.as_deref().unwrap_or_default();
-                if !ct_eq(provided, &existing.token) {
+                {
+                    let existing = existing_arc
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let provided = stream_token_header.as_deref().unwrap_or_default();
+                    if !ct_eq(provided, &existing.token) {
+                        return write_json(
+                            &mut stream,
+                            403,
+                            "Forbidden",
+                            &json!({ "error": "invalid X-Paratype-Stream-Token" }),
+                        );
+                    }
+                }
+                let snap = (backend.health)();
+                if snap.is_remote_profile && !backend.cfg.allow_remote {
                     return write_json(
                         &mut stream,
                         403,
                         "Forbidden",
-                        &json!({ "error": "invalid X-Paratype-Stream-Token" }),
+                        &json!({ "error": "active profile is remote; enable local_api.allow_remote to proxy" }),
                     );
                 }
-                store.sessions.remove(id).unwrap()
+                store.sessions.remove(id).unwrap_or(existing_arc)
             };
-            let result = if let Some(live) = entry.live {
+            let mut entry = entry_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = if let Some(live) = entry.live.take() {
                 live.finalize().map(|tail| {
-                    let mut full = entry.last_text;
+                    let mut full = std::mem::take(&mut entry.last_text);
                     if !tail.trim().is_empty() {
                         if !full.is_empty() && !full.ends_with(' ') {
                             full.push(' ');
@@ -673,7 +792,7 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                     full
                 })
             } else if entry.samples.is_empty() {
-                Ok(entry.last_text)
+                Ok(std::mem::take(&mut entry.last_text))
             } else {
                 (backend.transcribe)(&entry.samples, 16_000, entry.language.as_deref())
             };
@@ -693,7 +812,7 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                 .streams
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(existing) = store.sessions.get(id) else {
+            let Some(existing_arc) = store.sessions.get(id).cloned() else {
                 return write_json(
                     &mut stream,
                     404,
@@ -702,7 +821,12 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                 );
             };
             let provided = stream_token_header.as_deref().unwrap_or_default();
-            if !ct_eq(provided, &existing.token) {
+            let valid = existing_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .token
+                .clone();
+            if !ct_eq(provided, &valid) {
                 return write_json(
                     &mut stream,
                     403,
@@ -751,21 +875,7 @@ fn handle_connection(mut stream: TcpStream, state: &RunningState) -> std::io::Re
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
 
-            let temp_wav = std::env::temp_dir().join(format!(
-                "paratype-api-{}-{}.wav",
-                std::process::id(),
-                history::next_id()
-            ));
-            if std::fs::write(&temp_wav, wav_bytes).is_err() {
-                return write_json(
-                    &mut stream,
-                    500,
-                    "Internal Server Error",
-                    &json!({ "error": "could not buffer uploaded WAV" }),
-                );
-            }
-            let decoded = recordings::load_wav(&temp_wav);
-            let _ = std::fs::remove_file(&temp_wav);
+            let decoded = recordings::load_wav_bytes(wav_bytes);
 
             let (samples, rate) = match decoded {
                 Ok(v) => v,
@@ -831,7 +941,7 @@ fn parse_boundary(content_type: &str) -> Option<String> {
         let p = part.trim();
         if let Some(rest) = p.strip_prefix("boundary=") {
             let b = rest.trim().trim_matches('"');
-            if !b.is_empty() {
+            if !b.is_empty() && b.len() <= MAX_BOUNDARY_LEN {
                 return Some(b.to_string());
             }
         }

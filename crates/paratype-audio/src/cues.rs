@@ -95,14 +95,32 @@ pub fn play_cue_async(kind: CueKind) {
     let wav = synthesize_cue_wav(kind);
     let seq = CUE_SEQ.fetch_add(1, Ordering::Relaxed);
     thread::spawn(move || {
-        let path =
-            std::env::temp_dir().join(format!("paratype-cue-{}-{seq}.wav", std::process::id()));
-        let wrote = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)
-            .and_then(|mut f| f.write_all(&wav));
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_dir())
+            .map(|p| p.join("paratype"))
+            .unwrap_or_else(std::env::temp_dir);
+        if dir != std::env::temp_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let path = dir.join(format!("paratype-cue-{}-{seq}.wav", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let Ok(mut file) = opts.open(&path) else {
+            return;
+        };
+        let wrote = file.write_all(&wav);
+        drop(file);
         if wrote.is_ok() {
             let _ = Command::new(player)
                 .arg(&path)
@@ -110,8 +128,8 @@ pub fn play_cue_async(kind: CueKind) {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            let _ = std::fs::remove_file(&path);
         }
+        let _ = std::fs::remove_file(&path);
     });
 }
 

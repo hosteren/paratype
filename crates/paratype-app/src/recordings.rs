@@ -103,6 +103,11 @@ fn prune(dir: &Path, keep: usize) {
 /// Reads 16-bit PCM or 32-bit float WAV files; channels are averaged to mono.
 pub fn load_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
     let raw = fs::read(path).map_err(|e| e.to_string())?;
+    load_wav_bytes(&raw)
+}
+
+/// Decodes 16-bit PCM or 32-bit float WAV bytes in memory; channels are averaged to mono.
+pub fn load_wav_bytes(raw: &[u8]) -> Result<(Vec<f32>, u32), String> {
     let bad = || "not a 16-bit PCM or 32-bit float WAV file".to_string();
     if raw.len() < 12 || &raw[0..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
         return Err(bad());

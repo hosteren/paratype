@@ -457,9 +457,11 @@ pub fn settings_pictures(args: &[String]) -> i32 {
         let no_bar = Rc::new(std::cell::RefCell::new(None));
         let (window, stack) =
             crate::settings::show_settings_window(app, state, &provider, no_bar, tx);
-        let pages: Vec<String> = ["general", "models", "prompts", "look", "advanced"]
-            .map(String::from)
-            .into();
+        let pages: Vec<String> = [
+            "general", "models", "words", "rules", "history", "prompts", "look", "advanced",
+        ]
+        .map(String::from)
+        .into();
         let (app, folder, step) = (app.clone(), folder.clone(), Cell::new(0));
         gtk4::glib::timeout_add_local(Duration::from_millis(500), move || {
             let n = step.replace(step.get() + 1);

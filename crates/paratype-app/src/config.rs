@@ -367,10 +367,12 @@ impl AppConfig {
 
     /// Replaces the profile list with an edited one. The active profile stays active
     /// under a new name; if it was removed, a local model takes over.
-    pub fn edit_profiles(&mut self, edits: Vec<ProfileEdit>) {
+    /// Returns the deduplicated name assigned to each edit that had `now: Some(_)`.
+    pub fn edit_profiles(&mut self, edits: Vec<ProfileEdit>) -> Vec<String> {
         let active = std::mem::take(&mut self.profile);
         self.asr_profiles.clear();
         self.quick_profiles.clear();
+        let mut assigned = Vec::new();
         for edit in edits {
             let Some(mut now) = edit.now else { continue };
             let wanted = match now.name.trim() {
@@ -385,12 +387,14 @@ impl AppConfig {
             if !active.is_empty() && edit.was == active {
                 self.profile = now.name.clone();
             }
+            assigned.push(now.name.clone());
             self.asr_profiles.push(now);
         }
         let name = self.profile.clone();
         if name.is_empty() || self.select_profile(&name).is_err() {
             self.stt.provider = SttProvider::Local;
         }
+        assigned
     }
 
     /// The active profile's place in the list, if the list has it.
@@ -537,8 +541,9 @@ impl AppConfig {
                         existing.model_path = p_str;
                     }
                 } else {
+                    let unique = self.free_name(name);
                     self.asr_profiles.push(AsrProfile {
-                        name: name.to_string(),
+                        name: unique,
                         model_path: p_str,
                         language: lang.to_string(),
                         stt: None,

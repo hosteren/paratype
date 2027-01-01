@@ -3,17 +3,20 @@
 #include "backend.hpp"
 #include "audio_io.hpp"
 #include "bonsai.h"
+#include "transcription_json.hpp"
 #include "whisper.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <limits>
 #include <new>
 #include <string>
 #include <thread>
@@ -157,6 +160,10 @@ bool transcribe_whisper_16k(struct whisper_context* wctx,
     if (sample_rate > 0 && sample_rate != WHISPER_SAMPLE_RATE) {
         std::vector<float> raw(samples, samples + n_samples);
         buf = pk::resample_linear(raw, sample_rate, WHISPER_SAMPLE_RATE);
+        if (buf.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+            out_err = "resampled PCM buffer exceeds int range";
+            return false;
+        }
         pcm_ptr = buf.data();
         pcm_len = static_cast<int>(buf.size());
     }
@@ -171,12 +178,18 @@ bool transcribe_whisper_16k(struct whisper_context* wctx,
     }
     std::vector<float> padded;
     if (pad_ms > 0) {
-        const int lead_samples = pad_ms * (WHISPER_SAMPLE_RATE / 1000);
-        const int tail_samples = (pad_ms + 100) * (WHISPER_SAMPLE_RATE / 1000);
-        padded.assign(static_cast<size_t>(lead_samples + pcm_len + tail_samples), 0.0f);
-        std::copy(pcm_ptr, pcm_ptr + pcm_len, padded.begin() + lead_samples);
+        const size_t lead_samples = static_cast<size_t>(pad_ms) * (WHISPER_SAMPLE_RATE / 1000);
+        const size_t tail_samples = static_cast<size_t>(pad_ms + 100) * (WHISPER_SAMPLE_RATE / 1000);
+        const size_t max_int = static_cast<size_t>(std::numeric_limits<int>::max());
+        if (pcm_len < 0 || static_cast<size_t>(pcm_len) > max_int - lead_samples - tail_samples) {
+            out_err = "padded PCM buffer exceeds int range";
+            return false;
+        }
+        const size_t total = lead_samples + static_cast<size_t>(pcm_len) + tail_samples;
+        padded.assign(total, 0.0f);
+        std::copy(pcm_ptr, pcm_ptr + pcm_len, padded.begin() + static_cast<std::ptrdiff_t>(lead_samples));
         pcm_ptr = padded.data();
-        pcm_len = static_cast<int>(padded.size());
+        pcm_len = static_cast<int>(total);
     }
 
     int beam_size = std::clamp(g_whisper_beam_size.load(std::memory_order_relaxed), 1, 10);
@@ -599,12 +612,11 @@ paratype_result_t paratype_core_transcribe_pcm_words_json(paratype_engine_t* eng
             if (has_word) {
                 words_json.push_back(',');
             }
-            char pbuf[16];
-            std::snprintf(pbuf, sizeof(pbuf), "%.4f", std::clamp(cur_min_p, 0.0f, 1.0f));
             words_json += "{\"w\":\"";
             words_json += json_escape(cur_word);
             words_json += "\",\"conf\":";
-            words_json += pbuf;
+            const float safe_p = std::isfinite(cur_min_p) ? std::clamp(cur_min_p, 0.0f, 1.0f) : 0.0f;
+            pk::append_json_float(words_json, 4, safe_p);
             words_json.push_back('}');
             has_word = true;
             cur_word.clear();
@@ -801,6 +813,11 @@ paratype_result_t paratype_core_stream_feed(paratype_stream_t* stream,
     std::vector<float> buf = dithered_copy(samples, n_samples);
     if (sample_rate > 0 && sample_rate != 16000) {
         buf = pk::resample_linear(buf, sample_rate, 16000);
+    }
+    if (buf.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        res.error = dup_cstr("resampled stream buffer exceeds int range");
+        res.code = 2;
+        return res;
     }
     int ev = 0;
     char* text = parakeet_capi_stream_feed(stream->inner, buf.data(), static_cast<int>(buf.size()), &ev);

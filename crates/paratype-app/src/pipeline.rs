@@ -119,13 +119,15 @@ pub(crate) fn recognise_detailed(
             "[paratype] chunked chunks={} total_s={total_s:.1}",
             chunks.len()
         );
-        let mut parts = Vec::with_capacity(chunks.len());
+        let mut primary_parts = Vec::with_capacity(chunks.len());
+        let mut secondary_parts = Vec::with_capacity(chunks.len());
         let mut total_ms = 0.0;
         let mut avg_sum = 0.0f32;
         let mut avg_cnt = 0u32;
         let mut min_conf: Option<f32> = None;
         let mut uncertain = Vec::new();
         let mut secondary_used = false;
+        let mut any_multi = false;
         for chunk in chunks {
             let res = recognise_single(cfg, engine, chunk.samples, sample_rate)?;
             total_ms += res.stt_ms;
@@ -146,12 +148,28 @@ pub(crate) fn recognise_detailed(
                     uncertain.push(w);
                 }
             }
-            if let Some(best) = res.hypotheses.into_iter().next() {
-                parts.push(best);
+            if let Some(best) = res.hypotheses.first() {
+                primary_parts.push(best.clone());
+                if let Some(second) = res.hypotheses.get(1) {
+                    secondary_parts.push(second.clone());
+                    any_multi = true;
+                } else {
+                    secondary_parts.push(best.clone());
+                }
+            }
+        }
+        let primary_stitched = paratype_audio::chunker::stitch_transcripts(&primary_parts);
+        let mut hyps = vec![primary_stitched.clone()];
+        if any_multi {
+            let secondary_stitched = paratype_audio::chunker::stitch_transcripts(&secondary_parts);
+            if !secondary_stitched.is_empty()
+                && !secondary_stitched.eq_ignore_ascii_case(&primary_stitched)
+            {
+                hyps.push(secondary_stitched);
             }
         }
         return Ok(RecogniseResult {
-            hypotheses: vec![paratype_audio::chunker::stitch_transcripts(&parts)],
+            hypotheses: hyps,
             uncertain_words: uncertain,
             avg_conf: (avg_cnt > 0).then_some(avg_sum / avg_cnt as f32),
             min_conf,
@@ -199,29 +217,9 @@ fn recognise_single(
             .map_err(|e| e.to_string())?;
         let has_w = !wout.words.is_empty();
         let u = collect_uncertain_words(&wout.words, cfg.flow.low_conf_threshold);
-        let mut hyps = vec![wout.text];
-        let mut total_ms = wout.transcribe_ms;
-        if cfg.flow.nbest_enabled && !has_secondary && cfg.flow.mode != CleanupMode::Off {
-            if let Ok(nb) = engine.transcribe_pcm_nbest_with_prompt(
-                samples,
-                sample_rate,
-                cfg.flow.nbest_beam_size,
-                cfg.flow.nbest_count,
-                lang,
-                prompt,
-            ) {
-                total_ms += nb.transcribe_ms;
-                for h in nb.hypotheses {
-                    let t = h.text.trim();
-                    if !t.is_empty() && !hyps.iter().any(|x| x.eq_ignore_ascii_case(t)) {
-                        hyps.push(t.to_string());
-                    }
-                }
-            }
-        }
         (
-            hyps,
-            total_ms,
+            vec![wout.text],
+            wout.transcribe_ms,
             u,
             has_w.then_some(wout.avg_conf),
             has_w.then_some(wout.min_conf),
@@ -342,7 +340,7 @@ pub(crate) fn clean_locally_with_uncertainty(
     let first = hypotheses.first().copied().unwrap_or_default();
     let max_tokens = compute_flow_max_tokens(cfg, first) as i32;
     let out = flow.clean_chat_fewshot(&pack.system, &pack.examples, &user_prompt, max_tokens)?;
-    let candidate = if cfg.rover_alignment {
+    let candidate = if cfg.rover_alignment && hypotheses.len() > 1 {
         strip_unresolved_brackets(&out.text)
     } else {
         out.text.clone()

@@ -1399,21 +1399,33 @@ fn build_ui(app: &Application) {
                 }
                 WorkerMsg::FlowSwitched { model_path, result } => match result {
                     Ok(flow) => {
-                        let (flow_cfg, langs) = {
+                        let accepted = {
                             let mut st_mut = state_tick.borrow_mut();
-                            st_mut.flow_engine = Some(Arc::clone(&flow));
-                            st_mut.cfg.flow_model_path = model_path.clone();
-                            (
-                                st_mut.cfg.flow.clone(),
-                                st_mut.cfg.preferred_languages.clone(),
-                            )
+                            let still_wanted = st_mut.cfg.flow.mode != CleanupMode::Off
+                                && st_mut.cfg.flow.backend != FlowBackend::Http
+                                && st_mut.cfg.flow_model_path == model_path;
+                            if still_wanted {
+                                st_mut.flow_engine = Some(Arc::clone(&flow));
+                                Some((
+                                    st_mut.cfg.flow.clone(),
+                                    st_mut.cfg.preferred_languages.clone(),
+                                ))
+                            } else {
+                                None
+                            }
                         };
-                        spawn_flow_warmup(flow, flow_cfg, langs);
-                        let name = std::path::Path::new(&model_path)
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Flow");
-                        pill_tick.set_state(PillPhase::Ready, &format!("✓ Flow {name}"), "warm");
+                        if let Some((flow_cfg, langs)) = accepted {
+                            spawn_flow_warmup(flow, flow_cfg, langs);
+                            let name = std::path::Path::new(&model_path)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Flow");
+                            pill_tick.set_state(
+                                PillPhase::Ready,
+                                &format!("✓ Flow {name}"),
+                                "warm",
+                            );
+                        }
                     }
                     Err(err) => {
                         pill_tick.set_state(

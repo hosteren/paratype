@@ -62,12 +62,13 @@ fn local_stamp_from_epoch(secs: i64) -> LocalStamp {
         tm_wday: i32,
         tm_yday: i32,
         tm_isdst: i32,
-        tm_gmtoff: i64,
+        tm_gmtoff: std::ffi::c_long,
         tm_zone: *const std::ffi::c_char,
     }
     extern "C" {
-        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+        fn localtime_r(timep: *const std::ffi::c_long, result: *mut Tm) -> *mut Tm;
     }
+    let time_val = secs as std::ffi::c_long;
     let mut tm = Tm {
         tm_sec: 0,
         tm_min: 0,
@@ -81,7 +82,7 @@ fn local_stamp_from_epoch(secs: i64) -> LocalStamp {
         tm_gmtoff: 0,
         tm_zone: std::ptr::null(),
     };
-    let ok = unsafe { !localtime_r(&secs, &mut tm).is_null() };
+    let ok = unsafe { !localtime_r(&time_val, &mut tm).is_null() };
     if ok {
         LocalStamp::from_parts(
             tm.tm_year + 1900,

@@ -53,8 +53,8 @@ start the microphone; the HUD shows when it is recording.
 `stt.url`, `flow.backend`, `flow.endpoint`, or a `profile` that uses one) unless you add `--allow-remote`.
 `transcribe --model` and `replay <model>` always run on this computer; `score` uses the
 server when one is active, even with `--model`.
-API keys cannot be set from the command line: put the key in an environment
-variable and set `stt.api_key_env` to its name.
+API keys and tokens cannot be set from the command line: put an API key in an environment
+variable and set `stt.api_key_env` to its name (or configure `local_api.token` in Settings).
 
 ## Optional cleanup verification
 
@@ -91,7 +91,7 @@ One JSON object per line. `heard` is one guess or several; `mode` (`clean`,
 ```
 
 Each answer has `text` (what would be typed), `model_wrote`, `check` (what the safety
-check decided) and `ms`.
+check decided), `verify`, `adaptive_skip` and `ms`.
 
 ## Clip lists for `score`
 

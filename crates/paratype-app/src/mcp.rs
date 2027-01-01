@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -16,6 +16,7 @@ use crate::history;
 use crate::meeting::{self, MeetingRecord};
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
+const MAX_MCP_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct McpPaths {
@@ -42,12 +43,51 @@ impl McpPaths {
 pub fn run_stdio() -> i32 {
     let paths = McpPaths::from_config();
     let stdin = io::stdin();
+    let mut reader = io::BufReader::new(stdin.lock());
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
+    let mut buf = Vec::new();
 
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else {
+    loop {
+        buf.clear();
+        let read = (&mut reader)
+            .take((MAX_MCP_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut buf);
+        let Ok(n) = read else {
             break;
+        };
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_MCP_LINE_BYTES {
+            // Drain the remainder of the oversized line until newline or EOF.
+            let mut drain = [0u8; 4096];
+            while !buf.ends_with(b"\n") {
+                match reader.read(&mut drain) {
+                    Ok(0) | Err(_) => break,
+                    Ok(m) => {
+                        if drain[..m].contains(&b'\n') {
+                            break;
+                        }
+                    }
+                }
+            }
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32600, "message": "request exceeds maximum line size" }
+            });
+            let _ = write_json_line(&mut out, &resp);
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": "parse error: invalid UTF-8" }
+            });
+            let _ = write_json_line(&mut out, &resp);
+            continue;
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {

@@ -29,7 +29,7 @@ What it touches on your machine: [docs/TRUST.md](docs/TRUST.md).
 - **Voice + Screen + Ink annotations:** run `paratype annotate` to capture a screen/window/region, draw vector marks while speaking, and emit an atomic `.ptnote` handoff bundle (`summary.md`, `annotation.json`, PNGs, WAV).
 - **Re-paste & deterministic transforms:** press **Ctrl+Alt+V** (or `paratype repaste`) to re-paste the last dictation; apply ordered find/replace rules or an opt-in 500 ms stdin→stdout transform command.
 - **Keeps your focus:** the floating HUD never takes keyboard focus on compositors with layer-shell.
-- **Themes:** seven built in, from plain ink to a UFO that beams up a cow with your voice.
+- **Themes:** ten built in, from plain ink to a UFO that beams up a cow with your voice.
   [One safe file](docs/THEMES.md) sets colours, pixel art and motion, and your AI agent can write it.
 
 ## Quick start

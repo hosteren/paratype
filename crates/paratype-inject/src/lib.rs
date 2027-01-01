@@ -533,6 +533,7 @@ fn inject_wayland(
     // through /proc, and ydotool would read backslash sequences in an argument as keys.
     if doc.has_wtype
         && text.len() <= 200
+        && !text.contains('\n')
         && run_with_stdin("wtype", &["-"], text.as_bytes()).is_ok()
     {
         return Ok("wtype");
@@ -595,7 +596,7 @@ fn inject_x11(
     preserve_clipboard: bool,
     doc: &InjectDoctorReport,
 ) -> Result<&'static str, InjectError> {
-    if doc.has_xdotool && text.len() <= 200 && xdotool_type(text).is_ok() {
+    if doc.has_xdotool && text.len() <= 200 && !text.contains('\n') && xdotool_type(text).is_ok() {
         return Ok("xdotool");
     }
 
@@ -997,7 +998,7 @@ pub fn clean_hypotheses_with_http_uncertainty_fail_open(
     let t0 = Instant::now();
     match cloud::chat(cfg, &pack, &user_prompt, max_tokens) {
         Ok(raw_llm) => {
-            let candidate = if cfg.rover_alignment {
+            let candidate = if cfg.rover_alignment && hyp_refs.len() > 1 {
                 rover::strip_unresolved_brackets(&raw_llm)
             } else {
                 raw_llm

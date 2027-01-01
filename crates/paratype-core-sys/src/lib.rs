@@ -650,6 +650,7 @@ impl Engine {
             if let Some(parsed) = parse_words_payload(&out.text, out.transcribe_ms) {
                 return Ok(parsed);
             }
+            eprintln!("[paratype] words JSON parse failed, falling back to plain transcription");
         }
         drop(guard);
 

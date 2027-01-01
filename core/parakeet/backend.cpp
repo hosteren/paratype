@@ -309,7 +309,17 @@ bool Backend::compute(const std::function<ggml_tensor*(ggml_context*)>& build,
     }
     impl_->pending.clear();
 
-    if (ggml_backend_is_cpu(impl_->backend)) {
+    const bool is_cpu = ggml_backend_is_cpu(impl_->backend);
+    struct AbortReset {
+        ggml_backend_t backend;
+        bool active;
+        ~AbortReset() {
+            if (active) {
+                ggml_backend_cpu_set_abort_callback(backend, nullptr, nullptr);
+            }
+        }
+    } abort_reset{impl_->backend, is_cpu && t_cancel != nullptr};
+    if (is_cpu) {
         ggml_backend_cpu_set_abort_callback(
             impl_->backend, t_cancel ? cancelled : nullptr, const_cast<int*>(t_cancel));
     }

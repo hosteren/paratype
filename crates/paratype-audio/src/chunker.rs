@@ -57,7 +57,8 @@ pub fn split_at_pauses<'a>(
     }
     let rate = sample_rate.max(1) as f32;
     let total_len = samples.len();
-    let max_samples = ((cfg.max_secs.max(1.0)) * rate).round() as usize;
+    let max_s = cfg.max_secs.max(1.0);
+    let max_samples = (max_s * rate).round() as usize;
     if total_len <= max_samples {
         return vec![AudioChunk {
             samples,
@@ -66,10 +67,10 @@ pub fn split_at_pauses<'a>(
         }];
     }
 
-    let min_search_samples =
-        ((cfg.min_search_secs.clamp(0.5, cfg.max_secs - 0.5)) * rate).round() as usize;
-    let target_samples =
-        ((cfg.target_secs.clamp(cfg.min_search_secs, cfg.max_secs)) * rate).round() as usize;
+    let min_s = cfg.min_search_secs.clamp(0.5, max_s - 0.5);
+    let target_s = cfg.target_secs.clamp(min_s, max_s);
+    let min_search_samples = (min_s * rate).round() as usize;
+    let target_samples = (target_s * rate).round() as usize;
     let pad_samples = (cfg.pad_secs.max(0.0) * rate).round() as usize;
     let frame_samples = ((0.020 * rate).round() as usize).max(1);
     let win_frames = ((cfg.silence_window_ms.max(40) as f32 / 20.0).round() as usize).max(1);
@@ -228,5 +229,18 @@ mod tests {
             "How are\nyou?".to_string(),
         ];
         assert_eq!(stitch_transcripts(&parts), "Hello world. How are you?");
+    }
+
+    #[test]
+    fn split_at_pauses_handles_degenerate_max_secs_without_panicking() {
+        let samples = vec![0.05_f32; 32_000];
+        let cfg = ChunkConfig {
+            max_secs: 0.5,
+            min_search_secs: 2.0,
+            target_secs: 1.5,
+            ..ChunkConfig::default()
+        };
+        let chunks = split_at_pauses(&samples, 16_000, &cfg);
+        assert!(!chunks.is_empty());
     }
 }

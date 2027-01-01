@@ -439,7 +439,10 @@ impl MultiHotkeyStateMachine {
                 // Allow promoting from a shorter chord (e.g. Alt+Super held briefly) to a strict superset
                 // (e.g. Alt+Shift+Super) only if the longer chord matches right now.
                 if let Some(sup_idx) = self.slots.iter().position(|slot| {
-                    slot.combo.len() > self.slots[active_idx].combo.len()
+                    let active = &self.slots[active_idx];
+                    slot.kind != BindingKind::Repaste
+                        && slot.combo.len() > active.combo.len()
+                        && active.combo.iter().all(|k| slot.combo.contains(k))
                         && slot.combo.iter().all(|k| self.pressed.contains(k))
                 }) {
                     let prev = &mut self.slots[active_idx];
@@ -452,6 +455,7 @@ impl MultiHotkeyStateMachine {
                 return None;
             }
             if !active_all_down {
+                let active_combo = self.slots[active_idx].combo.clone();
                 let slot = &mut self.slots[active_idx];
                 self.active_slot = None;
                 let event = Self::deactivate_slot(slot, now);
@@ -460,6 +464,8 @@ impl MultiHotkeyStateMachine {
                 for (idx, other) in self.slots.iter_mut().enumerate() {
                     if idx != active_idx
                         && !other.combo.is_empty()
+                        && other.combo.len() < active_combo.len()
+                        && other.combo.iter().all(|k| active_combo.contains(k))
                         && other.combo.iter().all(|k| self.pressed.contains(k))
                     {
                         other.swallow_release = true;
@@ -892,6 +898,41 @@ mod tests {
         assert_eq!(
             mm.on_key_at(Key::KEY_LEFTCTRL, 0, t0 + Duration::from_millis(620)),
             None
+        );
+    }
+
+    #[test]
+    fn non_superset_repaste_chord_does_not_steal_active_dictation() {
+        let t0 = Instant::now();
+        let mut mm = MultiHotkeyStateMachine::new(vec![
+            (
+                BindingKind::Dictate,
+                vec![Key::KEY_LEFTALT, Key::KEY_LEFTMETA],
+                HotkeyMode::Hold,
+                Duration::from_millis(350),
+            ),
+            (
+                BindingKind::Repaste,
+                vec![Key::KEY_LEFTCTRL, Key::KEY_LEFTALT, Key::KEY_V],
+                HotkeyMode::Hold,
+                Duration::from_millis(350),
+            ),
+        ]);
+        assert_eq!(mm.on_key_at(Key::KEY_LEFTALT, 1, t0), None);
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTMETA, 1, t0),
+            Some(HotkeyEvent::StartRecording)
+        );
+        // Pressing Ctrl+V while Alt+Super is held must not promote to Repaste or swallow StopRecording.
+        assert_eq!(mm.on_key_at(Key::KEY_LEFTCTRL, 1, t0), None);
+        assert_eq!(mm.on_key_at(Key::KEY_V, 1, t0), None);
+        assert_eq!(
+            mm.on_key_at(Key::KEY_V, 0, t0 + Duration::from_millis(100)),
+            None
+        );
+        assert_eq!(
+            mm.on_key_at(Key::KEY_LEFTMETA, 0, t0 + Duration::from_millis(200)),
+            Some(HotkeyEvent::StopRecording)
         );
     }
 }
