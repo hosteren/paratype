@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, CheckButton, Entry, Label, Orientation};
-use paratype_inject::SnippetRule;
+use paratype_inject::{SnippetRule, TransformRule};
 
 use crate::config::AppConfig;
 use crate::settings::{card, note};
@@ -23,10 +23,22 @@ struct SnippetRow {
     removed: Flag,
 }
 
+struct TransformRow {
+    name: Entry,
+    find: Entry,
+    replace: Entry,
+    case_sensitive: CheckButton,
+    whole_word: CheckButton,
+    enabled: CheckButton,
+    removed: Flag,
+}
+
 pub(crate) struct WordsPage {
     vocab_rows: VocabRows,
     replacement_rows: ReplacementRows,
     snippet_rows: Rc<RefCell<Vec<SnippetRow>>>,
+    transform_rows: Rc<RefCell<Vec<TransformRow>>>,
+    transform_cmd_entry: Entry,
 }
 
 impl WordsPage {
@@ -68,6 +80,32 @@ impl WordsPage {
                 })
             })
             .collect();
+
+        cfg.flow.transform_rules = self
+            .transform_rows
+            .borrow()
+            .iter()
+            .filter(|r| !r.removed.get())
+            .filter_map(|r| {
+                let find = r.find.text().to_string();
+                (!find.is_empty()).then(|| TransformRule {
+                    name: {
+                        let n = r.name.text().trim().to_string();
+                        if n.is_empty() {
+                            find.clone()
+                        } else {
+                            n
+                        }
+                    },
+                    find,
+                    replace: r.replace.text().to_string(),
+                    case_sensitive: r.case_sensitive.is_active(),
+                    whole_word: r.whole_word.is_active(),
+                    enabled: r.enabled.is_active(),
+                })
+            })
+            .collect();
+        cfg.flow.transform_command = self.transform_cmd_entry.text().trim().to_string();
     }
 }
 
@@ -153,10 +191,53 @@ pub(crate) fn build(parent: &GtkBox, cfg: &AppConfig) -> WordsPage {
     }
     snip_card.append(&add_snip_btn);
 
+    // 4. Deterministic transforms
+    let tx_card = card(parent, "Deterministic transforms");
+    note(
+        &tx_card,
+        "Ordered find/replace rules applied after snippets (zero LLM latency). Optional command receives JSON context on stdin with a 500 ms timeout and fails open.",
+    );
+    let tx_box = GtkBox::new(Orientation::Vertical, 8);
+    let transform_rows: Rc<RefCell<Vec<TransformRow>>> = Rc::new(RefCell::new(Vec::new()));
+    for rule in &cfg.flow.transform_rules {
+        add_transform_row(&tx_box, &transform_rows, rule);
+    }
+    tx_card.append(&tx_box);
+    let add_tx_btn = Button::with_label("+ Add transform rule");
+    add_tx_btn.add_css_class("paratype-icon-btn");
+    add_tx_btn.set_halign(gtk4::Align::Start);
+    {
+        let tb = tx_box.clone();
+        let tr = Rc::clone(&transform_rows);
+        add_tx_btn.connect_clicked(move |_| {
+            add_transform_row(
+                &tb,
+                &tr,
+                &TransformRule {
+                    name: String::new(),
+                    find: String::new(),
+                    replace: String::new(),
+                    case_sensitive: false,
+                    whole_word: true,
+                    enabled: true,
+                },
+            );
+        });
+    }
+    tx_card.append(&add_tx_btn);
+    let transform_cmd_entry = Entry::builder()
+        .text(&cfg.flow.transform_command)
+        .placeholder_text("Optional filter executable (e.g. python3 /path/to/transform.py)")
+        .hexpand(true)
+        .build();
+    tx_card.append(&transform_cmd_entry);
+
     WordsPage {
         vocab_rows,
         replacement_rows,
         snippet_rows,
+        transform_rows,
+        transform_cmd_entry,
     }
 }
 
@@ -263,6 +344,75 @@ fn add_snippet_row(box_list: &GtkBox, store: &Rc<RefCell<Vec<SnippetRow>>>, rule
         expansion,
         enabled,
         multiline,
+        removed,
+    });
+}
+
+fn add_transform_row(
+    box_list: &GtkBox,
+    store: &Rc<RefCell<Vec<TransformRow>>>,
+    rule: &TransformRule,
+) {
+    let frame = GtkBox::new(Orientation::Vertical, 4);
+    frame.add_css_class("paratype-card");
+
+    let top = GtkBox::new(Orientation::Horizontal, 6);
+    let name = Entry::builder()
+        .text(&rule.name)
+        .placeholder_text("name")
+        .hexpand(true)
+        .build();
+    let enabled = CheckButton::with_label("On");
+    enabled.set_active(rule.enabled);
+    let case_sensitive = CheckButton::with_label("Case");
+    case_sensitive.set_active(rule.case_sensitive);
+    let whole_word = CheckButton::with_label("Word");
+    whole_word.set_active(rule.whole_word);
+    let del = Button::with_label("Remove");
+    del.add_css_class("paratype-icon-btn");
+    let removed = Rc::new(std::cell::Cell::new(false));
+    {
+        let bl = box_list.clone();
+        let f = frame.clone();
+        let flag = Rc::clone(&removed);
+        del.connect_clicked(move |_| {
+            flag.set(true);
+            bl.remove(&f);
+        });
+    }
+    top.append(&name);
+    top.append(&enabled);
+    top.append(&case_sensitive);
+    top.append(&whole_word);
+    top.append(&del);
+
+    let bottom = GtkBox::new(Orientation::Horizontal, 6);
+    let find = Entry::builder()
+        .text(&rule.find)
+        .placeholder_text("find")
+        .hexpand(true)
+        .build();
+    let arrow = Label::new(Some("→"));
+    let replace = Entry::builder()
+        .text(&rule.replace)
+        .placeholder_text("replace")
+        .hexpand(true)
+        .build();
+    bottom.append(&find);
+    bottom.append(&arrow);
+    bottom.append(&replace);
+
+    frame.append(&top);
+    frame.append(&bottom);
+    box_list.append(&frame);
+
+    store.borrow_mut().push(TransformRow {
+        name,
+        find,
+        replace,
+        case_sensitive,
+        whole_word,
+        enabled,
         removed,
     });
 }

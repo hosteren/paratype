@@ -426,12 +426,14 @@ fn with_value(cfg: &AppConfig, key: &str, raw: &str) -> Result<AppConfig, String
 }
 
 pub fn config(args: &[String]) -> i32 {
-    const USAGE: &str = "config get [key] [--json] | set <key> <value> [--allow-remote] | path";
+    const USAGE: &str =
+        "config get [key] [--json] | set <key> <value> [--allow-remote] [--allow-exec] | path";
     let (as_json, rest) = split(args, "--json");
     let allow_remote = rest.contains(&"--allow-remote");
+    let allow_exec = rest.contains(&"--allow-exec");
     let rest: Vec<&str> = rest
         .into_iter()
-        .filter(|a| *a != "--allow-remote")
+        .filter(|a| *a != "--allow-remote" && *a != "--allow-exec")
         .collect();
     match rest.as_slice() {
         ["path"] => {
@@ -489,6 +491,13 @@ pub fn config(args: &[String]) -> i32 {
                     return 1;
                 }
             };
+            if *key == "flow.transform_command" && !raw.trim().is_empty() && !allow_exec {
+                eprintln!(
+                    "flow.transform_command runs an external program after each dictation. \
+                     Nothing changed; add --allow-exec if you mean it."
+                );
+                return 1;
+            }
             let stays = matches!(*raw, "local" | "in_process" | "in-process");
             let to_server = *key == "profile" && next.stt.provider == SttProvider::Api;
             let remote = to_server || (SENDS_DATA.contains(key) && !stays);
@@ -782,5 +791,13 @@ mod tests {
         let dumped = value.to_string();
         assert!(!dumped.contains("sk-secret"));
         assert!(!dumped.contains("tok-secret"));
+    }
+
+    #[test]
+    fn transform_command_config_roundtrips_and_defaults_empty() {
+        let cfg = AppConfig::default();
+        assert!(cfg.flow.transform_command.is_empty());
+        let next = with_value(&cfg, "flow.transform_command", "cat").unwrap();
+        assert_eq!(next.flow.transform_command, "cat");
     }
 }

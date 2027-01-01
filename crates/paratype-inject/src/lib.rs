@@ -16,6 +16,7 @@ pub mod phonetic;
 pub mod prompts;
 pub mod remote;
 pub mod snippets;
+pub mod transform;
 
 pub use app_context::{active_window, glob_match, match_app_rule, ActiveWindow, AppRule};
 
@@ -30,6 +31,10 @@ pub use remote::{
     SttConfig, SttProvider,
 };
 pub use snippets::{apply_snippets, LocalStamp, SnippetRule};
+pub use transform::{
+    apply_transform_rules, run_transform_command, TransformContext, TransformRule,
+    DEFAULT_TRANSFORM_TIMEOUT,
+};
 
 #[derive(Debug, Error)]
 pub enum InjectError {
@@ -149,6 +154,11 @@ pub struct FlowConfig {
     pub replacements: Vec<String>,
     #[serde(default)]
     pub snippets: Vec<SnippetRule>,
+    #[serde(default)]
+    pub transform_rules: Vec<TransformRule>,
+    /// Opt-in external stdin->stdout transform command (no shell, 500 ms timeout).
+    #[serde(default)]
+    pub transform_command: String,
     #[serde(default = "default_true")]
     pub nbest_enabled: bool,
     #[serde(default = "default_beam_size")]
@@ -193,6 +203,8 @@ impl Default for FlowConfig {
             vocabulary: vec!["Paratype".to_string()],
             replacements: Vec::new(),
             snippets: Vec::new(),
+            transform_rules: Vec::new(),
+            transform_command: String::new(),
             nbest_enabled: true,
             nbest_beam_size: 6,
             nbest_count: 3,

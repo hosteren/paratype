@@ -951,6 +951,39 @@ pub(crate) fn run_pipeline(job: Job, tx: mpsc::Sender<WorkerMsg>) {
 
     let (cleaned_text, allow_multiline) =
         apply_snippets(&cleaned_text, &cfg.flow.snippets, &LocalStamp::now());
+    let mut cleaned_text =
+        paratype_inject::apply_transform_rules(&cleaned_text, &cfg.flow.transform_rules);
+    if !cfg.flow.transform_command.trim().is_empty() {
+        let win_app = active_window
+            .as_ref()
+            .map(|w| w.app_id.as_str())
+            .unwrap_or_default();
+        let win_title = active_window
+            .as_ref()
+            .map(|w| w.title.as_str())
+            .unwrap_or_default();
+        let flow_mode = format!("{:?}", cfg.flow.mode).to_lowercase();
+        let profile = cfg.active_profile_label();
+        let tctx = paratype_inject::TransformContext {
+            text: &cleaned_text,
+            raw_asr: &raw_asr,
+            app_id: win_app,
+            window_title: win_title,
+            profile: &profile,
+            flow_mode: &flow_mode,
+            kind: "dictation",
+        };
+        match paratype_inject::run_transform_command(
+            &cfg.flow.transform_command,
+            &tctx,
+            paratype_inject::DEFAULT_TRANSFORM_TIMEOUT,
+        ) {
+            Ok(out) => cleaned_text = out,
+            Err(err) => {
+                eprintln!("[paratype] transform_command failed open: {err}");
+            }
+        }
+    }
 
     let final_output = if cfg.append_trailing_space {
         format!("{cleaned_text} ")
