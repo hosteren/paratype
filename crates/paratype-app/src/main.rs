@@ -5,9 +5,12 @@ mod commands;
 mod config;
 mod history;
 mod history_page;
+mod local_api;
 mod look_page;
 mod maker;
 mod media;
+mod meeting;
+mod onboarding;
 mod pill;
 mod pipeline;
 mod profiles_page;
@@ -99,6 +102,7 @@ pub(crate) enum WorkerMsg {
         device_id: String,
         result: Result<WarmBluetoothMic, String>,
     },
+    MeetingSaved(Result<(PathBuf, usize), String>),
     EmptyOrQuiet,
     Failed(String),
 }
@@ -123,6 +127,7 @@ pub(crate) struct RuntimeState {
     pub(crate) last_history_id: Option<u64>,
     pub(crate) last_app_id: String,
     pub(crate) last_duration_secs: f32,
+    pub(crate) meeting_session: Option<meeting::MeetingSession>,
     /// Chosen during a recording. It waits, so that what was started with a local
     /// model never ends up at a server.
     pub(crate) next_profile: Option<String>,
@@ -267,6 +272,7 @@ fn main() {
         Some("status") => std::process::exit(commands::status(&args[2..])),
         Some(verb @ ("toggle" | "start" | "stop")) => std::process::exit(commands::control(verb)),
         Some("rewrite") => std::process::exit(commands::rewrite(&args[2..])),
+        Some("meet") => std::process::exit(commands::meet(&args[2..])),
         Some("profile") => std::process::exit(commands::profile(&args[2..])),
         Some("transcribe") => std::process::exit(commands::transcribe(&args[2..])),
         Some("score") => std::process::exit(score::score(&args[2..])),
@@ -305,8 +311,9 @@ fn remote_actions(
     app: &Application,
     tx: &mpsc::Sender<HotkeyEvent>,
     switch_tx: &mpsc::Sender<String>,
+    meet_tx: &mpsc::Sender<String>,
     recording: &Rc<Cell<bool>>,
-) -> gio::SimpleAction {
+) -> (gio::SimpleAction, gio::SimpleAction) {
     for verb in ["toggle", "start", "stop"] {
         let action = gio::SimpleAction::new(verb, None);
         let tx = tx.clone();
@@ -342,9 +349,18 @@ fn remote_actions(
         });
     });
     app.add_action(&rewrite);
+    let meet_action = gio::SimpleAction::new("meet", Some(gtk4::glib::VariantTy::STRING));
+    let meet_tx_c = meet_tx.clone();
+    meet_action.connect_activate(move |_, verb| {
+        let verb = verb.and_then(|v| v.get::<String>()).unwrap_or_default();
+        let _ = meet_tx_c.send(verb);
+    });
+    app.add_action(&meet_action);
     let state = gio::SimpleAction::new_stateful("recording", None, &false.to_variant());
     app.add_action(&state);
-    state
+    let meeting_state = gio::SimpleAction::new_stateful("meeting", None, &false.to_variant());
+    app.add_action(&meeting_state);
+    (state, meeting_state)
 }
 
 fn build_ui(app: &Application) {
@@ -425,6 +441,7 @@ fn build_ui(app: &Application) {
     let (hk_tx, hk_rx) = mpsc::channel::<HotkeyEvent>();
     // Names of profiles to switch to; empty means the next one.
     let (switch_tx, switch_rx) = mpsc::channel::<String>();
+    let (meet_tx, meet_rx) = mpsc::channel::<String>();
     let hk_tx_btn = hk_tx.clone();
     let state_for_toggle = Rc::clone(&state);
     let toggle_record = Rc::new(move || {
@@ -562,7 +579,64 @@ fn build_ui(app: &Application) {
     );
 
     let remote_recording = Rc::new(Cell::new(false));
-    let recording_state = remote_actions(app, &hk_tx, &switch_tx, &remote_recording);
+    let (recording_state, meeting_state) =
+        remote_actions(app, &hk_tx, &switch_tx, &meet_tx, &remote_recording);
+    struct ApiShared {
+        cfg: AppConfig,
+        engine: Option<Arc<Sleeper<Engine>>>,
+        recording: bool,
+    }
+    let api_shared = Arc::new(std::sync::Mutex::new(ApiShared {
+        cfg: cfg.clone(),
+        engine: state.borrow().engine.clone(),
+        recording: false,
+    }));
+    let _local_api_handle = if cfg.local_api.enabled {
+        let shared_h = Arc::clone(&api_shared);
+        let shared_t = Arc::clone(&api_shared);
+        let backend = local_api::ApiBackend {
+            cfg: cfg.local_api.clone(),
+            health: Arc::new(move || {
+                let g = shared_h
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                local_api::HealthSnapshot {
+                    profile: g.cfg.active_profile_label(),
+                    model_loaded: g.engine.as_ref().is_some_and(|e| e.peek().is_some()),
+                    recording: g.recording,
+                    history_enabled: g.cfg.save_history,
+                    is_remote_profile: g.cfg.stt.provider == SttProvider::Api,
+                }
+            }),
+            transcribe: Arc::new(move |samples, rate, lang| {
+                let (mut cfg_snap, eng_snap) = {
+                    let g = shared_t
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (g.cfg.clone(), g.engine.clone())
+                };
+                if let Some(l) = lang.filter(|s| !s.trim().is_empty()) {
+                    cfg_snap.language = l.trim().to_string();
+                }
+                let eng = eng_snap.map(|e| e.get()).transpose()?;
+                let (hyps, _) = recognise(&cfg_snap, eng.as_deref(), samples, rate)?;
+                Ok(hyps.into_iter().next().unwrap_or_default())
+            }),
+            history_path: history::path(),
+        };
+        match local_api::spawn_local_api(backend) {
+            Ok(h) => Some(h),
+            Err(err) => {
+                eprintln!("[paratype] local_api failed to start: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if !config_path().exists() {
+        let _ = onboarding::show_onboarding_wizard(app, Rc::clone(&state));
+    }
     let hk_tx_limit = hk_tx.clone();
     let mut bindings = vec![(BindingKind::Dictate, cfg.hotkey.clone())];
     if !cfg.rewrite_hotkey.keys.is_empty() {
@@ -593,9 +667,92 @@ fn build_ui(app: &Application) {
     let media_at_exit = Rc::clone(&media);
     app.connect_shutdown(move |_| media_at_exit.finish());
     let busy = Cell::new(false);
+    let was_meeting = Cell::new(false);
+    let last_meet_label = RefCell::new(String::new());
     gtk4::glib::timeout_add_local(Duration::from_millis(35), move || {
-        let _keep = &_hk_handle;
+        let _keep = (&_hk_handle, &_local_api_handle);
         let now_recording = state_tick.borrow().recording;
+        if let Ok(mut g) = api_shared.try_lock() {
+            let st_now = state_tick.borrow();
+            g.cfg = st_now.cfg.clone();
+            g.engine = st_now.engine.clone();
+            g.recording = now_recording;
+        }
+        let now_meeting = state_tick.borrow().meeting_session.is_some();
+        if was_meeting.replace(now_meeting) != now_meeting {
+            meeting_state.set_state(&now_meeting.to_variant());
+        }
+        while let Ok(verb) = meet_rx.try_recv() {
+            let mut st = state_tick.borrow_mut();
+            let active = st.meeting_session.is_some();
+            let want_start = verb == "start" || (verb != "stop" && !active);
+            if want_start && !active {
+                let preferred =
+                    (!st.cfg.audio_device.is_empty()).then_some(st.cfg.audio_device.as_str());
+                match meeting::MeetingSession::start(preferred) {
+                    Ok(sess) => {
+                        let tag = if sess.has_system_track {
+                            "mic+sys"
+                        } else {
+                            "mic only"
+                        };
+                        st.meeting_session = Some(sess);
+                        drop(st);
+                        pill_tick.set_state(PillPhase::Recording, "● Meeting · 00:00", tag);
+                    }
+                    Err(err) => {
+                        drop(st);
+                        pill_tick.set_state(
+                            PillPhase::Error,
+                            &format!("✕ Meeting: {err}"),
+                            "meet err",
+                        );
+                    }
+                }
+            } else if !want_start && active {
+                if let Some(sess) = st.meeting_session.take() {
+                    let cfg_snap = st.cfg.clone();
+                    let eng_snap = st.engine.clone();
+                    let tx = work_tx.clone();
+                    drop(st);
+                    last_meet_label.borrow_mut().clear();
+                    pill_tick.set_state(
+                        PillPhase::Transcribing,
+                        "● Transcribing meeting…",
+                        "meeting",
+                    );
+                    match sess.stop_captured() {
+                        Ok(captured) => {
+                            thread::spawn(move || {
+                                let res = meeting::transcribe_and_save(
+                                    captured,
+                                    &cfg_snap,
+                                    eng_snap.as_ref(),
+                                )
+                                .map(|(p, r)| (p, r.segments.len()));
+                                let _ = tx.send(WorkerMsg::MeetingSaved(res));
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(WorkerMsg::MeetingSaved(Err(err)));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(sess) = state_tick.borrow().meeting_session.as_ref() {
+            let mm_ss = meeting::format_mm_ss(sess.elapsed_secs());
+            let mut prev = last_meet_label.borrow_mut();
+            if *prev != mm_ss && !now_recording {
+                let tag = if sess.has_system_track {
+                    "mic+sys"
+                } else {
+                    "mic only"
+                };
+                pill_tick.set_state(PillPhase::Recording, &format!("● Meeting · {mm_ss}"), tag);
+                *prev = mm_ss;
+            }
+        }
         // A headset that is still switching gets to finish first.
         let now_busy = now_recording || state_tick.borrow().bt_warming;
         if busy.replace(now_busy) && !now_busy {
@@ -1207,6 +1364,26 @@ fn build_ui(app: &Application) {
                                 "audio err",
                             );
                         }
+                    }
+                },
+                WorkerMsg::MeetingSaved(res) => match res {
+                    Ok((path, segs)) => {
+                        let name = path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("meeting.md");
+                        pill_tick.set_state(
+                            PillPhase::Done,
+                            &format!("✓ Meeting saved ({segs} lines): {name}"),
+                            "saved",
+                        );
+                    }
+                    Err(err) => {
+                        pill_tick.set_state(
+                            PillPhase::Error,
+                            &format!("✕ Meeting save: {err}"),
+                            "err",
+                        );
                     }
                 },
                 WorkerMsg::EmptyOrQuiet => {

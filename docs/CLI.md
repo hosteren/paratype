@@ -9,6 +9,9 @@ machine-readable output; errors go to stderr.
 | `paratype doctor [--json]` | check model, microphones, paste tools and keyboard access |
 | `paratype status [--json]` | is it running, is it recording |
 | `paratype toggle` \| `start` \| `stop` | control the running app |
+| `paratype rewrite [start\|stop\|toggle\|<cmd>] [--from-clipboard]` | voice-rewrite selected text on the running app, or run a headless rewrite |
+| `paratype meet start \| stop \| status \| summarize <file.md>` | bot-free dual-track PipeWire meeting transcript (mic + system audio) and Flow summary |
+| `paratype history list [--limit N] \| search <q> \| stats \| export <file> \| clear [--json]` | query, export, or clear opt-in local dictation history |
 | `paratype profile next` \| `<name>` | switch speech profile in the running app. `next` goes round the ones ticked in Settings → Speech; a server you did not tick needs `--allow-remote` |
 | `paratype transcribe <file.wav>… [--model m] [--json]` | print what was said; nothing is typed or stored |
 | `paratype config get [key] [--json]` | show settings; API keys are never printed |

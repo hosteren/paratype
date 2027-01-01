@@ -79,8 +79,14 @@ pub(crate) fn build(
     export_btn.add_css_class("paratype-icon-btn");
     let clear_btn = Button::with_label("Clear all");
     clear_btn.add_css_class("paratype-icon-btn");
+    let meet_btn = Button::with_label("Meeting");
+    meet_btn.add_css_class("paratype-icon-btn");
+    meet_btn.set_tooltip_text(Some(
+        "Start or stop a dual-track local meeting transcript (mic + system audio)",
+    ));
     top_bar.append(&search_entry);
     top_bar.append(&refresh_btn);
+    top_bar.append(&meet_btn);
     top_bar.append(&export_btn);
     top_bar.append(&clear_btn);
     list_card.append(&top_bar);
@@ -89,6 +95,20 @@ pub(crate) fn build(
     status_lbl.set_halign(Align::Start);
     status_lbl.add_css_class("paratype-note");
     list_card.append(&status_lbl);
+    {
+        let status_lbl = status_lbl.clone();
+        let btn_ref = meet_btn.clone();
+        meet_btn.connect_clicked(move |_| {
+            if let Some(app) = btn_ref
+                .root()
+                .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                .and_then(|w| w.application())
+            {
+                app.activate_action("meet", Some(&"toggle".to_variant()));
+                status_lbl.set_text("Meeting mode toggled.");
+            }
+        });
+    }
 
     let rows_box = GtkBox::new(Orientation::Vertical, 8);
     let scroller = ScrolledWindow::builder()

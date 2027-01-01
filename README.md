@@ -19,6 +19,11 @@ What it touches on your machine: [docs/TRUST.md](docs/TRUST.md).
 - **Local speech recognition:** Parakeet and Whisper GGML engines in-process, no Python. The default model covers 25 European languages and runs on the CPU.
 - **Or your own voice API:** any OpenAI-compatible `/v1/audio/transcriptions` endpoint, with URL and key.
 - **Optional "Flow" cleanup:** a local LLM (or OpenAI-compatible chat endpoint) fixes punctuation and self-corrections. Off by default; if cleanup fails or optional verification (`flow_verify`) fails, you get the raw transcript.
+- **Voice Rewrite Mode:** hold **Alt+Shift+Super** (or run `paratype rewrite`) with text selected to transform it by spoken instruction using local Flow or your configured endpoint.
+- **Hybrid hotkey & soft sound cues:** choose Hold, Toggle, or Hybrid (short tap latches on/off, long hold stops on release), plus opt-in synthesized start/stop chimes.
+- **Words, Voice Snippets & App Rules:** structured vocabulary, exact replacements, spoken snippets with `{{date}}` / `{{time}}` / `{{datetime}}` tokens, and opt-in per-app cleanup/profile rules.
+- **Opt-in local history, stats & meeting mode:** private (`0600`) searchable history with re-paste, WPM/streak stats, inline correction learning, and bot-free dual-track PipeWire meeting transcripts (`paratype meet`).
+- **Opt-in loopback local API:** optional `127.0.0.1:47733` HTTP server reusing the warm daemon model for launchers and scripts (off by default).
 - **Keeps your focus:** the floating HUD never takes keyboard focus on compositors with layer-shell.
 - **Themes:** seven built in, from plain ink to a UFO that beams up a cow with your voice.
   [One safe file](docs/THEMES.md) sets colours, pixel art and motion, and your AI agent can write it.

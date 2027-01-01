@@ -76,6 +76,56 @@ pub fn status(args: &[String]) -> i32 {
     }
 }
 
+/// Starts/stops a dual-track meeting recording on the running daemon, checks
+/// status, or summarizes a saved Markdown transcript.
+pub fn meet(args: &[String]) -> i32 {
+    const USAGE: &str = "meet start | stop | status | summarize <file.md>";
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["start"] => send("meet", Some(&"start".to_variant())),
+        ["stop"] => send("meet", Some(&"stop".to_variant())),
+        ["status"] => match running() {
+            Some(app) => {
+                let active = app
+                    .action_state("meeting")
+                    .and_then(|v| v.get::<bool>())
+                    .unwrap_or(false);
+                println!("{}", if active { "recording meeting" } else { "idle" });
+                0
+            }
+            None => {
+                println!("not running");
+                NOT_RUNNING
+            }
+        },
+        ["summarize", file] => {
+            let text = match fs::read_to_string(file) {
+                Ok(t) => t,
+                Err(err) => {
+                    eprintln!("{file}: {err}");
+                    return 1;
+                }
+            };
+            let cfg = loaded_config();
+            match crate::meeting::summarize_meeting(&cfg, None, &text) {
+                Ok(summary) => {
+                    println!("{summary}");
+                    0
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    1
+                }
+            }
+        }
+        _ => usage(USAGE),
+    }
+}
+
 /// `toggle`, `start` or `stop`. Bind `paratype toggle` to a desktop shortcut to
 /// dictate without giving anything access to the keyboard.
 pub fn control(verb: &str) -> i32 {
@@ -294,7 +344,8 @@ fn redact(value: &mut toml::Value) {
         items.iter_mut().for_each(redact);
     } else if let toml::Value::Table(table) = value {
         for (key, item) in table.iter_mut() {
-            if key == "api_key" && item.as_str().is_some_and(|s| !s.is_empty()) {
+            if (key == "api_key" || key == "token") && item.as_str().is_some_and(|s| !s.is_empty())
+            {
                 *item = toml::Value::String("(set, hidden)".to_string());
             } else {
                 redact(item);
@@ -690,6 +741,7 @@ mod tests {
     fn printed_config_hides_keys() {
         let mut cfg = AppConfig::default();
         cfg.stt.api_key = "sk-secret".to_string();
+        cfg.local_api.token = "tok-secret".to_string();
         cfg.asr_profiles.push(crate::config::AsrProfile {
             name: "Server".to_string(),
             model_path: String::new(),
@@ -698,6 +750,8 @@ mod tests {
         });
         let mut value = toml::Value::try_from(cfg).unwrap();
         redact(&mut value);
-        assert!(!value.to_string().contains("sk-secret"));
+        let dumped = value.to_string();
+        assert!(!dumped.contains("sk-secret"));
+        assert!(!dumped.contains("tok-secret"));
     }
 }

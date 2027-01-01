@@ -5,6 +5,13 @@ and command output may change between minor versions.
 
 ## Unreleased
 
+- **Audio pause-chunking for long recordings:** recordings over 30 seconds split at quiet pauses before transcription, keeping memory and word error rate bounded.
+- **Hybrid hotkey & soft sound cues:** choose Hold, Toggle, or Hybrid (short tap toggles, long hold stops on release), plus opt-in synthesized start/stop/rewrite/error chimes.
+- **Voice Rewrite Mode:** hold **Alt+Shift+Super** (or run `paratype rewrite`) over selected text to edit it by spoken instruction using local Flow or your configured HTTP backend.
+- **Words & Voice Snippets:** structured Settings page for vocabulary, exact replacements, and spoken snippets with `{{date}}`, `{{time}}`, and `{{datetime}}` tokens (single-line by default, opt-in multiline per snippet).
+- **Per-App Context Rules:** opt-in active-window rules (Hyprland, Sway, Niri, KDE `kdotool`, X11 `xdotool`) to switch cleanup style, prompt note, or approved speech profile automatically.
+- **Opt-in Local History, Stats & Setup Wizard:** private (`0600`) JSONL history browser with search, re-paste, inline correction learning, WPM/time-saved/streak stats (`paratype history`), and a 4-step first-run wizard.
+- **Bot-free Meeting Mode & Loopback Local API:** dual-track PipeWire meeting recording (`paratype meet`) with Flow summaries, plus an opt-in `127.0.0.1:47733` OpenAI-compatible transcription API reusing the warm daemon model.
 - Words learned from your corrections no longer keep the full stop that ended the sentence.
 - A long sentence that takes something back ("milk and bread, forget the bread, we have some")
   keeps its short, correct result instead of falling back to everything that was said.

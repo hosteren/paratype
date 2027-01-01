@@ -510,6 +510,47 @@ pub(crate) fn show_settings_window(
         &cfg.unload_after_mins.to_string(),
     );
 
+    let api_card = card(&advanced, "Local API (127.0.0.1 only)");
+    let api_enabled_switch = switch_row(
+        &api_card,
+        "Enable loopback transcription API",
+        "Serves GET /v1/health, POST /v1/audio/transcriptions, and GET /v1/history on 127.0.0.1 only. Off by default.",
+        cfg.local_api.enabled,
+    );
+    let api_port_entry = entry_row(
+        &api_card,
+        "Port",
+        "Loopback port on 127.0.0.1. Default: 47733.",
+        &cfg.local_api.port.to_string(),
+    );
+    let api_token_entry = secret_row(
+        &api_card,
+        "Bearer token (optional)",
+        "If set, clients must send Authorization: Bearer <token>. Stored with mode 0600 and hidden in `paratype config`.",
+        &cfg.local_api.token,
+    );
+    let api_remote_switch = switch_row(
+        &api_card,
+        "Allow proxying to remote speech profiles",
+        "When off, the local API refuses (403) if the active profile sends audio to another server.",
+        cfg.local_api.allow_remote,
+    );
+    let wizard_btn = Button::with_label("Run setup wizard");
+    wizard_btn.add_css_class("paratype-icon-btn");
+    wizard_btn.set_halign(gtk4::Align::Start);
+    {
+        let app_c = app.clone();
+        let st_c = Rc::clone(&state);
+        wizard_btn.connect_clicked(move |_| {
+            let _ = crate::onboarding::show_onboarding_wizard(&app_c, Rc::clone(&st_c));
+        });
+    }
+    api_card.append(&wizard_btn);
+    note(
+        &api_card,
+        "Changes to Local API settings apply after restarting Paratype.",
+    );
+
     let rec_model_card = card(&advanced, "Speech recognition");
     let lang_entry = entry_row(
         &rec_model_card,
@@ -682,6 +723,14 @@ pub(crate) fn show_settings_window(
         if let Ok(v) = unload_entry.text().trim().parse::<u64>() {
             next.unload_after_mins = v.min(1440);
         }
+        next.local_api.enabled = api_enabled_switch.is_active();
+        if let Ok(p) = api_port_entry.text().trim().parse::<u16>() {
+            if p > 0 {
+                next.local_api.port = p;
+            }
+        }
+        next.local_api.token = api_token_entry.text().trim().to_string();
+        next.local_api.allow_remote = api_remote_switch.is_active();
         if !next.bluetooth_keep_warm
             || next.audio_device != prev_audio_device
             || next.bluetooth_hfp_profile != prev_hfp_profile
@@ -907,6 +956,7 @@ pub(crate) fn resting_state(cfg: AppConfig) -> RuntimeState {
         last_history_id: None,
         last_app_id: String::new(),
         last_duration_secs: 0.0,
+        meeting_session: None,
         next_profile: None,
     }
 }

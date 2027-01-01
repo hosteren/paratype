@@ -58,6 +58,19 @@ tells them to pause and continue. It does not read what is playing.
 | `~/.config/paratype/` | settings (readable only by you; holds API keys if you enter them), themes |
 | `~/.cache/paratype/` | models |
 | `~/.local/share/paratype/recordings/` | your clips and what was heard, **only if you turn on Keep recordings** |
+| `~/.local/share/paratype/history.jsonl` | local history and stats (`0600`), **only if you turn on Keep dictation history** |
+| `~/.local/share/paratype/meetings/` | dual-track meeting transcripts (`0600`), **only when you start `paratype meet`** |
+
+By default nothing listens on the network. If you explicitly turn on the **Local API**
+in Settings → Advanced, Paratype binds strictly to `127.0.0.1` (default port `47733`),
+optionally checks a `Bearer` token (redacted from `paratype config`), refuses
+`/v1/history` when history is off (`403`), and refuses to proxy to a remote speech
+profile unless `local_api.allow_remote = true` (`403`).
+
+Per-app context rules are off by default; when enabled they read the focused window
+app ID/title via local compositor tools (`hyprctl`, `swaymsg`, `niri`, `kdotool`, or
+`xdotool`) with a 120 ms timeout, never log window titles by default, and only switch
+to a remote speech profile if you already ticked it for Quick Switch.
 
 Logs contain timings and lengths, not your words, unless you set
 `PARATYPE_LOG_TRANSCRIPTS=1`. `PARATYPE_DEBUG_WAV=1` keeps the last clip in your

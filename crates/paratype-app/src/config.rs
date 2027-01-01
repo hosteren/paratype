@@ -154,6 +154,7 @@ pub struct AppConfig {
     /// Opt-in per-app context rules that adjust cleanup style or profile by active window.
     pub app_context_enabled: bool,
     pub app_rules: Vec<AppRule>,
+    pub local_api: crate::local_api::LocalApiConfig,
     pub stt: SttConfig,
     /// Pre-release name of the `[stt]` table; read once, never written.
     #[serde(skip_serializing)]
@@ -242,6 +243,7 @@ impl Default for AppConfig {
             flow_verify: FlowVerifyMode::Off,
             app_context_enabled: false,
             app_rules: Vec::new(),
+            local_api: crate::local_api::LocalApiConfig::default(),
             stt: SttConfig::default(),
             larynx: None,
         }
